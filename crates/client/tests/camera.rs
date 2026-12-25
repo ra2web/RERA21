@@ -48,6 +48,27 @@ fn map_diamond_and_elevation_match_the_rts_grid() {
 }
 
 #[test]
+fn rts_camera_keeps_the_two_to_one_ground_diamond() {
+    let aspect = 1.6;
+    let mut rig = CameraRig::new(RTS).unwrap();
+    let projection = rig.view_projection(&view(&[]), aspect).unwrap();
+    let focus = Vec3::from(RTS.focus);
+    let center = projection.project_point3(focus);
+    let step_x = projection.project_point3(focus + Vec3::X) - center;
+    let step_y = projection.project_point3(focus + Vec3::Y) - center;
+    // 45° azimuth: both ground axes advance the same screen distance.
+    assert!((step_x.x - step_y.x).abs() < 1e-6);
+    assert!(step_x.x > 0.0);
+    // Their vertical legs oppose; on screen, width over height is
+    // 1/sin(pitch), so a 2:1 diamond pins the pitch to the 30° the
+    // orthographic comment claims. NDC x carries the viewport aspect.
+    assert!((step_x.y + step_y.y).abs() < 1e-6);
+    let width = (step_x.x + step_y.x) * aspect;
+    let height = step_y.y - step_x.y;
+    assert!((width / height - 2.0).abs() < 1e-5);
+}
+
+#[test]
 fn malformed_map_views_do_not_reach_the_renderer() {
     for scale in [0., -1., f32::INFINITY, f32::NAN] {
         assert!(RtsView::for_map([0.; 3], 720, scale).is_err());
