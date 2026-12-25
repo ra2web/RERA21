@@ -142,8 +142,9 @@ fn orthographic(rts: RtsView, aspect: f32) -> Mat4 {
     // 45° azimuth and 30° pitch give the 2:1 diamond used by the map.
     let depth = (4.0 * half_w.max(half_h)).max(128.0);
     let projection = Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, -depth, depth);
-    let horizontal = 1.5_f32.sqrt();
-    let direction = Vec3::new(-horizontal, horizontal, -1.0).normalize();
+    let (sin_pitch, cos_pitch) = 30.0_f32.to_radians().sin_cos();
+    let side = cos_pitch * std::f32::consts::FRAC_1_SQRT_2;
+    let direction = Vec3::new(-side, side, -sin_pitch);
     projection * Mat4::look_to_rh(rts.focus.into(), direction, Vec3::Z)
 }
 
