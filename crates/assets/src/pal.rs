@@ -18,7 +18,7 @@ const TEAM_BRIGHTNESS: [u8; 16] = [
     252, 236, 220, 208, 192, 176, 164, 148, 132, 120, 104, 88, 76, 60, 44, 32,
 ];
 /// Little-endian FourCC for trailing wide-string values (`STRW`).
-const STRW_MAGIC: i32 = 0x5354_5257;
+const STRW_MAGIC: i32 = i32::from_le_bytes(*b"STRW");
 
 /// Fixed 256-entry RGB palette. Stored channels are already scaled to 8-bit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,6 +528,37 @@ mod tests {
         assert_eq!(map.get("NAME:Mixed").map(String::as_str), Some("Hello"));
         assert_eq!(map.get("EMPTY:Key").map(String::as_str), Some(""));
         assert!(!map.contains_key("theme:intro"));
+    }
+
+    #[test]
+    fn csf_skips_strw_extra_before_next_label() {
+        let mut bytes = Vec::new();
+        put_i32(&mut bytes, i32::from_le_bytes(*b"CSF "));
+        put_i32(&mut bytes, 3);
+        put_i32(&mut bytes, 2);
+        put_i32(&mut bytes, 2);
+        put_i32(&mut bytes, 0);
+        put_i32(&mut bytes, 0); // language
+        for (label, text, extra) in [("FIRST", "one", Some("extra")), ("SECOND", "two", None)] {
+            put_i32(&mut bytes, i32::from_le_bytes(*b"LABL"));
+            put_i32(&mut bytes, 1);
+            put_i32(&mut bytes, label.len() as i32);
+            bytes.extend_from_slice(label.as_bytes());
+            let tag = if extra.is_some() { *b"STRW" } else { *b" RTS" };
+            put_i32(&mut bytes, i32::from_le_bytes(tag));
+            let inverted = invert_utf16(text);
+            put_i32(&mut bytes, (inverted.len() / 2) as i32);
+            bytes.extend_from_slice(&inverted);
+            if let Some(extra) = extra {
+                let extra_bytes = invert_utf16(extra);
+                put_i32(&mut bytes, extra_bytes.len() as i32);
+                bytes.extend_from_slice(&extra_bytes);
+            }
+        }
+        let map = parse_csf(&bytes).expect("csf");
+        assert_eq!(map.get("FIRST").map(String::as_str), Some("one"));
+        assert_eq!(map.get("SECOND").map(String::as_str), Some("two"));
+        assert_eq!(map.len(), 2);
     }
 
     #[test]
