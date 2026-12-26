@@ -383,7 +383,10 @@ mod tests {
         assert_eq!(b.island_id(7, 4, false, 1), None);
         assert_eq!(b.terrain_fire_reach(&[1], 8, 4), None);
         b.agents[0].ballistics[0].terrain_fire = true;
-        assert_eq!(b.terrain_fire_reach(&[1], 8, 4), b.ground_attack_reach(&[1], 8, 4));
+        assert_eq!(
+            b.terrain_fire_reach(&[1], 8, 4),
+            b.ground_attack_reach(&[1], 8, 4)
+        );
         assert!(b.order_ground_one(1, 8, 4));
         let before = b.save_stamp();
         let mut blast = Blast { damage: 40, spread_256: 384, edge_1000: 1000, ..Blast::default() };

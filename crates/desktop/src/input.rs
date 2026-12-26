@@ -683,7 +683,11 @@ impl Input {
     }
 
     pub(crate) fn scenery_action(
-        &self, session: &BattleSession, x: i32, y: i32, force: bool,
+        &self,
+        session: &BattleSession,
+        x: i32,
+        y: i32,
+        force: bool,
     ) -> Option<PointerOverride> {
         use rera21_match::battle::SceneryAction;
         Some(match session.scenery_action(&self.selected, x, y, force)? {
@@ -838,17 +842,22 @@ impl Input {
             self.click_select_empty(shift);
             return None;
         }
-        if target.is_none() && !attack_move
+        if target.is_none()
+            && !attack_move
             && let (Some(session), Some((x, y))) = (world.session, cell)
             && let Some(action) = self.scenery_action(session, x, y, false)
         {
             let mut order = action.request(&self.selected)?;
             // One terrain weapon must not turn a mixed selection into forced fire.
-            if let Request::AttackGround { ids, .. } = &mut order && ids.len() > 1 {
-                ids.retain(|id| matches!(
-                    session.scenery_action(std::slice::from_ref(id), x, y, false),
-                    Some(rera21_match::battle::SceneryAction::Attack { .. })
-                ));
+            if let Request::AttackGround { ids, .. } = &mut order
+                && ids.len() > 1
+            {
+                ids.retain(|id| {
+                    matches!(
+                        session.scenery_action(std::slice::from_ref(id), x, y, false),
+                        Some(rera21_match::battle::SceneryAction::Attack { .. })
+                    )
+                });
             }
             return Some(order);
         }
@@ -3508,11 +3517,15 @@ mod tests {
         use crate::cursor::Icon;
         let approach = PointerOverride::Approach(2, 3);
         assert_eq!(approach.icon(), Icon::Blocked);
-        assert!(matches!(approach.request(&[9]), Some(Request::Move { ids, x: 2, y: 3 }) if ids == [9]));
+        assert!(
+            matches!(approach.request(&[9]), Some(Request::Move { ids, x: 2, y: 3 }) if ids == [9])
+        );
         assert!(PointerOverride::Blocked.request(&[9]).is_none());
         let gather = PointerOverride::Gather(4, 5);
         assert_eq!(gather.icon(), Icon::Gather);
-        assert!(matches!(gather.request(&[7]), Some(Request::Gather { ids, x: 4, y: 5 }) if ids == [7]));
+        assert!(
+            matches!(gather.request(&[7]), Some(Request::Gather { ids, x: 4, y: 5 }) if ids == [7])
+        );
     }
 
     #[test]

@@ -414,13 +414,20 @@ fn terrain_occupation(ini: &Ini, rules: &Sections, theater: &str, art: Option<&S
             _ => continue,
         };
         let field = |key| section_field(Some(rules), name, key).map(str::trim);
-        by_name.insert(name.to_ascii_uppercase(), TerrainObject {
-            x: 0, y: 0, width: size.0 as u8, height: size.1 as u8, mask: mask as u8,
-            armor: armor_index(field("Armor").unwrap_or("wood")),
-            hp: field("Strength").and_then(|v| v.parse().ok()).unwrap_or(-1),
-            immune: field("Immune").is_some_and(sites::flag_yes),
-            legal_target: field("LegalTarget").is_some_and(sites::flag_yes),
-        });
+        by_name.insert(
+            name.to_ascii_uppercase(),
+            TerrainObject {
+                x: 0,
+                y: 0,
+                width: size.0 as u8,
+                height: size.1 as u8,
+                mask: mask as u8,
+                armor: armor_index(field("Armor").unwrap_or("wood")),
+                hp: field("Strength").and_then(|v| v.parse().ok()).unwrap_or(-1),
+                immune: field("Immune").is_some_and(sites::flag_yes),
+                legal_target: field("LegalTarget").is_some_and(sites::flag_yes),
+            },
+        );
     }
     let mut out = Vec::with_capacity(entries.len());
     for (location, name) in entries {

@@ -1561,7 +1561,10 @@ impl Game {
             self.plan.deselect();
         }
         if let Some(mut req) = req {
-            let other = self.session.as_ref().and_then(|s| s.split_resource_click(&mut req));
+            let other = self
+                .session
+                .as_ref()
+                .and_then(|s| s.split_resource_click(&mut req));
             self.dispatch_at(req, input_at);
             if let Some(order) = other {
                 self.dispatch_at(order, None);
@@ -1898,11 +1901,15 @@ impl Game {
             let [id] = self.input.selected.as_slice() else { return Icon::Arrow };
             if session.building_ground(*id).is_none() { return Icon::Arrow; }
             let (wx, wy) = screen_to_world(cam, x, y);
-            let Some((cx, cy)) = land.pick_surface(wx, wy, session)
-                .filter(|&(cx, cy)| land.in_playable(cx, cy)) else {
+            let Some((cx, cy)) = land
+                .pick_surface(wx, wy, session)
+                .filter(|&(cx, cy)| land.in_playable(cx, cy))
+            else {
                 return Icon::Blocked;
             };
-            return self.input.scenery_action(session, cx, cy, false)
+            return self
+                .input
+                .scenery_action(session, cx, cy, false)
                 .map_or(Icon::Move, |action| action.icon());
         }
         // A hull below the waterline has no live target. It can still

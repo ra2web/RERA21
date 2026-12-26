@@ -97,7 +97,8 @@ impl BattleSession {
             return false;
         }
         self.battle.as_ref().is_some_and(|battle| {
-            battle.cell_pointer_member(ids, x, y)
+            battle
+                .cell_pointer_member(ids, x, y)
                 .is_some_and(|id| self.selectable_miner(battle, id))
         })
     }
@@ -284,9 +285,15 @@ mod tests {
             send(&mut s, order);
             send(&mut s, escort);
             assert!(s.player_order_target(3).is_some());
-            assert_eq!(s.harvest.order_target(1), Some(OrderTarget::Move { x: 10, y: 11 }));
+            assert_eq!(
+                s.harvest.order_target(1),
+                Some(OrderTarget::Move { x: 10, y: 11 })
+            );
             send(&mut s, Request::Stop { ids: vec![3] });
-            assert_eq!(s.harvest.order_target(1), Some(OrderTarget::Move { x: 10, y: 11 }));
+            assert_eq!(
+                s.harvest.order_target(1),
+                Some(OrderTarget::Move { x: 10, y: 11 })
+            );
         }
     }
 

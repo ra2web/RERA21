@@ -168,8 +168,13 @@ impl Pointer {
             let period = match icon {
                 // Four 16 ms UI clock ticks, independent of simulation speed.
                 Icon::Move | Icon::Attack | Icon::AttackInRange | Icon::Gather => 4.0 * 16.0,
-                Icon::Storm | Icon::Nuke | Icon::Shield(_) | Icon::Mutate | Icon::Dominator
-                | Icon::Reveal | Icon::SpyPlane => 1000.0 / 15.0,
+                Icon::Storm
+                | Icon::Nuke
+                | Icon::Shield(_)
+                | Icon::Mutate
+                | Icon::Dominator
+                | Icon::Reveal
+                | Icon::SpyPlane => 1000.0 / 15.0,
                 _ => 1000.0 / 22.5,
             };
             self.age_ms += dt_ms;
