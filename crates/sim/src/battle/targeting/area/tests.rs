@@ -452,6 +452,130 @@ fn area_scan_respects_exploration_and_computer_control() {
 }
 
 #[test]
+fn drive_orders_borrow_a_local_clock_until_the_default_area_watch_can_resume() {
+    for attack in [false, true] {
+        let mut b = patrol(7);
+        b.units[0].kind = crate::battle::KIND_TANK;
+        assert!(b.configure_locomotor(1, LocomotorKind::Drive));
+        assert!(b.configure_motion(1, 65));
+        b.set_ground_move_ticks(14);
+        b.set_infantry_guard_ticks(26, 26, 26, 27);
+        b.scenario_ground_guard(1, 26);
+        b.resume_default_watch(0);
+        assert!(!b.is_area_watch(0), "an explicit local guard is stationary");
+        if attack {
+            assert_eq!(b.order_attack(&[1], 2, false), 1);
+        } else {
+            assert_eq!(b.order_move(&[1], 5, 2, false), 1);
+        }
+        b.admit_drive_order(0);
+        b.visit_ground_guard(0);
+        assert!(b.agents[0].ground_guard.is_some());
+        b.units[0].x = 5;
+        b.agents[0].order = Order::Idle;
+        b.agents[0].move_cooldown = 1;
+        b.resume_default_watch(0);
+        assert!(!b.is_area_watch(0));
+        b.tick += 1;
+        b.agents[0].move_cooldown = 0;
+        b.resume_default_watch(0);
+        assert!(b.is_area_watch(0));
+        b.visit_ground_guard(0);
+        assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    }
+}
+
+#[test]
+fn a_new_area_sentry_takes_its_post_after_factory_scatter_or_rally() {
+    use crate::battle::{KIND_BASE, KIND_TANK, MOBILITY_LAND, default_hp};
+    let unit = |id, kind, x, y| Unit {
+        id,
+        kind,
+        x,
+        y,
+        side: SIDE_PLAYER,
+        hp: default_hp(kind),
+    };
+    for rally in [None, Some((8, 4))] {
+        let mut b = Battle::new(10, 6, vec![unit(1, KIND_BASE, 1, 1)], vec![false; 60]);
+        b.set_campaign(true);
+        b.set_ground_move_ticks(14);
+        b.set_infantry_guard_ticks(26, 26, 26, 27);
+        assert!(b.reserve_structure(1, 5, 3));
+        assert!(b.set_factory_apron(1));
+        assert!(b.spawn_factory_vehicle(unit(2, KIND_TANK, 3, 2), MOBILITY_LAND, 1, 5, 0, rally));
+        assert!(b.configure_locomotor(2, LocomotorKind::Drive));
+        assert!(b.configure_motion(2, 65));
+        b.abilities.rows[1].guard_area = true;
+        for _ in 0..240 {
+            b.tick();
+            if b.is_area_watch(1) {
+                break;
+            }
+        }
+        assert!(!b.awaiting_factory_exit(2));
+        assert!(b.is_area_watch(1));
+        let parked = (b.units[1].x, b.units[1].y);
+        assert_ne!(parked, (5, 2));
+        if let Some(cell) = rally {
+            assert_eq!(parked, cell);
+        }
+    }
+}
+
+#[test]
+fn a_competing_boarder_only_finishes_a_route_that_was_already_assigned() {
+    for (parasite, goal, continued) in [
+        (false, Some((5, 2)), false),
+        (true, None, false),
+        (true, Some((5, 2)), true),
+    ] {
+        let mut b = patrol(4);
+        b.units[0].kind = crate::battle::KIND_TANK;
+        assert!(b.configure_locomotor(1, LocomotorKind::Drive));
+        assert!(b.configure_motion(1, 65));
+        b.agents[0].ballistics[0].limbo_launch = true;
+        assert!(b.configure_warhead(
+            1,
+            0,
+            crate::battle::WarheadEffects {
+                parasite,
+                ..Default::default()
+            }
+        ));
+        b.agents[0].hunting = true;
+        b.agents[0].firing_goal = goal;
+        b.agents[0].order = Order::Attack { target: 2 };
+        let due = b.agents[0].scan.next;
+        assert!(!b.finish_boarding_approach(0, 1));
+        assert!(b.status_parasite_boarding(2, true));
+        assert_eq!(b.finish_boarding_approach(0, 1), continued);
+        assert_eq!(b.agents[0].hunting, !continued);
+        assert_eq!(b.agents[0].scan.next, due);
+        if continued {
+            assert_eq!(b.agents[0].order, Order::Move { x: 5, y: 2 });
+            assert_eq!(b.agents[0].firing_goal, None);
+            assert_eq!(b.order_stop(&[1]), 1);
+            b.resume_default_watch(0);
+            assert!(b.is_area_watch(0));
+        }
+    }
+}
+
+#[test]
+fn a_returning_boarder_checks_for_new_hosts_from_its_landing_cell() {
+    let mut b = patrol(15);
+    b.agents[0].hunting = true;
+    b.agents[0].scan.next = b.tick + 20;
+    b.units[0].x = 13;
+    b.resume_after_boarding(0);
+    assert!(!b.agents[0].hunting);
+    assert_eq!(b.agents[0].order, Order::Idle);
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+}
+
+#[test]
 fn stop_keeps_an_authored_local_post_but_finishing_move_starts_a_new_patrol() {
     let mut b = patrol(3);
     b.scenario_ground_guard(1, 26);

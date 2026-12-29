@@ -485,3 +485,22 @@ fn consuming_visuals_each_step_does_not_change_the_scenario_stream() {
         assert_eq!(sampled.sync_stamp(), queued.sync_stamp());
     }
 }
+
+#[test]
+fn parasite_sparks_stay_at_the_hit_site_without_the_overload_scatter() {
+    let mut b = ready(1);
+    b.units[1].kind = KIND_TANK;
+    let hit = WarheadEffects {
+        parasite: true,
+        rocker: true,
+        ..Default::default()
+    };
+    let (point, _) = b.surface_position_at(1);
+    b.warhead_hit(0, 1, 1, 0, Some(hit));
+    b.tick_status();
+    assert_eq!(b.control.sparks.len(), 1);
+    b.visit_projectiles(0);
+    let glows: Vec<_> = b.overload_sparks().filter(|s| s.light > 0).collect();
+    assert_eq!(glows.len(), 1);
+    assert_eq!(glows[0].position, point);
+}

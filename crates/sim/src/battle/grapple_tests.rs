@@ -8,7 +8,7 @@ const HULL: u32 = 1;
 const DOLPHIN: u32 = 2;
 const SQUID: u32 = 3;
 
-fn encounter(rof: u16) -> Battle {
+fn encounter_setup(rof: u16) -> Battle {
     let ship = |id, side, x, y, hp| Unit {
         id,
         side,
@@ -93,6 +93,11 @@ fn encounter(rof: u16) -> Battle {
             ..Default::default()
         }
     ));
+    b
+}
+
+fn encounter(rof: u16) -> Battle {
+    let mut b = encounter_setup(rof);
     let squid = b.index_of(SQUID).unwrap();
     let hull = b.index_of(HULL).unwrap();
     b.warhead_hit(squid, hull, 15, 0, None);
@@ -249,4 +254,43 @@ fn swimmer_keeps_its_own_frame_across_limbo_and_rebinding() {
     assert_eq!(b.body_frame(DOLPHIN), Some(5));
     b.configure_body_rates(SQUID, None);
     assert_eq!(b.body_frame(SQUID), None);
+}
+
+#[test]
+fn invisible_grapple_uses_the_first_landing_visit_for_both_animation_and_damage() {
+    let mut b = encounter_setup(99);
+    assert!(b.configure_ballistics(
+        SQUID,
+        Ballistics {
+            limbo_launch: true,
+            inviso: true,
+            ..Default::default()
+        },
+        Ballistics::default()
+    ));
+    let squid = b.index_of(SQUID).unwrap();
+    let hull = b.index_of(HULL).unwrap();
+    b.ensure_occupancy();
+    b.collect_shot(squid, HULL, 6, 2);
+    assert!(b.fire_shot(0, squid, hull));
+    assert_eq!(b.grapple_age(HULL), None);
+    assert!(b.units[squid].in_parasite_limbo());
+    for age in 1..=111 {
+        b.tick += 1;
+        b.tick_status();
+        b.advance_projectiles();
+        b.resolve_landings();
+        b.visit_projectiles(0);
+        assert_eq!(b.grapple_age(HULL), Some(age));
+        let pose = b.grapple_pose(HULL).unwrap();
+        if age == 1 {
+            assert_eq!((pose.bank, pose.stage), (0, 0));
+            b.tick_status();
+            assert_eq!(b.grapple_age(HULL), Some(age));
+        } else if age == 50 || age == 90 {
+            assert_eq!((pose.stage, pose.roll_mrad.abs()), (5, 785));
+        }
+        let hits = i32::from(age >= 71) + i32::from(age >= 111);
+        assert_eq!(b.units[hull].hp, 300 - hits * 15);
+    }
 }

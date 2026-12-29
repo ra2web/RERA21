@@ -1324,7 +1324,7 @@ fn a_scripted_patrol_can_designate_with_an_active_only_weapon_but_requires_a_liv
         b.script_patrol_target(SIDE_ENEMY, &[1], &[], &mut cell),
         Some(2)
     );
-    b.start_boarding(0, 2);
+    b.start_boarding(0, 2, true);
     assert!(b.units[0].in_parasite_limbo());
     assert_eq!(
         b.script_patrol_target(SIDE_ENEMY, &[1], &[], &mut cell),

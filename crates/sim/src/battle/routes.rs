@@ -42,11 +42,15 @@ impl Battle {
             return false;
         }
         let oi = (occ as usize).saturating_sub(1);
-        if let Some(ui) = self.column_probe
-            && self.units[ui].id == id
-            && self.column_traffic(ui, oi)
-        {
-            return false;
+        if let Some(probe) = self.column_probe {
+            use super::vehicle_column::Probe;
+            let clear = match probe {
+                Probe::Entry(ui) => self.units[ui].id == id && self.column_traffic(ui, oi),
+                Probe::Firing(ui) => self.units[ui].id == id && self.firing_traffic(ui, oi),
+            };
+            if clear {
+                return false;
+            }
         }
         oi >= self.units.len()
             || (self.units[oi].id != id

@@ -204,6 +204,17 @@ pub(super) struct BodyTurn {
 }
 
 impl BodyTurn {
+    fn plan_drive_turn(&mut self, desired: u16) {
+        self.drive = DriveTurn::begin(
+            DriveTurn::heading(self.yaw32),
+            DriveTurn::heading(desired),
+            self.step32,
+        );
+        self.desired_yaw32 = desired;
+        self.turning = self.yaw32 != desired;
+        self.scripted = false;
+    }
+
     /// An in-place drive pivot retains its destination even while the track
     /// is stopped. Scripted turns and idle weapon aiming have no drive arc.
     pub(super) fn drive_heading(self) -> Option<u16> {
@@ -710,20 +721,14 @@ impl Battle {
         let Some(body) = self.agents[ui].body.as_mut() else {
             return;
         };
-        body.drive = DriveTurn::begin(
-            DriveTurn::heading(body.yaw32),
-            DriveTurn::heading(desired),
-            body.step32,
-        );
+        body.plan_drive_turn(desired);
         // On a track boundary this tick already covers the terminal sample.
         // From rest the first sample is at elapsed time zero.
         if rolling {
             body.drive.advance();
         }
-        body.desired_yaw32 = desired;
         body.yaw32 = body.drive.yaw(desired);
         body.turning = body.drive.remaining != 0;
-        body.scripted = false;
         let yaw = body.yaw32;
         self.sync_turret_hull(ui, yaw);
     }
@@ -1120,7 +1125,7 @@ impl Battle {
                     if gun.is_some_and(|gun| gun.omni_fire) {
                         continue;
                     }
-                    (x, y, None, gun.filter(|gun| gun.rocket.is_some()))
+                    (x, y, None, gun.filter(|gun| self.hull_launch(ui, gun)))
                 } else {
                     let target = match self.agents[ui].order {
                         Order::Attack { target }
@@ -1138,7 +1143,10 @@ impl Battle {
                     if !self.units[ti].has_combat_position() {
                         continue;
                     }
-                    let gun = if guns.iter().any(|gun| gun.omni_fire || gun.rocket.is_some()) {
+                    let gun = if guns
+                        .iter()
+                        .any(|gun| gun.omni_fire || self.hull_launch(ui, gun))
+                    {
                         self.tracked_weapon(ui, ti)
                             .map(|(slot, _)| &guns[usize::from(slot)])
                     } else {
@@ -1177,19 +1185,29 @@ impl Battle {
                         self.units[ti].x,
                         self.units[ti].y,
                         Some(ti),
-                        gun.filter(|gun| gun.rocket.is_some()),
+                        gun.filter(|gun| self.hull_launch(ui, gun)),
                     )
                 };
             if vessel || launcher.is_some() {
-                if launcher.is_some() && !vessel && self.rail_reloading(self.units[ui].id) {
+                // The drive owns a jumping vehicle's heading until it
+                // finishes the crossing. The fire gate can still release
+                // a jump inside the current arc while the hull is moving.
+                let jumping = launcher.is_some_and(|gun| gun.limbo_launch);
+                if jumping && (self.agents[ui].move_cooldown != 0 || self.approach_waiting(ui)) {
+                    continue;
+                }
+                if launcher.is_some_and(|gun| gun.rocket.is_some())
+                    && !vessel
+                    && self.rail_reloading(self.units[ui].id)
+                {
                     continue;
                 }
                 let Some(heading) = self.hull_bearing(ui, target_index, x, y, launcher.is_some())
                 else {
                     continue;
                 };
-                // The rail uses the actual hull bearing for its launch offset.
-                // A target already inside the firing arc needs no new turn.
+                // Launch from the actual hull bearing. A contact already
+                // inside the firing arc needs no new turn.
                 if body.drive.remaining == 0
                     && launcher.is_some_and(|gun| {
                         within_fire_arc(DriveTurn::heading(body.yaw32), heading, gun.turn != 0)
@@ -1201,7 +1219,15 @@ impl Battle {
                 if (body.drive.remaining == 0 && body.yaw32 != desired)
                     || (body.drive.remaining != 0 && body.desired_yaw32 != desired)
                 {
-                    self.begin_drive_turn(ui, desired, false);
+                    if jumping {
+                        // The jump tests the incoming bearing. Even a pivot
+                        // shorter than one drive step takes effect after fire.
+                        if let Some(hull) = &mut self.agents[ui].body {
+                            hull.plan_drive_turn(desired);
+                        }
+                    } else {
+                        self.begin_drive_turn(ui, desired, false);
+                    }
                 }
                 continue;
             }
@@ -1437,17 +1463,23 @@ impl Battle {
         self.hull_permits_fire(ui, slot, None, x, y)
     }
 
-    /// A fixed rail gives its heading to the departing aircraft. Track
-    /// the physical target, including the offset of an even-sized base.
+    /// Both a fixed rail and a vehicle that leaves play on launch impart
+    /// their chassis heading to the projectile. Turn on the drive clock.
+    fn hull_launch(&self, ui: usize, gun: &super::Ballistics) -> bool {
+        gun.rocket.is_some() || (gun.limbo_launch && self.is_ground_drive(ui))
+    }
+
+    /// Track the physical target, including the offset of an even-sized base.
     fn hull_bearing(
         &self,
         ui: usize,
         target: Option<usize>,
         x: i32,
         y: i32,
-        rail: bool,
+        launcher: bool,
     ) -> Option<u16> {
-        if (self.agents[ui].mobility == super::MOBILITY_WATER && self.is_ship_drive(ui)) || rail {
+        if (self.agents[ui].mobility == super::MOBILITY_WATER && self.is_ship_drive(ui)) || launcher
+        {
             return match target {
                 Some(ti) => self.contact_bearing(ui, ti),
                 None => self.vehicle_bearing(ui, x * 256, y * 256),
@@ -1477,7 +1509,7 @@ impl Battle {
         let Some(body) = self.agents[ui].body else {
             return true;
         };
-        let Some(desired) = self.hull_bearing(ui, target, x, y, gun.rocket.is_some()) else {
+        let Some(desired) = self.hull_bearing(ui, target, x, y, self.hull_launch(ui, gun)) else {
             return true;
         };
         within_fire_arc(DriveTurn::heading(body.yaw32), desired, gun.turn != 0)

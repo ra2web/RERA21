@@ -109,3 +109,27 @@ fn departing_member_relinquishes_only_its_own_place() {
         assert!(!b.column_drives.contains_key(&id));
     }
 }
+
+#[test]
+fn approaching_peers_plan_through_a_stride_but_never_share_the_cell() {
+    use super::Probe;
+    let mut b = Battle::new(9, 5, vec![tank(1, 1), tank(2, 2)], vec![false; 45]);
+    b.ensure_occupancy();
+    let cell = b.cell_index(2, 2).unwrap();
+    b.agents[0].firing_goal = Some((6, 2));
+    b.agents[1].firing_goal = Some((6, 2));
+    b.agents[1].move_cooldown = 3;
+    assert!(b.route_layer_blocked(cell, MOBILITY_LAND, 1));
+    b.column_probe = Some(Probe::Firing(0));
+    assert!(!b.route_layer_blocked(cell, MOBILITY_LAND, 1));
+    assert!(b.firing_traffic(0, 1));
+    assert!(!b.passable_for(2, 2, 1));
+    b.agents[1].move_cooldown = 0;
+    assert!(b.route_layer_blocked(cell, MOBILITY_LAND, 1));
+    b.agents[1].move_cooldown = 3;
+    b.agents[1].firing_goal = Some((0, 2));
+    assert!(b.route_layer_blocked(cell, MOBILITY_LAND, 1));
+    b.agents[1].firing_goal = b.agents[0].firing_goal;
+    b.units[1].side = SIDE_ENEMY;
+    assert!(b.route_layer_blocked(cell, MOBILITY_LAND, 1));
+}

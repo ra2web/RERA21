@@ -3,6 +3,12 @@
 use super::{Battle, KIND_TANK, Order};
 
 #[derive(Debug, Clone, Copy)]
+pub(super) enum Probe {
+    Entry(usize),
+    Firing(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Blocked {
     destination: (i32, i32),
     retry: u32,
@@ -99,6 +105,16 @@ impl Battle {
             || peer.ground_handoff
             || peer.motion.pace > 0
             || matches!(peer.order, Order::Move { .. })
+    }
+
+    /// A vehicle already driving to the same firing position will clear its
+    /// reservation. It is traversable for route planning only, never for entry.
+    pub(super) fn firing_traffic(&self, ui: usize, oi: usize) -> bool {
+        self.agents[ui].firing_goal.is_some()
+            && self.agents.get(oi).is_some_and(|peer| {
+                peer.move_cooldown != 0 && peer.firing_goal == self.agents[ui].firing_goal
+            })
+            && self.column_traffic(ui, oi)
     }
 
     pub(super) fn wait_for_column_traffic(

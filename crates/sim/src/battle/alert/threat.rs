@@ -5,7 +5,10 @@ use core::cmp::Reverse;
 
 impl Battle {
     pub(in crate::battle) fn threat_distance(&self, origin: [i32; 3], ti: usize) -> i128 {
-        let center = self.object_center_256(ti);
+        Self::threat_separation(origin, self.object_center_256(ti))
+    }
+
+    pub(in crate::battle) fn threat_separation(origin: [i32; 3], center: [i32; 3]) -> i128 {
         let mut square = 0_u64;
         for axis in 0..3 {
             let d = u64::from(origin[axis].abs_diff(center[axis]));

@@ -264,6 +264,42 @@ impl Battle {
         }
     }
 
+    fn parasite_bite(&self, ai: usize, damage: i32, effects: WarheadEffects) -> ParasiteBite {
+        let agent = &self.agents[ai];
+        let cycle = if agent.naval.naval && agent.naval.organic {
+            self.control.warheads.combat.parasite_organic_period
+        } else {
+            agent.spec.as_ref().map_or(1, |s| s.rof)
+        };
+        ParasiteBite {
+            damage: damage.max(0),
+            // The pulse itself occupies one step of the cycle.
+            period: cycle.saturating_sub(1),
+            paralyzes: effects.paralyzes > 0,
+            culling: effects.culling,
+            rocker: effects.rocker,
+        }
+    }
+
+    /// Transfer a live projectile's hidden attacker directly to its host.
+    pub(in crate::battle) fn land_parasite(
+        &mut self,
+        ai: usize,
+        ti: usize,
+        damage: i32,
+        slot: u8,
+    ) -> bool {
+        let effects = self.warhead_effects(self.units[ai].id, slot);
+        if !effects.parasite || self.units[ti].kind == KIND_INFANTRY {
+            return false;
+        }
+        // On contact the parasite uses its primary weapon. Flight damage
+        // already includes modifiers and must not be scaled a second time.
+        let primary = self.agents[ai].spec.as_ref().map_or(damage, |s| s.damage);
+        let bite = self.parasite_bite(ai, primary, effects);
+        self.attach_parasite(ai, ti, bite, true)
+    }
+
     /// Apply special warhead effects at impact.
     ///
     /// `ai` / `ti` are unit indices; `damage` is pre-verse weapon damage (locomotor strength /
@@ -348,31 +384,8 @@ impl Battle {
             } else if target.kind == KIND_TANK
                 || (target.kind != KIND_BASE && self.agents[ti].mobility == MOBILITY_FLY)
             {
-                let period = if self.agents[ai].naval.organic {
-                    self.control.warheads.combat.parasite_organic_period
-                } else {
-                    // Non-organic: first tick immediate, then ROF from primary.
-                    0
-                };
-                let rof = self
-                    .agents
-                    .get(ai)
-                    .and_then(|a| a.spec.as_ref())
-                    .map(|s| s.rof)
-                    .unwrap_or(15);
-                let _ = self.status_infest(
-                    ai,
-                    ti,
-                    ParasiteBite {
-                        damage: damage.max(0) as u16,
-                        // Status stores intervening idle ticks. The pulse
-                        // itself occupies one step of the grapple cycle.
-                        period: if period == 0 { rof } else { period - 1 },
-                        paralyzes: effects.paralyzes > 0,
-                        culling: effects.culling,
-                        rocker: effects.rocker,
-                    },
-                );
+                let bite = self.parasite_bite(ai, damage, effects);
+                let _ = self.status_infest(ai, ti, bite);
             }
             return result;
         }

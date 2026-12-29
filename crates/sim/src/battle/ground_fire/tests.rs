@@ -114,6 +114,81 @@ fn installed_gun_only_accepts_reachable_orders_without_blocking_other_members() 
     assert_eq!(b.order_force_attack(&[2], 3, false), 1);
 }
 
+fn boarder_scene() -> Battle {
+    let mut b = scene();
+    assert!(b.configure_ballistics(
+        1,
+        Ballistics {
+            limbo_launch: true,
+            ..Default::default()
+        },
+        Ballistics::default()
+    ));
+    assert!(b.configure_warhead(
+        1,
+        0,
+        crate::battle::WarheadEffects {
+            parasite: true,
+            ..Default::default()
+        }
+    ));
+    b
+}
+
+#[test]
+fn a_drive_drops_an_empty_cell_at_the_next_attack_visit_and_keeps_its_route() {
+    for x in [3, 16] {
+        let mut b = boarder_scene();
+        assert!(b.configure_locomotor(1, crate::battle::LocomotorKind::Drive));
+        assert!(b.configure_motion(1, 65));
+        b.set_ground_move_ticks(14);
+        b.set_infantry_attack_ticks(22);
+        b.set_infantry_guard_ticks(26, 26, 26, 27);
+        b.abilities.rows[0].guard_area = true;
+        let cell = OrderSpec::immediate(OrderKind::ForceAttack, OrderFocus::Cell { x, y: 3 });
+        assert_eq!(b.issue_player_orders(&[1], cell), 1);
+        b.admit_drive_order(0);
+        b.visit_ground_guard(0);
+        let due = b.agents[0].scan.visit;
+        assert!((22..=24).contains(&due));
+        b.ensure_occupancy();
+        let goal = b.ground_firing_destination(0, x, 3);
+        assert_eq!(goal.is_some(), x == 16);
+        assert_ne!(goal, Some((x, 3)));
+        let expected = goal.map_or(Order::Idle, |(x, y)| Order::Move { x, y });
+        b.tick = due - 1;
+        b.visit_ground_guard(0);
+        assert!(matches!(b.agents[0].order, Order::AttackGround { .. }));
+        b.tick = due;
+        b.visit_ground_guard(0);
+        assert_eq!(b.agents[0].order, expected);
+        assert_eq!(b.agents[0].firing_goal, None);
+    }
+}
+
+#[test]
+fn a_forced_cell_attack_keeps_the_boarders_approach_but_cannot_launch() {
+    let mut b = boarder_scene();
+    assert_eq!(b.ground_attack_reach(&[1], 16, 3), Some(false));
+    assert_eq!(b.ground_attack_reach(&[1, 2], 16, 3), Some(false));
+    let cell = OrderSpec::immediate(OrderKind::ForceAttack, OrderFocus::Cell { x: 16, y: 3 });
+    assert_eq!(b.issue_player_orders(&[1, 2], cell), 2);
+    b.ensure_occupancy();
+    let (x, y) = b.ground_firing_destination(0, 16, 3).unwrap();
+    assert_ne!((x, y), (16, 3));
+    assert_eq!(b.agents[0].order, Order::Move { x, y });
+    assert_eq!(
+        b.player_order_target(2),
+        Some(OrderTarget::AttackGround { x: 16, y: 3 })
+    );
+    b.set_campaign(true);
+    assert!(b.script_attack_ground(SIDE_PLAYER, &[1], 3, 3));
+    b.collect_actor_shot(0);
+    assert!(b.shot_buf.is_empty());
+    assert_eq!(b.ground_firing_destination(0, 3, 3), None);
+    assert!(b.order_idle(1));
+}
+
 #[test]
 fn force_is_explicit_and_survives_the_launch_pass() {
     let mut b = scene();

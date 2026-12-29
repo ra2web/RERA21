@@ -2107,6 +2107,7 @@ impl Battle {
             if next == before {
                 return false;
             }
+            self.parasite_host_damage(id, 0, -amount);
             self.units[ui].hp = next;
             self.agents[ui].estimate.heal(next - before, next);
             if next == max && self.units[ui].kind == KIND_BASE {

@@ -198,25 +198,29 @@ struct OverloadClock {
 
 impl OverloadClock {
     fn advance_roll(&mut self) {
-        let old = self.roll;
-        // A rate rounded to zero at the turning point still has a return stroke.
-        if self.rate == 0 && old == 0 {
-            return;
-        }
-        self.roll += self.rate;
-        if (old > 0 && self.roll <= 0) || (old < 0 && self.roll >= 0) {
-            self.roll = 0;
-            self.rate = 0;
-            return;
-        }
-        if self.roll.unsigned_abs() > 785 {
-            self.roll = self.roll.clamp(-785, 785);
-            self.rate = 0;
-        }
-        // The suspension damps the outward stroke more gently than the return.
-        let direction = if old > 0 { 1 } else { -1 };
-        self.rate -= direction * if self.rate * direction > 0 { 2 } else { 5 };
+        advance_hull_roll(&mut self.roll, &mut self.rate);
     }
+}
+
+fn advance_hull_roll(roll: &mut i16, rate: &mut i16) {
+    let old = *roll;
+    // A rate rounded to zero at the turning point still has a return stroke.
+    if *rate == 0 && old == 0 {
+        return;
+    }
+    *roll += *rate;
+    if (old > 0 && *roll <= 0) || (old < 0 && *roll >= 0) {
+        *roll = 0;
+        *rate = 0;
+        return;
+    }
+    if (*roll).unsigned_abs() > 785 {
+        *roll = (*roll).clamp(-785, 785);
+        *rate = 0;
+    }
+    // The suspension damps the outward stroke more gently than the return.
+    let direction = if old > 0 { 1 } else { -1 };
+    *rate -= direction * if *rate * direction > 0 { 2 } else { 5 };
 }
 
 /// Read-only occupancy of a controller. Overload flashes on the damage tick.
@@ -401,6 +405,7 @@ impl Battle {
     /// Current ownership alone cannot distinguish links with different
     /// release destinations, acquisition order or impending damage.
     pub(super) fn stamp_control(&self, stamp: &mut super::SyncStamp) {
+        self.stamp_parasites(stamp);
         let c = &self.control;
         if c.links.is_empty()
             && c.permanent.is_empty()

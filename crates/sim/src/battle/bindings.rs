@@ -60,6 +60,7 @@ impl Default for LocoBind {
 pub struct StatusBind {
     pub size: u8,
     pub parasiteable: bool,
+    pub suppression_threshold: i32,
     pub drainable: bool,
     pub warpable: bool,
     pub bombable: bool,
@@ -73,6 +74,7 @@ impl Default for StatusBind {
         Self {
             size: 1,
             parasiteable: true,
+            suppression_threshold: 0,
             drainable: false,
             warpable: true,
             bombable: true,

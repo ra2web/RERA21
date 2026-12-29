@@ -71,6 +71,8 @@ pub(super) struct Track {
     stopped_at: Option<(u16, core::num::NonZeroU16)>,
     // Only a leg admitted at this deadline shares the terminal payment.
     pub(super) handoff_tick: u32,
+    // A blocked approach keeps the new bearing until the next path visit.
+    pub(super) retry: Option<(core::num::NonZeroU32, u32)>,
     // From rest the simulation pays once before the first frame is drawn.
     pub(super) paid_on_entry: bool,
     pub(super) bend: Option<Bend>,
@@ -328,13 +330,62 @@ impl Battle {
         a.move_cooldown = remaining;
     }
 
+    pub(super) fn approach_waiting(&self, ui: usize) -> bool {
+        let a = &self.agents[ui];
+        a.motion.track.retry.is_some_and(|(until, id)| {
+            self.tick < until.get()
+                && a.firing_goal.is_some()
+                && a.order == Order::Guard { target: id }
+        })
+    }
+
+    /// Turning away from a blocked line does not authorize the new leg.
+    /// The moving contact owns the obstructed edge until the route is retried.
+    pub(super) fn defer_blocked_approach(&mut self, ui: usize, goal: (i32, i32)) {
+        if self.path_delay == 0 || !self.fixed_ground_drive(ui) {
+            return;
+        }
+        let a = &self.agents[ui];
+        let Order::Guard { target } = a.order else {
+            return;
+        };
+        let u = self.units[ui];
+        let dx = goal.0 - u.x;
+        let dy = goal.1 - u.y;
+        if a.firing_goal.is_none()
+            || !self.is_area_watch(ui)
+            || (dx != 0 && dy != 0 && dx.abs() != dy.abs())
+            || self.unit_on_bridge(u.id)
+        {
+            return;
+        }
+        let Some(cell) = self.cell_index(u.x + dx.signum(), u.y + dy.signum()) else {
+            return;
+        };
+        let Some(mark) = self.occ[cell].checked_sub(1) else {
+            return;
+        };
+        let blocker = mark as usize;
+        if self.units.get(blocker).is_some_and(|b| b.id == target)
+            && self.agents[blocker].move_cooldown != 0
+            && self.is_ground_drive(blocker)
+        {
+            let until = self.tick.saturating_add(self.path_delay);
+            self.agents[ui].motion.track.retry =
+                core::num::NonZeroU32::new(until).map(|t| (t, target));
+        }
+    }
+
     pub(super) fn admit_drive_bend(&mut self, ui: usize, at: (i32, i32)) {
         if !(self.fixed_ground_drive(ui) || self.is_ship_drive(ui))
             || !(matches!(self.agents[ui].order, Order::Move { .. })
                 || self.sentry_ship_goal(ui).is_some()
                 || (matches!(
                     self.agents[ui].order,
-                    Order::Attack { .. } | Order::AttackGround { .. } | Order::Repair { .. }
+                    Order::Attack { .. }
+                        | Order::AttackGround { .. }
+                        | Order::Repair { .. }
+                        | Order::Guard { .. }
                 ) && self.agents[ui].firing_goal.is_some()))
         {
             return;
@@ -345,6 +396,24 @@ impl Battle {
         let u = &self.units[ui];
         let entry = ((at.0 - u.x) as i8, (at.1 - u.y) as i8);
         let exit = ((next.0 - at.0) as i8, (next.1 - at.1) as i8);
+        // A crossing vehicle can clear the next edge during this stride.
+        // Keep the approach straight until the handoff, when the pathfinder
+        // can recheck the edge. Do not lock in both legs of a detour early.
+        if let Order::Move { x, y } = self.agents[ui].order
+            && self.fixed_ground_drive(ui)
+            && ((x - at.0).signum(), (y - at.1).signum())
+                == (i32::from(entry.0), i32::from(entry.1))
+            && let Some(ahead) =
+                self.cell_index(at.0 + i32::from(entry.0), at.1 + i32::from(entry.1))
+            && let Some(mark) = self.occ[ahead].checked_sub(1)
+            && self.agents.get(mark as usize).is_some_and(|a| {
+                a.move_cooldown != 0 || (self.tick != 0 && a.motion.track.handoff_tick == self.tick)
+            })
+            && self.is_ground_drive(mark as usize)
+            && !self.unit_on_bridge(u.id)
+        {
+            return;
+        }
         if self.agents[ui].body.is_some_and(|body| {
             body.yaw32 == yaw32_from_delta(i32::from(entry.0), i32::from(entry.1))
         }) {

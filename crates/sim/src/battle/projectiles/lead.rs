@@ -79,9 +79,15 @@ impl Battle {
     // The movement and combat passes are batched, but the earlier actor
     // sees a later vehicle before it has spent this tick's drive budget.
     fn visible_drive(&self, ai: usize, ti: usize) -> Option<DriveTarget> {
-        if ai >= ti {
+        // The roster is sorted for lookup. Map placement and reinsertion
+        // can give the two actors a different order in the simulation.
+        if self.sight_visit_order(ai) >= self.sight_visit_order(ti) {
             return self.drive_target(ti);
         }
+        self.opening_drive(ti)
+    }
+
+    fn opening_drive(&self, ti: usize) -> Option<DriveTarget> {
         let prior = &self.projectiles.drive_targets;
         let index = prior
             .binary_search_by_key(&self.units[ti].id, |p| p.id)
@@ -89,9 +95,37 @@ impl Battle {
         Some(prior[index])
     }
 
+    /// A sentry checks the same crossing sample as its weapon, including
+    /// the step that brings a later mover across a search ring.
+    pub(in crate::battle) fn earlier_contact_position(
+        &self,
+        ai: usize,
+        ti: usize,
+    ) -> Option<[i32; 3]> {
+        if self.sight_visit_order(ai) >= self.sight_visit_order(ti) {
+            return None;
+        }
+        self.opening_drive(ti).map(|p| p.position)
+    }
+
     pub(in crate::battle) fn fire_target_position(&self, ai: usize, ti: usize) -> [i32; 3] {
         self.visible_drive(ai, ti)
             .map_or_else(|| self.missile_target(Some(ti), 0, 0), |p| p.position)
+    }
+
+    /// A vehicle starting from rest has no opening drive sample. Its first
+    /// reservation belongs to its own visit, after an earlier gun has fired.
+    /// A continuous crossing or pivot already has a velocity sample for lead.
+    pub(super) fn pre_departure_cell(&self, ai: usize, ti: usize) -> Option<[i32; 2]> {
+        let target = &self.agents[ti];
+        let m = &target.motion;
+        (m.track_clock
+            && m.track.paid_on_entry
+            && target.move_cooldown != 0
+            && target.move_cooldown.checked_add(1) == Some(m.stride)
+            && self.sight_visit_order(ai) < self.sight_visit_order(ti)
+            && self.opening_drive(ti).is_none())
+        .then_some([i32::from(m.from_x), i32::from(m.from_y)])
     }
 
     pub(super) fn foundation_launch(
@@ -400,6 +434,41 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_move_target_sample_uses_object_visit_order_not_sorted_ids() {
+        use crate::battle::{KIND_TANK, SIDE_PLAYER, Unit};
+        use alloc::vec;
+        let units = (1..=2)
+            .map(|id| Unit {
+                id,
+                kind: KIND_TANK,
+                side: SIDE_PLAYER,
+                x: id as i32,
+                y: 1,
+                hp: 100,
+            })
+            .collect();
+        let mut b = Battle::new(4, 4, units, vec![false; 16]);
+        let prior = [16, 32, 0];
+        for id in 1..=2 {
+            b.projectiles.drive_targets.push(DriveTarget {
+                id,
+                position: prior,
+                heading: 0,
+                pace: None,
+            });
+        }
+        assert_eq!(b.earlier_contact_position(0, 1), Some(prior));
+        assert_eq!(b.earlier_contact_position(1, 0), None);
+        assert_eq!(b.fire_target_position(0, 1), prior);
+        assert_ne!(b.fire_target_position(1, 0), prior);
+        b.start_object_visits(&[(2, 0), (1, 0)]);
+        assert_ne!(b.fire_target_position(0, 1), prior);
+        assert_eq!(b.fire_target_position(1, 0), prior);
+        b.finish_drive_aim();
+        assert_ne!(b.fire_target_position(1, 0), prior);
+    }
 
     #[test]
     fn launch_uses_hull_heading_and_both_ranges_before_the_first_gravity_step() {

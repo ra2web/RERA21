@@ -159,6 +159,7 @@ pub struct AbilityProfile {
     pub omni_crush_resistant: bool,
     pub bombable: bool,
     pub parasiteable: bool,
+    pub suppression_threshold: i32,
     pub reselect_if_limboed: bool,
     pub ivan: bool,
     pub agent: bool,
@@ -381,6 +382,7 @@ impl Default for AbilityProfile {
             omni_crush_resistant: false,
             bombable: false,
             parasiteable: false,
+            suppression_threshold: 0,
             reselect_if_limboed: false,
             ivan: false,
             agent: false,
@@ -713,6 +715,10 @@ fn parse_abilities(lookup: &SectionIndex<'_>, techno: &Techno) -> AbilityProfile
             lookup.value(section, "Bombable").unwrap_or(""),
             bombable_default,
         ),
+        suppression_threshold: lookup
+            .value(section, "SuppressionThreshold")
+            .and_then(parse_i32_floor)
+            .unwrap_or_default(),
         parasiteable: parse_bool(
             lookup.value(section, "Parasiteable").unwrap_or(""),
             parasiteable_default,

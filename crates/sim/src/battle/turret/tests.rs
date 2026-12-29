@@ -1457,6 +1457,152 @@ fn a_fixed_rail_keeps_the_launch_offset_inside_the_selected_projectile_arc() {
 }
 
 #[test]
+fn vehicle_jump_uses_drive_turn_time_and_releases_on_the_actual_heading() {
+    for (start, release, facing, dx, dy) in [
+        (64, 4, 192, 4, 0),
+        (0, 2, 192, 4, 0),
+        (224, 2, 192, 4, 0),
+        (209, 2, 192, 4, 0),
+        (208, 1, 208, 3, 1),
+        (200, 1, 200, 3, 0),
+        (192, 1, 192, 4, 0),
+        (168, 2, 192, 4, 0),
+    ] {
+        let mut b = Battle::new(
+            6,
+            5,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 3, 2),
+                u(2, SIDE_ENEMY, KIND_TANK, 2, 2),
+            ],
+            open_map(6, 5),
+        );
+        assert!(b.configure(1, armed(2, 10, 30)));
+        assert!(b.configure(2, unarmed()));
+        assert!(b.configure_locomotor(1, crate::battle::LocomotorKind::Drive));
+        assert!(b.configure_motion(1, 65));
+        assert!(b.configure_body_turn(1, 40 * 45));
+        assert!(b.seed_body_yaw(1, start));
+        assert!(b.configure_ballistics(
+            1,
+            Ballistics {
+                limbo_launch: true,
+                mount: GunMount {
+                    flh: [0, 0, 30],
+                    ..GunMount::default()
+                },
+                style: 2,
+                speed_256: 76,
+                turn: 8,
+                arm: 2,
+                acceleration_q8: 768,
+                ..Ballistics::default()
+            },
+            Ballistics::default()
+        ));
+        b.attack(&[1], 2);
+        for _ in 1..release {
+            b.tick();
+            assert!(b.shots().is_empty());
+        }
+        b.tick();
+        let shot = b.shots().first().expect("jump released");
+        let yaw = (256 - facing) * 45;
+        assert_eq!(shot.hull_yaw32, yaw);
+        assert_eq!(shot.yaw32, yaw);
+        let jump = b.missile_samples().next().expect("jump in flight");
+        assert_eq!(jump.position, [3 * 256 - dx, 2 * 256 - dy, 30]);
+    }
+}
+
+#[test]
+fn vehicle_jump_cannot_steer_a_committed_stride_to_bring_a_target_into_arc() {
+    let mut b = Battle::new(
+        6,
+        6,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 3, 3),
+            u(2, SIDE_ENEMY, KIND_TANK, 2, 3),
+            u(3, SIDE_ENEMY, KIND_TANK, 2, 2),
+        ],
+        open_map(6, 6),
+    );
+    assert!(b.configure(1, armed(2, 10, 30)));
+    assert!(b.configure(2, unarmed()));
+    assert!(b.configure(3, unarmed()));
+    assert!(b.configure_locomotor(1, crate::battle::LocomotorKind::Drive));
+    assert!(b.configure_motion(1, 65));
+    assert!(b.configure_body_turn(1, 40 * 45));
+    assert!(b.seed_body_yaw(1, 224));
+    assert!(b.configure_ballistics(
+        1,
+        Ballistics {
+            limbo_launch: true,
+            turn: 8,
+            ..Ballistics::default()
+        },
+        Ballistics::default()
+    ));
+    b.attack(&[1], 2);
+    let mover = &mut b.agents[0];
+    mover.motion.from_x = 4;
+    mover.motion.from_y = 4;
+    mover.motion.stride = 12;
+    mover.move_cooldown = 3;
+    b.aim_turrets();
+    assert_eq!(b.body_yaw32(1), Some(45 * 32));
+    assert!(!b.body_may_fire(0, 1));
+    assert!(b.body_may_fire(0, 2));
+
+    b.agents[0].move_cooldown = 0;
+    b.aim_turrets();
+    assert!(!b.body_may_fire(0, 1));
+    b.turn_turrets();
+    assert_eq!(b.body_yaw32(1), Some(90 * 32));
+    assert!(b.body_may_fire(0, 1));
+}
+
+#[test]
+fn only_a_jump_defers_the_short_hull_pivot_until_after_the_fire_check() {
+    for jump in [false, true] {
+        let mut b = Battle::new(
+            5,
+            5,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 3, 3),
+                u(2, SIDE_ENEMY, KIND_TANK, 2, 3),
+            ],
+            open_map(5, 5),
+        );
+        assert!(b.configure(1, armed(2, 10, 30)));
+        assert!(b.configure(2, unarmed()));
+        assert!(b.configure_locomotor(1, crate::battle::LocomotorKind::Drive));
+        assert!(b.configure_motion(1, 65));
+        assert!(b.configure_body_turn(1, 40 * 45));
+        assert!(b.seed_body_yaw(1, 224));
+        assert!(b.configure_ballistics(
+            1,
+            Ballistics {
+                limbo_launch: jump,
+                rocket: (!jump).then(crate::battle::RocketRules::default),
+                turn: 8,
+                ..Ballistics::default()
+            },
+            Ballistics::default()
+        ));
+        // A coincident aim point has no bearing and must not force a pivot.
+        assert!(b.body_facing_cell(0, 0, 3, 3));
+        assert_eq!(b.vehicle_bearing(0, 3 * 256, 3 * 256), None);
+        b.attack(&[1], 2);
+        assert!(!b.body_may_fire(0, 1));
+        b.aim_turrets();
+        assert_eq!(b.body_may_fire(0, 1), !jump);
+        b.turn_turrets();
+        assert!(b.body_may_fire(0, 1));
+    }
+}
+
+#[test]
 fn attack_without_turret_gates_fire_on_hull_facing() {
     let mut b = Battle::new(
         3,

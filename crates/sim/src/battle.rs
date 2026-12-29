@@ -1161,7 +1161,7 @@ pub struct Battle {
     column_drives: BTreeMap<u32, vehicle_column::EntryDrive>,
     path_delay: u32,
     blockage_path_delay: u32,
-    column_probe: Option<usize>,
+    column_probe: Option<vehicle_column::Probe>,
     column_visits: Vec<(u32, u32)>,
     /// When set, path/reinforce helpers rebuild occupancy before reading it.
     occ_dirty: bool,
@@ -2216,6 +2216,10 @@ impl Battle {
                     | (u32::from(a.hunting) << 2));
             }
             mix((u32::from(a.move_cooldown) << 16) | u32::from(a.cooldown));
+            if let Some((until, target)) = a.motion.track.retry {
+                mix(until.get());
+                mix(target);
+            }
             if let Some(deadline) = a.area_profile.as_ref().and_then(|area| area.deadline()) {
                 mix(deadline);
                 mix(u32::from(a.area_pending));
@@ -2513,6 +2517,7 @@ impl Battle {
                 self.agents[i].hunting = false;
                 self.agents[i].landing_search = false;
                 self.agents[i].firing_goal = None;
+                self.agents[i].motion.track.retry = None;
                 self.agents[i].motion.parked_guard = false;
                 self.agents[i].motion.guard_station = None;
                 self.agents[i].motion.mining_approach = 0;
@@ -3228,6 +3233,12 @@ impl Battle {
             {
                 continue;
             }
+            if self.agents[ui].motion.track.retry.is_some() {
+                if self.approach_waiting(ui) {
+                    continue;
+                }
+                self.agents[ui].motion.track.retry = None;
+            }
             if self.agents[ui].motion.jet != 0 && self.advance_rotor_move(ui) {
                 continue;
             }
@@ -3303,7 +3314,9 @@ impl Battle {
                             continue;
                         }
                         if !self.can_engage_target(ui, ti) {
-                            self.agents[ui].order = Order::Idle;
+                            if !self.finish_boarding_approach(ui, ti) {
+                                self.agents[ui].order = Order::Idle;
+                            }
                             continue;
                         }
                         let dist = chebyshev(
@@ -3313,8 +3326,7 @@ impl Battle {
                             self.units[ti].y,
                         );
                         if self.in_attack_range(ui, ti, dist)
-                            && (guard
-                                || braced
+                            && (braced
                                 || self
                                     .pending_hunt_drive(ui, ti, self.agents[ui].firing_goal)
                                     .is_none())
@@ -3469,11 +3481,16 @@ impl Battle {
                 match b.building_ingress_step(ui) {
                     Some(n) => (Some(n), true),
                     None => {
-                        let probing = !b.column_drives.is_empty()
-                            && b.column_may_follow(uid)
-                            && b.is_ground_drive(ui);
-                        if probing {
-                            b.column_probe = Some(ui);
+                        if (!b.column_drives.is_empty() || b.agents[ui].firing_goal.is_some())
+                            && b.is_ground_drive(ui)
+                        {
+                            b.column_probe = if b.column_may_follow(uid) {
+                                Some(vehicle_column::Probe::Entry(ui))
+                            } else if b.agents[ui].firing_goal.is_some() {
+                                Some(vehicle_column::Probe::Firing(ui))
+                            } else {
+                                None
+                            };
                         }
                         let step = b.next_step_ungated(ux, uy, gx, gy, uid);
                         b.column_probe = None;
@@ -3486,10 +3503,20 @@ impl Battle {
                 // DriveLocomotor: hold the cell until the bound hull faces the step.
                 // Hovering sentries can strafe while facing their target.
                 if station.is_none() && !self.prepare_drive_step(ui, dx, dy) {
+                    self.defer_blocked_approach(ui, (gx, gy));
                     continue;
                 }
                 let from = self.cell_index(ux, uy);
                 let to = self.cell_index(nx, ny);
+                if self.agents[ui].firing_goal.is_some()
+                    && let Some(cell) = to
+                    && let Some(oi) = self.occ[cell].checked_sub(1)
+                    && !(self.last_path_on_bridge() && self.high_deck_at(cell))
+                    && self.is_ground_drive(ui)
+                    && self.firing_traffic(ui, oi as usize)
+                {
+                    continue;
+                }
                 if !self.column_drives.is_empty()
                     && let Some(cell) = to
                     && self.wait_for_column_traffic(ui, cell, (gx, gy))
@@ -3971,7 +3998,9 @@ impl Battle {
             return;
         }
         if !self.can_engage_target(ui, ti) {
-            self.release_weapon_contact(ui);
+            if !self.finish_boarding_approach(ui, ti) {
+                self.release_weapon_contact(ui);
+            }
             return;
         }
         let in_range = if self.ivan_weapon_vs(ui, ti) {
@@ -4438,6 +4467,15 @@ impl Battle {
         gy: i32,
         self_id: u32,
     ) -> Option<(i32, i32)> {
+        // A lead vehicle may have reserved our shared firing point.
+        // Plan to the point itself and let the stride recheck the head.
+        if let Some(vehicle_column::Probe::Firing(ui)) = self.column_probe
+            && let Some(cell) = self.cell_index(gx, gy)
+            && let Some(oi) = self.occ[cell].checked_sub(1)
+            && self.firing_traffic(ui, oi as usize)
+        {
+            return self.ground_step((sx, sy), (gx, gy), self_id);
+        }
         // Goal may be occupied by the chase target; stand on nearest reachable open cell.
         let goal = self
             .nearest_open_toward(gx, gy, self_id)
@@ -4809,6 +4847,12 @@ impl Battle {
     // Projectile dispersion uses the authored range even when the shooter
     // gets additional reach against the selected target.
     fn select_base_weapon(&self, ai: usize, ti: usize) -> Option<(u8, WeaponRef<'_>, bool)> {
+        let candidate = self.candidate_weapon(ai, ti)?;
+        self.can_launch_parasite(ai, ti, candidate.0)
+            .then_some(candidate)
+    }
+
+    fn candidate_weapon(&self, ai: usize, ti: usize) -> Option<(u8, WeaponRef<'_>, bool)> {
         let spec = self.agents.get(ai)?.spec.as_ref()?;
         if ti >= self.units.len() {
             return None;
@@ -4834,8 +4878,7 @@ impl Battle {
         };
         let (slot, weapon) =
             select_weapon_pref(spec, air, armor, pref, self.agents[ai].naval.promoted)?;
-        self.can_launch_parasite(ai, ti, slot)
-            .then_some((slot, weapon, air))
+        Some((slot, weapon, air))
     }
 
     fn weapon_preference(&self, ai: usize, ti: usize, air: bool) -> naval::WeaponSlotPref {

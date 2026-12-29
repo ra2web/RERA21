@@ -41,9 +41,24 @@ impl Battle {
         let (x, y) = previous?;
         let point = (i32::from(x), i32::from(y));
         let unit = self.units[ai];
+        // In range, a launch already lined up at this crossing takes
+        // precedence over steering around the very target it will hit.
+        if self.agents[ai].cooldown == 0
+            && self.agents[ai]
+                .ballistics
+                .iter()
+                .any(|gun| gun.limbo_launch)
+            && self.tracked_weapon(ai, ti).is_some_and(|(slot, _)| {
+                self.agents[ai].ballistics[usize::from(slot)].limbo_launch
+                    && self.body_may_fire(ai, ti)
+            })
+        {
+            return None;
+        }
         (point != (unit.x, unit.y)
             && self.is_ground_drive(ai)
-            && self.timed_ground_hunter(ai)
+            && (self.timed_ground_hunter(ai)
+                || (self.is_area_watch(ai) && self.agents[ti].move_cooldown != 0))
             && self.hunt_cell_open(ai, point)
             && self.fires_from_cell(ai, ti, point))
         .then_some((x, y))
@@ -115,7 +130,18 @@ impl Battle {
             .firing_goal
             .filter(|&(x, y)| (i32::from(x), i32::from(y)) != (self.units[ai].x, self.units[ai].y));
         let next = self.firing_approach(ai, ti, prior, self.approach_reset);
-        self.agents[ai].firing_goal = next;
+        // A crossing can occupy the sentry's destination for a single
+        // stride. Route to an open neighbour without replacing that
+        // destination. The next visit rechecks the original cell.
+        let crossing = sentry
+            && drive
+            && self.agents[ti].move_cooldown != 0
+            && prior.is_some_and(|(x, y)| (i32::from(x), i32::from(y)) == (t.x, t.y))
+            && self.is_ground_drive(ti)
+            && self.unit_on_bridge(t.id) == self.unit_on_bridge(self.units[ai].id);
+        if !crossing || next.is_none() {
+            self.agents[ai].firing_goal = next;
+        }
         next.map(|(x, y)| (i32::from(x), i32::from(y)))
     }
 
@@ -286,6 +312,22 @@ impl Battle {
                         fallback = candidate;
                         if self.hunt_cell_open(ai, candidate) {
                             return Some(candidate);
+                        }
+                        // A moving victim can already own the next approach cell.
+                        // Try the near side of that reservation along the approach
+                        // ray before stepping off it. Never enter the occupied cell.
+                        if let Some(ti) = ti
+                            && self.agents[ti].move_cooldown != 0
+                            && (self.units[ti].x, self.units[ti].y) == candidate
+                            && self.is_ground_drive(ai)
+                        {
+                            let (sx, sy) = steering::displacement(heading, 256);
+                            let near = cell_at(candidate.0 * 256 + sx, candidate.1 * 256 + sy);
+                            if self.hunt_cell_open(ai, near)
+                                && self.hunt_firing_cell(ai, Some(ti), ray.1, near, range, gun)
+                            {
+                                return Some(near);
+                            }
                         }
                         for (nx, ny) in NEIGHBORS {
                             let point = (candidate.0 + nx, candidate.1 + ny);

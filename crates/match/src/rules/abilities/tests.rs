@@ -34,6 +34,24 @@ fn unarmed_building_guard_defaults_to_simple_even_for_repair_facilities() {
 }
 
 #[test]
+fn suppression_threshold_is_a_per_type_damage_value() {
+    let ini = sections(&[
+        ("VehicleTypes", &[("0", "A"), ("1", "B")]),
+        ("A", &[("Strength", "100"), ("SuppressionThreshold", "17")]),
+        ("B", &[("Strength", "100")]),
+    ]);
+    let rules = Rules::new(&ini);
+    let threshold = |name| {
+        rules
+            .abilities(rules.get(name).unwrap().index)
+            .unwrap()
+            .suppression_threshold
+    };
+    assert_eq!(threshold("A"), 17);
+    assert_eq!(threshold("B"), 0);
+}
+
+#[test]
 fn launch_reselection_requires_type_opt_in() {
     let ini = sections(&[
         ("InfantryTypes", &[("0", "A"), ("1", "B")]),

@@ -1586,7 +1586,7 @@ impl BattleSession {
             pitch_mrad: battle.vehicle_pitch_mrad_at(i),
             roll_mrad: battle
                 .grapple_pose(id)
-                .map_or_else(|| battle.overload_roll_mrad_at(i), |grip| grip.roll_mrad),
+                .map_or_else(|| battle.hull_roll_mrad_at(i), |grip| grip.roll_mrad),
             animation: VehicleAnimation {
                 placement_age: battle.placement_age_at(i),
                 rotary_frame: battle.rotary_frame_at(i),

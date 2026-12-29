@@ -689,7 +689,7 @@ fn a_locked_boarder_stops_being_a_world_target_during_launch() {
         );
         b.agents[0].order = order;
         assert!(b.can_engage_target(0, 1));
-        b.start_boarding(1, 3);
+        b.start_boarding(1, 3, true);
         // An existing contact may be visited before the next acquisition pass.
         b.resolve_movers(0..1, false);
         assert_eq!(b.agents[0].order, Order::Idle);
@@ -703,4 +703,162 @@ fn a_locked_boarder_stops_being_a_world_target_during_launch() {
         b.clear_stale_attack_orders();
         assert_eq!(b.agents[0].order, Order::Idle);
     }
+}
+
+fn infested_vehicle(rof: u16) -> Battle {
+    let mut b = Battle::new(
+        8,
+        5,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 2, 2),
+            u(2, SIDE_ENEMY, KIND_TANK, 3, 2),
+            u(3, SIDE_PLAYER, KIND_TANK, 5, 2),
+        ],
+        open(8, 5),
+    );
+    assert!(b.configure_status(
+        1,
+        StatusBind {
+            suppression_threshold: 5,
+            ..Default::default()
+        }
+    ));
+    assert!(b.configure(
+        1,
+        UnitSpec {
+            max_hp: default_hp(KIND_TANK),
+            targets: crate::battle::TARGETS_GROUND,
+            range_256: 512,
+            damage: 24,
+            rof,
+            speed: 1,
+            armor: 0,
+            verses: [500; 11],
+            secondary: None,
+        }
+    ));
+    assert!(b.configure_warhead(
+        1,
+        0,
+        WarheadEffects {
+            parasite: true,
+            rocker: true,
+            ..Default::default()
+        }
+    ));
+    b.ensure_occupancy();
+    b.start_boarding(0, 2, false);
+    b.finish_boarding(2, b.tick);
+    assert!(b.land_parasite(0, 1, 48, 0));
+    assert_eq!(b.units[1].hp, default_hp(KIND_TANK) - 12);
+    assert!(b.is_infested(2));
+    assert!(!b.grip_blocks_action(1));
+    assert!(!b.status_infest(2, 1, ParasiteBite::default()));
+    b
+}
+
+#[test]
+fn a_vehicle_bite_uses_primary_verses_and_counts_the_pulse_step_in_reload() {
+    for period in [1u16, 7, 60] {
+        let mut b = infested_vehicle(period);
+        let hp = b.units[1].hp;
+        for offset in 1..=period {
+            b.tick += 1;
+            b.tick_status();
+            assert_eq!(b.units[1].hp, hp - if offset == period { 12 } else { 0 });
+            if offset == 1 && period > 1 {
+                assert_ne!(b.hull_roll_mrad_at(1), 0);
+            }
+        }
+        assert!(b.units[0].in_parasite_limbo());
+    }
+}
+
+#[test]
+fn only_external_hits_over_threshold_prevent_release_while_suppression_lasts() {
+    // Six damage against a threshold of five suppresses escape for seven
+    // steps. Neither the firing rhythm nor the host's movement is disabled.
+    for (source, damage, period, survives) in [
+        (3, 5, 1, true),
+        (1, 6, 1, true),
+        (3, 6, 6, false),
+        (3, 6, 7, true),
+    ] {
+        let mut b = infested_vehicle(period);
+        b.units[1].hp = 12 + damage;
+        assert_eq!(
+            b.power_damage(2, damage, source, SIDE_PLAYER, false),
+            damage
+        );
+        assert!(!b.grip_blocks_action(1));
+        for _ in 0..period {
+            b.tick += 1;
+            b.tick_status();
+        }
+        assert_eq!(b.units[1].hp, 0);
+        assert!(!b.is_infested(2));
+        assert_eq!(b.units[0].hp > 0, survives);
+        if survives {
+            assert_eq!((b.units[0].x, b.units[0].y), (3, 2));
+            assert!(!b.grip_blocks_action(0));
+        }
+    }
+}
+
+#[test]
+fn repair_clears_an_attached_land_parasite_once_and_stops_future_bites() {
+    let mut b = infested_vehicle(1);
+    assert!(!b.heal_hitpoints(2, 0));
+    assert!(b.is_infested(2));
+    assert!(b.heal_hitpoints(2, 1));
+    assert_eq!(b.units[0].hp, 0);
+    assert!(!b.is_infested(2));
+    b.tick += 1;
+    b.tick_status();
+    assert_eq!(b.units[1].hp, default_hp(KIND_TANK) - 11);
+}
+
+#[test]
+fn an_unseen_suppression_clock_is_part_of_the_battle_stamp() {
+    let mut left = infested_vehicle(7);
+    let mut right = infested_vehicle(7);
+    assert_eq!(left.sync_stamp(), right.sync_stamp());
+    left.parasite_host_damage(2, 3, 6);
+    assert_ne!(left.sync_stamp(), right.sync_stamp());
+    right.parasite_host_damage(2, 3, 6);
+    assert_eq!(left.sync_stamp(), right.sync_stamp());
+}
+
+#[test]
+fn a_dead_vehicle_passes_its_heading_to_the_surviving_parasite() {
+    for heading in [0, 64, 128, 192] {
+        let mut b = infested_vehicle(1);
+        for id in [1, 2] {
+            assert!(b.configure_body_turn(id, 360));
+            assert!(b.seed_body_yaw(id, if id == 1 { 32 } else { heading }));
+        }
+        let yaw = b.body_yaw32(2);
+        b.units[1].hp = 1;
+        b.tick += 1;
+        b.tick_status();
+        assert!(!b.is_infested(2));
+        assert_eq!(b.body_yaw32(1), yaw);
+    }
+}
+
+#[test]
+fn passive_healing_keeps_the_parasite_but_protection_and_recycling_remove_it() {
+    let mut b = infested_vehicle(1);
+    assert!(b.heal_mobile(2, 1));
+    assert!(b.is_infested(2));
+    b.apply_curtain(2, 75, false);
+    assert!(!b.is_infested(2));
+    assert_eq!(b.units[0].hp, 0);
+
+    let mut b = infested_vehicle(1);
+    let refund = b.roster_recycling_value(0);
+    assert_eq!(b.release_recycled_host(2), refund);
+    assert_eq!(b.release_recycled_host(2), 0);
+    assert!(!b.is_infested(2));
+    assert_eq!(b.units[0].hp, 0);
 }

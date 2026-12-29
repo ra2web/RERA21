@@ -139,6 +139,7 @@ impl Battle {
             control: false,
             particle_carrier: false,
             boarding: false,
+            rest_contact: false,
             launch_row: None,
             after_unit: self.order_bank.next_activation.saturating_sub(1),
             displaced: false,

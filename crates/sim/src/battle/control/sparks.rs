@@ -188,6 +188,17 @@ impl SparkPass {
 
 impl Battle {
     pub(super) fn emit_overload_sparks(&mut self, [x, y, z]: [i32; 3]) {
+        // The pulse picks sites before resolving the effect at each site.
+        // A missing particle definition must not change the hull reaction.
+        for _ in 0..5 {
+            let dy = self.scenario_rng.range(0..=400) as i32 - 200;
+            let dx = self.scenario_rng.range(0..=400) as i32 - 200;
+            self.emit_default_sparks([x + dx, y + dy, z + 100]);
+        }
+    }
+
+    /// One emitter at the exact impact site. The caller owns any scatter.
+    pub(super) fn emit_default_sparks(&mut self, origin: [i32; 3]) {
         let duration = self
             .control
             .table
@@ -195,21 +206,15 @@ impl Battle {
             .as_deref()
             .filter(|profile| profile.cap > 0 && profile.life > 0 && !profile.colors.is_empty())
             .map(|profile| profile.duration.max(1));
-        // The pulse picks sites before resolving the effect at each site.
-        // A missing particle definition must not change the hull reaction.
-        for _ in 0..5 {
-            let dy = self.scenario_rng.range(0..=400) as i32 - 200;
-            let dx = self.scenario_rng.range(0..=400) as i32 - 200;
-            let Some(remaining) = duration else { continue };
-            let slot = self.admit_animation(u32::MAX);
-            self.control.sparks.push(Emitter {
-                slot,
-                origin: [x + dx, y + dy, z + 100],
-                remaining,
-                phase: 29,
-                particles: Vec::new(),
-            });
-        }
+        let Some(remaining) = duration else { return };
+        let slot = self.admit_animation(u32::MAX);
+        self.control.sparks.push(Emitter {
+            slot,
+            origin,
+            remaining,
+            phase: 29,
+            particles: Vec::new(),
+        });
     }
 
     fn visit_overload_sparks(&mut self, index: usize) -> bool {

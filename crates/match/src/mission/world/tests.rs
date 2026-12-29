@@ -467,6 +467,26 @@ fn attachment_damage_raises_attack_only_on_the_damage_tick() {
             hp: 100,
         },
     ]);
+    // Seed the mission observer before a hit can occur. Use a weapon with
+    // a quiet interval, so first contact and periodic pulses are distinct.
+    let period = 7;
+    assert!(b.configure(
+        1,
+        rera21_sim::battle::UnitSpec {
+            max_hp: 100,
+            targets: rera21_sim::battle::TARGETS_GROUND,
+            range_256: 384,
+            damage: 10,
+            rof: period,
+            speed: 0,
+            armor: 0,
+            verses: [1000; 11],
+            secondary: None,
+        }
+    ));
+    world.observe(&b, |_| Some(("Tank", false)), &owners);
+    assert!(!world.matches(0, 6, 0, None));
+    world.clear();
     b.warhead_hit(
         0,
         1,
@@ -478,24 +498,17 @@ fn attachment_damage_raises_attack_only_on_the_damage_tick() {
         }),
     );
     assert!(b.is_infested(2));
-    for _ in 0..100 {
+    for step in 0..=period * 2 {
         b.tick();
         world.observe(&b, |_| Some(("Tank", false)), &owners);
         assert!(b.hits().is_empty());
-        if !b.settled_wounds().is_empty() {
-            assert!(world.matches(0, 6, 0, None));
-            assert!(world.matches(0, 44, 0, Some(4)));
-            assert!(!world.matches(0, 44, 0, Some(7)));
-            world.clear();
-            b.tick();
-            world.observe(&b, |_| Some(("Tank", false)), &owners);
-            assert!(!world.matches(0, 6, 0, None));
-            return;
-        }
-        assert!(!world.matches(0, 6, 0, None));
+        let expected = step % period == 0;
+        assert_eq!(b.settled_wounds().len(), usize::from(expected));
+        assert_eq!(world.matches(0, 6, 0, None), expected);
+        assert_eq!(world.matches(0, 44, 0, Some(4)), expected);
+        assert!(!world.matches(0, 44, 0, Some(7)));
         world.clear();
     }
-    panic!("attachment never damaged its host");
 }
 
 #[test]

@@ -663,6 +663,36 @@ fn new_orders_and_lost_targets_clear_the_scheduled_shot() {
 }
 
 #[test]
+fn a_boarding_launch_expires_contacts_before_the_attacker_can_land() {
+    for timed in [false, true] {
+        for order in [Order::Attack { target: 2 }, Order::Guard { target: 2 }] {
+            let mut b = scene(None);
+            if !timed {
+                b.set_passive_search(0, None);
+            }
+            b.tick = 25;
+            let observer = &mut b.agents[0];
+            observer.order = order;
+            observer.scan.next = 50;
+            observer.scan.fire_at = 28;
+            observer.scan.firing_at_id = 2;
+            observer.firing_goal = Some((2, 1));
+            let mut rng = b.scenario_rng.clone();
+            let due = if timed { b.tick + rng.range(4..=8) } else { 50 };
+            b.start_boarding(1, 1, false);
+            let observer = &b.agents[0];
+            assert_eq!(observer.order, Order::Idle);
+            assert_eq!(observer.firing_goal, None);
+            assert_eq!(observer.scan.next, due);
+            assert_eq!(observer.scan.fire_at, 0);
+            assert_eq!(observer.scan.firing_at_id, 0);
+            b.clear_stale_attack_orders();
+            assert_eq!(b.scenario_rng, rng);
+        }
+    }
+}
+
+#[test]
 fn only_a_long_remaining_search_interval_is_shortened() {
     for remaining in [0, 4, 10, 11, 20] {
         let mut scan = PassiveScan::new(0);

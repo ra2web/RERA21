@@ -553,6 +553,7 @@ pub fn bind_status(battle: &mut Battle, rules: &Rules, techno: &Techno, id: u32)
         StatusBind {
             size: techno.size,
             parasiteable: profile.parasiteable,
+            suppression_threshold: profile.suppression_threshold,
             drainable: profile.drainable,
             warpable: profile.warpable,
             bombable: profile.bombable,

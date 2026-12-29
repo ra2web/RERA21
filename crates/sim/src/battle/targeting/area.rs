@@ -33,9 +33,9 @@ impl Battle {
     /// on guard, such as reinforcements after their script has ended.
     pub(in crate::battle) fn resume_default_watch(&mut self, i: usize) {
         let a = &self.agents[i];
-        if a.ground_guard.is_some()
-            || a.order != Order::Idle
+        if a.order != Order::Idle
             || a.maneuver != Maneuver::None
+            || a.ground_guard.is_some_and(|g| !g.in_transit())
             || a.worker
             || a.sleeping
             || a.hunting
@@ -56,6 +56,40 @@ impl Battle {
         {
             let id = self.units[i].id;
             self.scenario_ground_guard(id, rate);
+        }
+    }
+
+    /// A competing hunter that has committed to a firing cell finishes
+    /// its route when another boarder claims the host. Without a route,
+    /// Hunt keeps its own clock and can select a different target.
+    pub(in crate::battle) fn finish_boarding_approach(&mut self, i: usize, ti: usize) -> bool {
+        let a = &self.agents[i];
+        if a.firing_goal.is_none()
+            || !a.hunting
+            || !self.abilities.rows[i].guard_area
+            || !self.is_ground_drive(i)
+            || !self.valid_parasite_host(ti)
+            || self
+                .candidate_weapon(i, ti)
+                .is_none_or(|(slot, _, _)| self.can_launch_parasite(i, ti, slot))
+        {
+            return false;
+        }
+        self.interrupt_watch(i);
+        self.agents[i].hunting = false;
+        self.resume_firing_approach(i);
+        true
+    }
+
+    /// A returning boarder assumes its default mission at the landing
+    /// cell. Keep acquisition on the normal visit so it obeys exploration,
+    /// object order and the active weapon's reload.
+    pub(in crate::battle) fn resume_after_boarding(&mut self, i: usize) {
+        if self.abilities.rows[i].guard_area && self.units[i].has_combat_position() {
+            self.interrupt_watch(i);
+            self.agents[i].hunting = false;
+            self.agents[i].scan.retarget(self.tick);
+            self.resume_default_watch(i);
         }
     }
 

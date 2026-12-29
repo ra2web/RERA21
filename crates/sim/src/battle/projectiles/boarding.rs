@@ -32,7 +32,7 @@ impl Battle {
         let connected = hit
             && self.index_of(flight.to_id).is_some_and(|i| {
                 let target = self.units[i];
-                target.hp > 0 && !target.in_parasite_limbo() && target.kind == KIND_INFANTRY
+                target.hp > 0 && !target.in_parasite_limbo()
             });
         let landing = Landing {
             from: flight.from_id,
@@ -64,14 +64,12 @@ impl Battle {
         self.projectiles.landings.clear();
     }
 
-    /// The attacker is back on the ground, in the place of its victim, before
-    /// anything the victim sets off goes off.
+    /// Resolve host attachment or infantry replacement before death effects.
     fn land_boarder(&mut self, landing: Landing) {
         self.defer_death_chain(|b| b.place_boarder(landing));
     }
 
     fn place_boarder(&mut self, landing: Landing) {
-        self.finish_boarding(landing.host, landing.launched);
         self.set_boarding_infantry(landing.from, false);
         let Some(ai) = self.index_of(landing.from) else {
             return;
@@ -87,21 +85,29 @@ impl Battle {
         let mut replaced = false;
         if landing.connected
             && let Some(ti) = self.index_of(landing.host)
-            && self.units[ti].kind == KIND_INFANTRY
-            && self.parasite_target_ok(ti)
+            && self.valid_parasite_host(ti)
         {
-            let victim = self.units[ti];
-            let target_deck = self.unit_on_bridge(victim.id);
-            let target_spot = self.unit_sub_cell(victim.id);
-            let target_facing = self.body_yaw32(victim.id);
-            self.warhead_hit(ai, ti, landing.damage, landing.slot, None);
-            if self.units[ti].hp <= 0 {
-                self.occ_clear_unit_cells(ti);
-                destination = (victim.x, victim.y);
-                deck = target_deck;
-                spot = target_spot;
-                facing = target_facing;
-                replaced = true;
+            // Failed contact does not cancel the host's approach timer.
+            // A delayed flight must never overwrite a newer reservation.
+            self.finish_boarding(landing.host, landing.launched);
+            if self.units[ti].kind != KIND_INFANTRY {
+                if self.land_parasite(ai, ti, landing.damage, landing.slot) {
+                    return;
+                }
+            } else {
+                let victim = self.units[ti];
+                let target_deck = self.unit_on_bridge(victim.id);
+                let target_spot = self.unit_sub_cell(victim.id);
+                let target_facing = self.body_yaw32(victim.id);
+                self.warhead_hit(ai, ti, landing.damage, landing.slot, None);
+                if self.units[ti].hp <= 0 {
+                    self.occ_clear_unit_cells(ti);
+                    destination = (victim.x, victim.y);
+                    deck = target_deck;
+                    spot = target_spot;
+                    facing = target_facing;
+                    replaced = true;
+                }
             }
         }
         // A lost lock returns to the release site. Never displace another
@@ -135,6 +141,7 @@ impl Battle {
         }
         self.agents[ai].reentered = core::num::NonZeroU32::new(self.tick);
         self.invalidate_targeting_index();
+        self.resume_after_boarding(ai);
         if replaced {
             self.on_cell_entered(ai, landing.origin, destination);
             self.pickup_on_landing(ai);

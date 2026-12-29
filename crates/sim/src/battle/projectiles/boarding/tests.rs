@@ -252,3 +252,73 @@ fn boarding_lost_host_restores_release_occupancy_without_a_second_kill() {
     assert_eq!(battle.units[0].hp, 100);
     assert!(!battle.is_infested(2));
 }
+
+fn vehicle_pair() -> Battle {
+    let mut battle = pair();
+    for i in 0..2 {
+        battle.occ_clear_unit_cells(i);
+        battle.units[i].kind = crate::battle::KIND_TANK;
+        battle.set_layer_mark(16 + i, crate::battle::MOBILITY_LAND, i as u32 + 1);
+    }
+    battle
+}
+
+#[test]
+fn vehicle_leap_releases_occupancy_and_bites_on_entry_then_each_reload() {
+    let mut battle = vehicle_pair();
+    launch(&mut battle);
+    assert_eq!(battle.boarding_infantry_type(1, SIDE_PLAYER), None);
+    for _ in 0..10 {
+        assert!(battle.units[0].in_parasite_limbo());
+        assert_eq!(battle.layer_mark(16, crate::battle::MOBILITY_LAND), 0);
+        assert!(!battle.parasite_target_ok(1));
+        assert_eq!(battle.missile_samples().count(), 1);
+        step(&mut battle);
+    }
+    assert_eq!(battle.units[1].hp, 125);
+    assert_eq!(battle.missile_samples().count(), 0);
+    step(&mut battle);
+    assert!(battle.is_infested(2));
+    assert_eq!(battle.units[1].hp, 95);
+    assert!(battle.units[0].in_parasite_limbo());
+    for _ in 1..30 {
+        step(&mut battle);
+        assert_eq!(battle.units[1].hp, 95);
+    }
+    step(&mut battle);
+    assert_eq!(battle.units[1].hp, 65);
+}
+
+#[test]
+fn lost_vehicle_lock_never_retargets_and_cannot_displace_an_occupant() {
+    let mut battle = vehicle_pair();
+    launch(&mut battle);
+    battle.occ_clear_unit_cells(1);
+    battle.units[1].x = 2;
+    battle.set_layer_mark(16, crate::battle::MOBILITY_LAND, 2);
+    assert!(battle.status_set_invulnerable(2, 50));
+    for _ in 0..32 {
+        step(&mut battle);
+    }
+    assert!(!battle.is_infested(2));
+    assert_eq!(battle.units[1].hp, 125);
+    assert_eq!(battle.units[0].hp, 0);
+    assert_eq!(battle.layer_mark(16, crate::battle::MOBILITY_LAND), 2);
+}
+
+#[test]
+fn a_miss_leaves_the_host_reserved_until_the_original_approach_expires() {
+    let mut battle = vehicle_pair();
+    launch(&mut battle);
+    let flight = battle.projectiles.flights.remove(0);
+    battle.boarding_contact(flight, false);
+    assert!(!battle.units[0].in_parasite_limbo());
+    assert!(!battle.is_infested(2));
+    assert!(!battle.can_launch_parasite(0, 1, 0));
+    for _ in 1..20 {
+        step(&mut battle);
+    }
+    assert!(!battle.can_launch_parasite(0, 1, 0));
+    step(&mut battle);
+    assert!(battle.can_launch_parasite(0, 1, 0));
+}

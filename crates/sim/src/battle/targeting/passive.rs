@@ -37,9 +37,16 @@ enum Watch {
     Local,
     Area((i32, i32)),
     Sticky,
+    /// A temporary drive clock. The post is the eventual arrival cell,
+    /// including a factory's automatic step away from the exit.
+    InTransit,
 }
 
 impl GroundGuard {
+    pub(super) fn in_transit(self) -> bool {
+        self.watch == Watch::InTransit
+    }
+
     pub(in crate::battle) fn new(rate: u32) -> Self {
         Self {
             rate,
@@ -251,6 +258,7 @@ impl Battle {
                         state.point(post);
                     }
                     Watch::Sticky => state.word(2),
+                    Watch::InTransit => state.word(3),
                 }
             } else {
                 state.word(0);
@@ -272,9 +280,14 @@ impl Battle {
     /// Build once per damage phase and reuse the allocation. Stable ids
     /// survive roster compaction and spawning.
     pub(in crate::battle) fn expire_combat_target(&mut self, target: u32) {
-        if self.targeting_delay == 0 {
-            return;
+        if self.targeting_delay != 0 {
+            self.expire_tracked_target(target);
         }
+    }
+
+    /// A target leaving the map can reappear before casualty cleanup.
+    /// Drop its contacts at departure, including orders in untimed battles.
+    pub(in crate::battle) fn expire_tracked_target(&mut self, target: u32) {
         if !self.target_watch_ready {
             self.target_watch.clear();
             for (unit, a) in self.units.iter().zip(&self.agents) {
@@ -300,8 +313,13 @@ impl Battle {
                 // Only a dedicated combat order ends with the target.
                 if matches!(a.order, Order::Attack { .. } | Order::Guard { .. }) {
                     a.order = Order::Idle;
+                    a.firing_goal = None;
                 }
-                a.scan.lost(self.tick, &mut self.scenario_rng);
+                if self.targeting_delay == 0 {
+                    a.scan.ordered();
+                } else {
+                    a.scan.lost(self.tick, &mut self.scenario_rng);
+                }
             }
         }
     }
@@ -674,7 +692,11 @@ impl Battle {
         if let Some(rate) = self.infantry_guard_ticks
             && (self.is_ground_drive(i) || self.is_ship_drive(i))
         {
-            self.agents[i].ground_guard = Some(GroundGuard::new(rate));
+            let mut clock = GroundGuard::new(rate);
+            if self.abilities.rows[i].guard_area {
+                clock.watch = Watch::InTransit;
+            }
+            self.agents[i].ground_guard = Some(clock);
         }
     }
 
@@ -735,7 +757,8 @@ impl Battle {
                 | (Order::Idle | Order::Guard { .. }, _) => Duty::Guard,
                 _ => Duty::Assigned,
             };
-            if guard.duty != duty {
+            let entering = guard.duty != duty;
+            if entering {
                 let accepting_guard = guard.duty == Duty::Stopping && duty == Duty::Guard;
                 guard.duty = duty;
                 a.scan.visit = self.tick;
@@ -762,6 +785,12 @@ impl Battle {
                     && !a.hunting
                     && self.tick >= a.scan.visit
                 {
+                    if !entering
+                        && let Order::AttackGround { x, y, .. } = a.order
+                        && self.finish_boarding_cell_attack(i, x, y)
+                    {
+                        return;
+                    }
                     let delay = self.next_mission_interval(period);
                     self.agents[i].scan.visit = self.tick.saturating_add(delay);
                 }

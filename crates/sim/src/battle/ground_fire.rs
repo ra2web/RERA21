@@ -236,6 +236,40 @@ impl Battle {
         Some(ui)
     }
 
+    fn cell_lacks_host(&self, ui: usize, slot: u8) -> bool {
+        self.agents[ui].ballistics[usize::from(slot)].limbo_launch
+            && self
+                .warhead_effects(self.units[ui].id, self.stance_weapon_source(ui, slot))
+                .parasite
+    }
+
+    /// The Attack mission checks its target again on its next visit.
+    /// Losing a cell contact leaves a previously issued approach intact.
+    pub(super) fn finish_boarding_cell_attack(&mut self, ui: usize, x: i32, y: i32) -> bool {
+        if !self.agents[ui]
+            .ballistics
+            .iter()
+            .any(|gun| gun.limbo_launch)
+            || self
+                .ground_weapon(ui, x, y)
+                .is_none_or(|(slot, _)| !self.cell_lacks_host(ui, slot))
+        {
+            return false;
+        }
+        self.resume_firing_approach(ui);
+        true
+    }
+
+    pub(super) fn resume_firing_approach(&mut self, ui: usize) {
+        self.agents[ui].order = self.agents[ui]
+            .firing_goal
+            .take()
+            .map_or(Order::Idle, |(x, y)| Order::Move {
+                x: i32::from(x),
+                y: i32::from(y),
+            });
+    }
+
     pub(super) fn ground_firing_destination(
         &mut self,
         ui: usize,
@@ -246,14 +280,29 @@ impl Battle {
             self.agents[ui].order = Order::Idle;
             return None;
         };
-        let gun = self.agents[ui].ballistics[usize::from(slot)];
-        let range = self.agents[ui].target_range(weapon.range_256, false);
-        if self.in_ground_range(ui, x, y) || self.is_braced(ui) || self.units[ui].kind == KIND_BASE
-        {
+        let at_range = self.ground_weapon_reaches(ui, x, y, slot, weapon.range_256);
+        let boarding = self.cell_lacks_host(ui, slot);
+        // Losing a host does not redirect the approach to the clicked
+        // cell. The drive keeps the firing position it already chose.
+        let goal = if boarding && let Some((gx, gy)) = self.agents[ui].firing_goal {
+            Some((i32::from(gx), i32::from(gy)))
+        } else if at_range || self.is_braced(ui) || self.units[ui].kind == KIND_BASE {
             self.agents[ui].firing_goal = None;
-            return None;
+            None
+        } else {
+            let range = self.agents[ui].target_range(weapon.range_256, false);
+            let gun = self.agents[ui].ballistics[usize::from(slot)];
+            self.seek_ground_firing_cell(ui, self.ground_weapon_point(&gun, x, y), range, gun)
+        };
+        if boarding
+            && !(self.is_ground_drive(ui)
+                && self.ground_move_ticks.is_some()
+                && self.infantry_attack_ticks.is_some()
+                && self.agents[ui].ground_guard.is_some())
+        {
+            self.resume_firing_approach(ui);
         }
-        self.seek_ground_firing_cell(ui, self.ground_weapon_point(&gun, x, y), range, gun)
+        goal
     }
 
     pub(super) fn collect_ground_shot(
@@ -265,12 +314,13 @@ impl Battle {
         previous_slot: Option<u8>,
     ) {
         if self.agents[ui].cooldown != 0
-            || !self.in_ground_range(ui, x, y)
             || (self.agents[ui].mobility == MOBILITY_FLY && !self.fixed_wing_can_fire(ui))
         {
             return;
         }
         if let Some((slot, weapon)) = self.ground_weapon(ui, x, y)
+            && !self.cell_lacks_host(ui, slot)
+            && self.ground_weapon_reaches(ui, x, y, slot, weapon.range_256)
             && self.turret_slot_ready(ui, slot)
             && self.body_facing_cell(ui, slot, x, y)
         {

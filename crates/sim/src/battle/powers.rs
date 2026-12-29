@@ -251,6 +251,7 @@ impl Battle {
         if dealt == 0 {
             return 0;
         }
+        self.parasite_host_damage(id, firer_id, amount);
         self.units[ui].hp = after;
         // Sourced wound once per real HP drop.
         // firer_id 0 = source-free (seat from caller, often 0); living player-0 keeps id≠0.

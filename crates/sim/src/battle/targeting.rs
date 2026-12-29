@@ -199,6 +199,13 @@ impl Battle {
         ((x + 128).div_euclid(256), (y + 128).div_euclid(256))
     }
 
+    fn area_contact_position(&self, attacker: usize, i: usize) -> Option<[i32; 3]> {
+        if self.agents[i].move_cooldown == 0 || !self.is_ground_drive(i) {
+            return None;
+        }
+        self.earlier_contact_position(attacker, i)
+    }
+
     fn scan_guard_contacts(
         &self,
         attacker: usize,
@@ -262,6 +269,10 @@ impl Battle {
                     ax.clamp(u.x, u.x + fp.w.max(1) - 1),
                     ay.clamp(u.y, u.y + fp.h.max(1) - 1),
                 )
+            } else if area.is_some()
+                && let Some([x, y, _]) = self.area_contact_position(attacker, i)
+            {
+                ((x + 128).div_euclid(256), (y + 128).div_euclid(256))
             } else {
                 self.guard_cell(i)
             };
@@ -406,7 +417,10 @@ impl Battle {
                 continue;
             }
             let distance = if let Some(search) = area {
-                let distance = self.threat_distance(center, i);
+                let position = self
+                    .area_contact_position(attacker, i)
+                    .unwrap_or_else(|| self.object_center_256(i));
+                let distance = Self::threat_separation(center, position);
                 if distance > i128::from(search.radius)
                     || search
                         .explored

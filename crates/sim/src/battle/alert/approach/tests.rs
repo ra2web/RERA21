@@ -407,3 +407,110 @@ fn reset_distance_uses_centre_and_rejects_a_newly_blocked_goal() {
     b.blocked[idx] = true;
     assert_eq!(b.hunt_approach(1, 2, prior, 3), Some((53, 75)));
 }
+
+#[test]
+fn intercept_keeps_to_the_ray_on_the_near_side_of_a_reservation() {
+    let mut b = field_pair((15, 10), (10, 10), false);
+    let gun = b.agents[0].ballistics[0];
+    let ray = ([15 * 256, 10 * 256, 0], [9 * 256, 10 * 256, 0]);
+    b.agents[1].move_cooldown = 2;
+    assert_eq!(
+        b.seek_hunt_cell(0, Some(1), ray, 460, 460, gun),
+        Some((11, 10))
+    );
+    let c = b.cell_index(11, 10).unwrap();
+    b.blocked[c] = true;
+    let alternate = b.seek_hunt_cell(0, Some(1), ray, 460, 460, gun).unwrap();
+    assert_ne!(alternate, (11, 10));
+    assert_ne!(alternate, (10, 10));
+    assert!(b.hunt_cell_open(0, alternate));
+}
+
+#[test]
+fn sentry_finishes_an_existing_intercept_only_while_the_contact_moves() {
+    let mut b = field_pair((12, 10), (10, 10), false);
+    b.scenario_area_guard(1);
+    b.agents[0].order = Order::Guard { target: 2 };
+    let goal = Some((11, 10));
+    assert_eq!(b.pending_hunt_drive(0, 1, goal), None);
+    b.agents[1].move_cooldown = 2;
+    assert_eq!(b.pending_hunt_drive(0, 1, None), None);
+    assert_eq!(b.pending_hunt_drive(0, 1, goal), goal);
+    let c = b.cell_index(11, 10).unwrap();
+    b.blocked[c] = true;
+    assert_eq!(b.pending_hunt_drive(0, 1, goal), None);
+}
+
+#[test]
+fn drive_waits_to_commit_a_detour_around_a_crossing_vehicle() {
+    let mut b = field_pair((6, 10), (8, 10), false);
+    bind_drive(&mut b, 2, spec(256));
+    assert!(b.configure_body_turn(1, 225));
+    assert!(b.seed_body_yaw(1, 64));
+    b.agents[0].order = Order::Move { x: 12, y: 10 };
+    let step = b.ground_step((6, 10), (12, 10), 1).unwrap();
+    assert_eq!(step, (7, 10));
+    assert!(b.following_ground_step().is_some());
+    b.agents[1].move_cooldown = 3;
+    b.admit_drive_bend(0, step);
+    assert!(!b.agents[0].motion.track.bending());
+    b.agents[1].move_cooldown = 0;
+    b.admit_drive_bend(0, step);
+    assert!(b.agents[0].motion.track.bending());
+}
+
+#[test]
+fn a_sentry_detours_without_forgetting_a_temporarily_reserved_goal() {
+    let mut b = field_pair((15, 10), (10, 10), false);
+    bind_drive(&mut b, 2, spec(256));
+    b.scenario_area_guard(1);
+    b.agents[0].order = Order::Guard { target: 2 };
+    let prior = Some((10, 10));
+    b.agents[0].firing_goal = prior;
+    b.agents[1].move_cooldown = 2;
+    let next = b.ordered_firing_destination(0, 1).unwrap();
+    assert_ne!(next, (10, 10));
+    assert!(b.hunt_cell_open(0, next));
+    assert_eq!(b.agents[0].firing_goal, prior);
+    b.agents[1].move_cooldown = 0;
+    b.ordered_firing_destination(0, 1);
+    assert_ne!(b.agents[0].firing_goal, prior);
+}
+
+#[test]
+fn a_ready_boarder_keeps_its_launch_bearing_ahead_of_a_detour() {
+    let mut b = field_pair((11, 10), (10, 10), false);
+    b.scenario_area_guard(1);
+    b.agents[0].order = Order::Guard { target: 2 };
+    b.agents[1].move_cooldown = 2;
+    let goal = Some((9, 10));
+    b.agents[0].ballistics[0].limbo_launch = true;
+    assert!(b.in_attack_range(0, 1, 1));
+    assert_eq!(b.pending_hunt_drive(0, 1, goal), None);
+    b.agents[0].cooldown = 1;
+    assert_eq!(b.pending_hunt_drive(0, 1, goal), goal);
+}
+
+#[test]
+fn a_blocked_sentry_retries_by_the_path_clock_and_yields_to_new_orders() {
+    let mut b = field_pair((11, 10), (10, 10), false);
+    bind_drive(&mut b, 2, spec(256));
+    b.scenario_area_guard(1);
+    b.agents[0].order = Order::Guard { target: 2 };
+    b.agents[0].firing_goal = Some((9, 10));
+    b.agents[1].move_cooldown = 2;
+    b.tick = 80;
+    b.set_path_delays(0, 60);
+    b.defer_blocked_approach(0, (9, 10));
+    assert!(!b.approach_waiting(0));
+    b.set_path_delays(8, 60);
+    b.defer_blocked_approach(0, (9, 10));
+    b.tick = 87;
+    assert!(b.approach_waiting(0));
+    b.tick = 88;
+    assert!(!b.approach_waiting(0));
+    b.defer_blocked_approach(0, (9, 10));
+    b.move_to(&[1], 13, 10);
+    assert!(!b.approach_waiting(0));
+    assert!(b.agents[0].motion.track.retry.is_none());
+}
