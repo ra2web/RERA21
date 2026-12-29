@@ -1941,6 +1941,31 @@ fn threat_defaults_follow_type_load_and_reload_order() {
 }
 
 #[test]
+fn vertical_rounds_follow_their_image_and_keep_scenario_overrides() {
+    let mut rules = Sections::from([
+        (
+            "Round".into(),
+            vec![
+                ("Vertical".into(), "yes".into()),
+                ("Image".into(), "payload".into()),
+            ],
+        ),
+        (
+            "Other".into(),
+            vec![
+                ("Vertical".into(), "yes".into()),
+                ("Image".into(), "Payload".into()),
+                ("Voxel".into(), "no".into()),
+            ],
+        ),
+    ]);
+    let art = Sections::from([("Payload".into(), vec![("Voxel".into(), "yes".into())])]);
+    merge_weapon_mounts(&mut rules, &art);
+    assert_eq!(section_field(Some(&rules), "Round", "Voxel"), Some("yes"));
+    assert_eq!(section_field(Some(&rules), "Other", "Voxel"), Some("no"));
+}
+
+#[test]
 fn firing_offsets_resolve_the_building_image_and_keep_scenario_overrides() {
     let mut rules = Sections::from([
         ("BuildingTypes".into(), vec![("0".into(), "POST".into())]),

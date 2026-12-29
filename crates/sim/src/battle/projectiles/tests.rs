@@ -341,11 +341,85 @@ fn vertical_drop_has_a_physical_sample_until_the_visit_after_surface_crossing() 
 }
 
 #[test]
+fn voxel_launch_speed_depends_on_the_quantized_bearing() {
+    for (x, y, speed) in [(-206, 0, 1), (-233, 112, 0), (-814, 47, 1), (-593, 47, 0)] {
+        assert_eq!(guidance::drop_vector(x, y).speed, speed, "{x},{y}");
+    }
+}
+
+#[test]
+fn vertical_voxel_preserves_the_launch_plane_through_descent() {
+    for (dx, dy, facing) in [
+        (-429, 95, 25),
+        (-41, 27, 27),
+        (-206, 0, 24),
+        (206, 0, 8),
+        (0, 64, 0),
+    ] {
+        let b = drop_battle(549);
+        let vector = guidance::drop_vector(dx, dy);
+        let (shell, _) = b.vertical_launch([512, 512, 550], 1, 52, vector, false);
+        assert_eq!(shell.lead.unwrap().drop_facing, Some(facing));
+        assert_eq!(&shell.step[..2], &[0, 0]);
+    }
+}
+
+#[test]
+fn vertical_drop_checks_the_ground_occupant_independently_of_the_ordered_target() {
+    for (side, offset, height, contact) in [
+        (SIDE_ENEMY, 96, 72, true),
+        (SIDE_ENEMY, 96, 100, false),
+        (SIDE_ENEMY, 127, 1, true),
+        (SIDE_ENEMY, 128, 1, false),
+        (SIDE_ALLY, 96, 72, false),
+    ] {
+        let mut b = Battle::new(
+            8,
+            5,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 1, 2),
+                u(2, SIDE_ENEMY, KIND_TANK, 5, 2),
+                u(3, side, KIND_TANK, 3, 2),
+            ],
+            open_map(8, 5),
+        );
+        b.ensure_occupancy();
+        // The low edge belongs to this cell even at exactly half a cell.
+        // The first integration takes a height of one to zero.
+        let start = [3 * 256 - offset, 2 * 256, height];
+        assert_eq!(lead::cell(start), [3, 2]);
+        let (shell, _) = b.vertical_launch(start, 1, 52, Default::default(), false);
+        let mut flight = Flight {
+            from_id: 1,
+            firer_side: SIDE_PLAYER,
+            to_id: 2,
+            targets: TARGETS_GROUND,
+            aim_x: 3,
+            aim_y: 2,
+            shell: Some(shell),
+            style: 1,
+            ..Flight::default()
+        };
+        let expected = if contact {
+            guidance::Course::Impact
+        } else {
+            guidance::Course::Flying
+        };
+        assert_eq!(b.guide_missile(&mut flight), expected, "{side} {start:?}");
+        assert_eq!(
+            flight.contact_point,
+            contact.then_some([3 * 256, 2 * 256, 0])
+        );
+    }
+}
+
+#[test]
 fn drop_threshold_controls_high_flights_and_keeps_the_last_full_increment() {
     let b = Battle::new(4, 4, vec![], open_map(4, 4));
     let start = [512, 512, 1430];
     for (threshold, ticks, last_speed) in [(52, 54, 52), (0, 53, 53)] {
-        let (mut shell, estimate) = b.vertical_launch(start, 1, threshold);
+        let (mut shell, estimate) =
+            b.vertical_launch(start, 1, threshold, Default::default(), false);
         assert_eq!(estimate, ticks);
         for _ in 0..ticks {
             assert!(shell.position[2] >= 0);
@@ -354,7 +428,7 @@ fn drop_threshold_controls_high_flights_and_keeps_the_last_full_increment() {
         assert!(shell.position[2] < 0);
         assert_eq!(shell.step[2], -last_speed);
     }
-    let (mut shell, _) = b.vertical_launch(start, 5, 52);
+    let (mut shell, _) = b.vertical_launch(start, 5, 52, Default::default(), false);
     for _ in 0..14 {
         assert!(shell.cross_deck(None).is_none());
     }
@@ -2292,7 +2366,9 @@ fn arcs_enter_a_live_foundation_from_the_side_only_below_two_levels() {
             lead: Some(lead::Travel {
                 launched: 0,
                 fractional_z: false,
+                inaccurate: false,
                 vertical_speed: None,
+                drop_facing: None,
             }),
         };
         let mut f = Flight {

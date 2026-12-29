@@ -276,6 +276,7 @@ impl Rocket {
     fn sample(self, tick: u32, from: u32, slot: u8) -> MissileSample {
         MissileSample {
             motor_age: self.motor_age(tick),
+            drop_facing: None,
             takeoff_puffs: self.takeoff_puffs(tick),
             trail: self.last_trail == Some(tick),
             from,

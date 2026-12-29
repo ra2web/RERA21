@@ -16,6 +16,28 @@ fn sections(entries: &[(&str, &[(&str, &str)])]) -> Sections {
 }
 
 #[test]
+fn stationary_fire_is_opt_in_and_belongs_to_the_weapon_slot() {
+    let rows = sections(&[
+        ("VehicleTypes", &[("0", "Carrier")]),
+        ("Carrier", &[("Primary", "Release"), ("Secondary", "Hold")]),
+        ("Release", &[("Damage", "50"), ("Projectile", "Payload")]),
+        (
+            "Hold",
+            &[
+                ("Damage", "50"),
+                ("Projectile", "Payload"),
+                ("FireWhileMoving", "no"),
+            ],
+        ),
+        ("Payload", &[("Vertical", "yes")]),
+    ]);
+    let rules = Rules::new(&rows);
+    let unit = rules.get("Carrier").unwrap();
+    assert!(!unit.primary.as_ref().unwrap().ballistics.stationary_fire);
+    assert!(unit.secondary.as_ref().unwrap().ballistics.stationary_fire);
+}
+
+#[test]
 fn ordinary_vertical_rounds_use_the_projectile_not_artillery_gravity() {
     for (properties, expected) in [
         (

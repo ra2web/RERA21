@@ -131,6 +131,7 @@ struct Round {
     slot: u8,
     sampled: bool,
     pending_launch: bool,
+    drop_facing: Option<u8>,
     direction: Option<World>,
     id: u32,
     tracking: Option<(u32, u8)>,
@@ -634,6 +635,7 @@ impl Art {
             slot: shot.slot,
             sampled: guided,
             pending_launch: !guided,
+            drop_facing: None,
             direction: None,
             id: shot.from,
             arc: shot.arc,
@@ -752,7 +754,10 @@ impl Art {
             let dx = next.0 - round.at.0;
             let dy = next.2 - round.at.2;
             let dz = next.1 - round.at.1;
-            let yaw = (-dx.atan2(-dy).to_degrees() * 32.0).round() as i32;
+            let yaw = round.drop_facing.map_or_else(
+                || (-dx.atan2(-dy).to_degrees() * 32.0).round() as i32,
+                |facing| i32::from(facing) * 360,
+            );
             let pitch = (-dz.atan2(dx.hypot(dy)) * 1000.0).round() as i16;
             let pose = super::super::SpritePose {
                 kind: super::super::KIND_VEHICLE,
@@ -909,6 +914,7 @@ impl Round {
             let previous = self.at;
             let [x, y, z] = s.position.map(f64::from);
             self.at = (x, z, y);
+            self.drop_facing = s.drop_facing;
             let [dx, dy, dz] = s.velocity.map(|v| f64::from(v) / 4096.0);
             self.direction = Some((x + dx, z + dz, y + dy));
             if continuous && let Some(line) = self.plan.line {

@@ -198,6 +198,8 @@ pub struct Ballistics {
     /// A vertical release uses the socket's XY and detonates above this height.
     /// It retains ordinary (non-artillery) target reach before release.
     pub drop_ceiling: Option<i32>,
+    /// Use the projected unit launch vector for a voxel payload.
+    pub voxel_drop: bool,
     pub instant: InstantAim,
     pub inviso: bool,
     /// Ordinary rounds iterate Cluster, including the default single burst.
@@ -236,6 +238,8 @@ pub struct Ballistics {
     pub concealed_fire: bool,
     /// No hull alignment required for this particular weapon slot.
     pub omni_fire: bool,
+    /// The weapon cannot release while its carrier is in transit.
+    pub stationary_fire: bool,
     /// A wave with zero ambient damage still travels and refracts the surface.
     pub sonic_damage: Option<i32>,
     /// The shot opens a spark, flame or rail stream at the muzzle.
@@ -254,6 +258,11 @@ pub struct Ballistics {
 }
 
 impl Ballistics {
+    pub(super) fn vertical_drop(&self) -> Option<i32> {
+        self.drop_ceiling
+            .filter(|_| self.launch_ticks == 0 && self.rocket.is_none())
+    }
+
     pub(super) fn predicts_damage(&self) -> bool {
         !self.uncertain_hit && self.sonic_damage.is_none()
     }
@@ -1470,9 +1479,7 @@ impl Battle {
         }
 
         // launch_ticks > 0 (spawned missiles): aim at launch-time ground cell like style 1.
-        let drop_ceiling = ballistics
-            .drop_ceiling
-            .filter(|_| ballistics.launch_ticks == 0 && ballistics.rocket.is_none());
+        let drop_ceiling = ballistics.vertical_drop();
         let style = if ballistics.launch_ticks > 0 || drop_ceiling.is_some() {
             1
         } else {
@@ -1535,8 +1542,34 @@ impl Battle {
             [flight_aim_x, flight_aim_y] = lead::cell(origin);
             collision = ImpactCollision::None;
             effect.target_air_height = 0;
-            let (shell, estimate) =
-                self.vertical_launch(origin, ballistics.gravity, ballistics.speed_256);
+            let launch = if ballistics.voxel_drop {
+                let target = ti.map_or_else(
+                    || self.missile_target(None, aim_x, aim_y),
+                    |i| self.object_center_256(i),
+                );
+                guidance::drop_vector(
+                    i64::from(target[0]) - i64::from(origin[0]),
+                    i64::from(target[1]) - i64::from(origin[1]),
+                )
+            } else {
+                guidance::DropVector::default()
+            };
+            let (mut shell, estimate) = self.vertical_launch(
+                origin,
+                ballistics.gravity,
+                ballistics.speed_256,
+                launch,
+                impact.inaccurate,
+            );
+            // A grounded mount below the surface still integrates its
+            // horizontal launch step before the first terrain contact.
+            if ballistics.voxel_drop && origin[2] < self.shell_floor(origin) {
+                let speed = i64::from(launch.speed) + i64::from(ballistics.gravity);
+                let [vx, vy] = launch
+                    .direction
+                    .map(|d| (d * speed).div_euclid(guidance::SCALE) as i32);
+                shell.step = [vx, vy, 0, 0];
+            }
             let next = origin[2]
                 .saturating_add(shell.step[2])
                 .saturating_sub(shell.step[3]);
@@ -3340,7 +3373,15 @@ impl Battle {
 
     fn splash_eligible(&self, flight: &Flight, vi: usize, psychedelic: bool) -> bool {
         let victim = self.units[vi];
-        if victim.id == flight.from_id || self.damage_immune(vi) {
+        // Launch immunity does not follow a dropped payload. Its own
+        // carrier is subject to the same blast and alliance rules.
+        if (victim.id == flight.from_id
+            && !flight
+                .shell
+                .and_then(|s| s.lead)
+                .is_some_and(|t| t.vertical_speed.is_some()))
+            || self.damage_immune(vi)
+        {
             return false;
         }
         // Fire-time firer_side + Battle::allied: no FF unless affects_allies

@@ -1200,6 +1200,7 @@ impl Battle {
                     self.cancel_deploy_landing(i);
                 }
                 self.clear_maneuver(i);
+                self.stop_bomb_run(i);
             }
         }
     }

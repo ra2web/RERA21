@@ -1727,6 +1727,25 @@ fn merge_weapon_mounts(
     art: &Sections,
 ) -> BTreeMap<String, InfantryDeployTiming> {
     let mut timings = BTreeMap::new();
+    // Vertical voxel rounds use the mount-to-target bearing to initialise
+    // their speed. Resolve that property along with sockets, before play.
+    for (id, entries) in rules.iter_mut() {
+        if !entries
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("Vertical"))
+            || entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("Voxel"))
+        {
+            continue;
+        }
+        let image = entries
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Image"))
+            .map_or(id.as_str(), |(_, v)| v.trim());
+        if let Some(value) = section_field(Some(art), image, "Voxel") {
+            entries.push(("Voxel".into(), value.to_owned()));
+        }
+    }
     let art = index_art_sections(art);
     let types: Vec<_> = [
         "VehicleTypes",

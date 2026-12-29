@@ -15,6 +15,8 @@ pub(super) struct DriveTarget {
 pub(super) struct Travel {
     pub launched: u32,
     pub fractional_z: bool,
+    pub inaccurate: bool,
+    pub drop_facing: Option<u8>,
     pub vertical_speed: Option<core::num::NonZeroU16>,
 }
 
@@ -111,6 +113,8 @@ impl Battle {
                 lead: Some(Travel {
                     launched: self.tick,
                     fractional_z,
+                    inaccurate: false,
+                    drop_facing: None,
                     vertical_speed: None,
                 }),
             },
@@ -156,6 +160,8 @@ impl Battle {
                 lead: Some(Travel {
                     launched: self.tick,
                     fractional_z,
+                    inaccurate: false,
+                    drop_facing: None,
                     vertical_speed: None,
                 }),
             },
@@ -181,7 +187,10 @@ impl Battle {
         origin: [i32; 3],
         acceleration: u16,
         threshold: u16,
+        launch: super::guidance::DropVector,
+        inaccurate: bool,
     ) -> (arc::Shell, u16) {
+        let initial = launch.speed;
         let floor = self.shell_floor(origin);
         let distance = origin[2].saturating_sub(floor).max(0) as u32 + 1;
         let acceleration = acceleration.min(255);
@@ -194,22 +203,62 @@ impl Battle {
             u16::MAX
         } else {
             threshold
+                .saturating_sub(initial)
                 .div_ceil(acceleration)
                 .saturating_mul(acceleration)
+                .saturating_add(initial)
         };
-        let estimate = super::flight_ticks(distance, speed, 0, acceleration << 8);
+        let mut estimate = super::flight_ticks(distance, speed, 0, acceleration << 8);
+        // The launch vector contributes at most one unit per step and
+        // cannot bring the crossing forward by more than one visit.
+        if initial > 0 && acceleration > 0 && estimate > 1 {
+            let n = u64::from(estimate - 1);
+            let ramp = n.min(u64::from((speed - initial) / acceleration));
+            let reach = ramp * u64::from(initial)
+                + ramp * (ramp + 1) / 2 * u64::from(acceleration)
+                + (n - ramp) * u64::from(speed);
+            estimate -= u16::from(reach >= u64::from(distance));
+        }
         (
             arc::Shell {
                 position: origin,
-                step: [0, 0, -i32::from(acceleration == 0), i32::from(acceleration)],
+                step: [
+                    0,
+                    0,
+                    -i32::from(initial.max(u16::from(acceleration == 0))),
+                    i32::from(acceleration),
+                ],
                 lead: Some(Travel {
                     launched: self.tick,
                     fractional_z: false,
+                    inaccurate,
                     vertical_speed: core::num::NonZeroU16::new(speed),
+                    drop_facing: launch.facing,
                 }),
             },
             estimate,
         )
+    }
+
+    /// A falling round tests the ground stack under the *new* sample.
+    /// Pick by cell-local centre before checking diplomacy. Contact uses
+    /// the physical anchor, which can differ from a foundation's centre.
+    fn drop_contact(&self, flight: &Flight, point: [i32; 3], x: i32, y: i32) -> Option<[i32; 3]> {
+        let mut closest = None;
+        self.visit_ground_marks(x, y, |i| {
+            let [cx, cy, _] = self.object_center_256(i);
+            let score = ((cx + 128) & 255).pow(2) + ((cy + 128) & 255).pow(2);
+            if closest.is_none_or(|(best, _)| score < best) {
+                closest = Some((score, i));
+            }
+        });
+        let (_, i) = closest?;
+        let unit = &self.units[i];
+        if unit.id == flight.from_id || self.allied(flight.firer_side, unit.side) {
+            return None;
+        }
+        let anchor = self.missile_target(Some(i), x, y);
+        (scatter::distance(point, anchor) < 128).then_some(anchor)
     }
 
     /// Only a live target whose footprint contains the launch aim can
@@ -244,12 +293,18 @@ impl Battle {
             if !self.in_bounds(x, y) {
                 return guidance::Course::Expired;
             }
-            let floor = self.shell_floor(point);
-            if before.position[2] >= floor {
-                return guidance::Course::Flying;
+            if let Some(anchor) = self.drop_contact(flight, point, x, y) {
+                if !travel.inaccurate {
+                    point = anchor;
+                }
+            } else {
+                let floor = self.shell_floor(point);
+                if before.position[2] >= floor {
+                    return guidance::Course::Flying;
+                }
+                point[2] = floor;
+                flight.collision = ImpactCollision::Ground;
             }
-            point[2] = floor;
-            flight.collision = ImpactCollision::Ground;
         } else {
             if !self.in_bounds(x, y) {
                 return guidance::Course::Expired;

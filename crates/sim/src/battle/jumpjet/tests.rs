@@ -248,8 +248,7 @@ fn position(b: &Battle) -> (i32, i32) {
     )
 }
 
-#[test]
-fn pursuing_balloon_keeps_course_and_thrust_through_interception() {
+fn armed_balloon(x: i32, y: i32) -> Battle {
     let mut b = helicopter();
     b.set_rotor_hunt_ticks(14);
     b.set_passive_search(27, Some(14));
@@ -278,10 +277,175 @@ fn pursuing_balloon_keeps_course_and_thrust_through_interception() {
             ..craft()
         }
     ));
-    let mut target = unit(2, KIND_TANK, 8);
-    target.y = 9;
+    let mut target = unit(2, KIND_TANK, x);
+    target.y = y;
     assert!(b.reinforce_exact(target, MOBILITY_LAND));
     b.scenario_sleep(&[2]);
+    b
+}
+
+fn vertical_bomber(x: i32) -> Battle {
+    use crate::battle::Ballistics;
+    let mut b = armed_balloon(x, 10);
+    let bomb = Ballistics {
+        cell_rangefinding: true,
+        omni_fire: true,
+        drop_ceiling: Some(i32::MAX),
+        speed_256: 52,
+        gravity: 1,
+        ..Default::default()
+    };
+    assert!(b.configure_ballistics(1, bomb, Ballistics::default()));
+    b
+}
+
+#[test]
+fn vertical_attack_keeps_flying_after_the_first_release() {
+    let mut b = vertical_bomber(8);
+    assert_eq!(b.order_attack(&[1], 2, false), 1);
+    let mut releases = 0;
+    for _ in 0..450 {
+        b.tick();
+        if let Some(shot) = b.shots().iter().find(|shot| shot.from == 1) {
+            let [x, y, z] = shot.effect.projectile_position.unwrap();
+            assert!(z > 0);
+            if releases == 0 {
+                // Range permits release before the airframe reaches the target.
+                assert!(x > 8 * 256);
+            }
+            releases += 1;
+            if (x, y) == (8 * 256, 10 * 256) {
+                assert!(releases > 1);
+                assert_eq!(position(&b), (-4 * 256, 0));
+                return;
+            }
+        }
+    }
+    panic!(
+        "no overhead drop after {releases} releases at {:?}",
+        position(&b)
+    );
+}
+
+#[test]
+fn stationary_release_waits_for_hover_despite_omnidirectional_aim() {
+    let mut b = vertical_bomber(8);
+    b.agents[0].ballistics[0].stationary_fire = true;
+    assert_eq!(b.order_attack(&[1], 2, false), 1);
+    for _ in 0..400 {
+        b.tick();
+        if b.shots().iter().any(|shot| shot.from == 1) {
+            assert_eq!(position(&b), (-4 * 256, 0));
+            return;
+        }
+    }
+    panic!("no release after reaching hover");
+}
+
+#[test]
+fn vertical_hunter_releases_from_rest_then_climbs_over_nearby_contact() {
+    let mut b = vertical_bomber(11);
+    b.scenario_hunt(&[1]);
+    b.tick();
+    let first = b.shots().iter().find(|shot| shot.from == 1).unwrap();
+    assert_eq!(first.effect.source_air_height, 0);
+    assert_eq!((first.tx, first.ty), (12, 10));
+    b.tick();
+    assert_eq!(b.air_height(1), b.jet_profile(0).climb);
+    for _ in 0..250 {
+        b.tick();
+        if position(&b) == (-256, 0)
+            && b.shots()
+                .iter()
+                .any(|s| s.from == 1 && s.effect.source_air_height > 0 && (s.tx, s.ty) == (11, 10))
+        {
+            return;
+        }
+    }
+    panic!("no airborne release over the contact");
+}
+
+#[test]
+fn stopping_a_bomb_run_leaves_the_released_round_on_course() {
+    let mut b = vertical_bomber(8);
+    assert_eq!(b.order_attack(&[1], 2, false), 1);
+    let release = (0..350)
+        .find_map(|_| {
+            b.tick();
+            b.shots().iter().find(|s| s.from == 1).copied()
+        })
+        .unwrap();
+    let [x, y, z] = release.effect.projectile_position.unwrap();
+    assert!(z > 0);
+    assert_eq!(b.order_stop(&[1]), 1);
+    for _ in 0..50 {
+        b.tick();
+        assert_eq!(b.player_order_target(1), None);
+        assert!(!b.shots().iter().any(|s| s.from == 1));
+        if let Some(hit) = b.impacts().iter().find(|s| s.from == 1) {
+            assert_eq!(hit.effect.projectile_position, Some([x, y, 0]));
+            return;
+        }
+    }
+    panic!("stop cancelled a released round");
+}
+
+#[test]
+fn stopping_a_bomb_run_guards_the_stop_cell_without_resuming_pursuit() {
+    for passive in [true, false] {
+        let mut b = vertical_bomber(8);
+        b.agents[0].no_passive = !passive;
+        assert_eq!(b.order_attack(&[1], 2, false), 1);
+        assert!((0..350).any(|_| {
+            b.tick();
+            b.shots().iter().any(|shot| shot.from == 1)
+        }));
+        let before = position(&b);
+        let cell = (b.units[0].x, b.units[0].y);
+        let center = ((cell.0 - 12) * 256, (cell.1 - 10) * 256);
+        assert_ne!(cell, (8, 10));
+        assert_ne!(before, center);
+        let reload = b.agents[0].cooldown;
+        assert!(reload > 0);
+        assert_eq!(b.order_stop(&[1]), 1);
+        assert_eq!(position(&b), before);
+        assert_eq!(b.agents[0].cooldown, reload);
+        let mut released = false;
+        let mut guarded_in_flight = false;
+        for _ in 0..120 {
+            b.tick();
+            assert_eq!(b.player_order_target(1), None);
+            if b.agents[0].order == (Order::Guard { target: 2 }) {
+                guarded_in_flight |= position(&b) != center;
+            }
+            released |= b.shots().iter().any(|shot| shot.from == 1);
+        }
+        assert_eq!(guarded_in_flight, passive);
+        assert_eq!(released, passive);
+        assert_eq!(position(&b), center);
+    }
+}
+
+#[test]
+fn a_new_move_replaces_the_stop_cell_during_a_bomb_run() {
+    let mut b = vertical_bomber(8);
+    assert_eq!(b.order_attack(&[1], 2, false), 1);
+    assert!((0..350).any(|_| {
+        b.tick();
+        b.shots().iter().any(|shot| shot.from == 1)
+    }));
+    assert_eq!(b.order_stop(&[1]), 1);
+    b.tick();
+    assert_eq!(b.order_move(&[1], 13, 10, false), 1);
+    for _ in 0..350 {
+        b.tick();
+    }
+    assert_eq!(position(&b), (256, 0));
+}
+
+#[test]
+fn pursuing_balloon_keeps_course_and_thrust_through_interception() {
+    let mut b = armed_balloon(8, 9);
     b.scenario_hunt(&[1]);
     assert!(!b.locomotion_active(1));
     for (tick, offset) in [

@@ -94,6 +94,7 @@ fn first_guided_sample_does_not_connect_to_the_launcher() {
     });
     let first = MissileSample {
         motor_age: None,
+        drop_facing: None,
         takeoff_puffs: 0,
         trail: false,
         from: missile.id,
@@ -138,6 +139,7 @@ fn shroud_gap_preserves_flight_without_connecting_across_hidden_ticks() {
         });
         let start = MissileSample {
             motor_age: None,
+            drop_facing: None,
             takeoff_puffs: 0,
             trail: false,
             from: missile.id,
@@ -389,6 +391,7 @@ fn flight(gravity: f64) -> Round {
         slot: 0,
         sampled: false,
         pending_launch: false,
+        drop_facing: None,
         direction: None,
         id: 7,
         tracking: None,
@@ -419,6 +422,7 @@ fn vertical_voxel_uses_its_downward_sample_without_tracking_the_aim_cell() {
     shell.arc = Some([0, 0, 0, 1]);
     let sample = MissileSample {
         motor_age: None,
+        drop_facing: Some(25),
         takeoff_puffs: 0,
         trail: false,
         from: shell.id,
@@ -433,6 +437,7 @@ fn vertical_voxel_uses_its_downward_sample_without_tracking_the_aim_cell() {
         Some(true)
     );
     assert_eq!(shell.at, (151., 544., 271.));
+    assert_eq!(shell.drop_facing, Some(25));
     assert_eq!(shell.direction, Some((151., 541., 271.)));
 }
 
@@ -447,6 +452,7 @@ fn physical_shell_visits_replace_analytic_ticks_and_outlive_the_estimate() {
     });
     let launch = MissileSample {
         motor_age: None,
+        drop_facing: None,
         takeoff_puffs: 0,
         trail: false,
         from: shell.id,
@@ -494,6 +500,7 @@ fn physical_samples_are_scoped_to_one_launch_and_slot() {
     let mut shell = flight(6.0);
     let other = MissileSample {
         motor_age: None,
+        drop_facing: None,
         takeoff_puffs: 0,
         trail: false,
         from: shell.id,

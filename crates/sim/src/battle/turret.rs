@@ -1413,7 +1413,7 @@ impl Battle {
     /// Check the fixed weapon before the hull turns. A turret checks its own bearing.
     pub(super) fn body_may_fire(&self, ui: usize, ti: usize) -> bool {
         let a = &self.agents[ui];
-        if a.turret.is_some() || a.body.is_none() {
+        if (a.turret.is_some() || a.body.is_none()) && a.motion.jet == 0 {
             return true;
         }
         if self.units[ui].kind == super::KIND_INFANTRY
@@ -1468,6 +1468,9 @@ impl Battle {
         y: i32,
     ) -> bool {
         let gun = &self.agents[ui].ballistics[usize::from(slot)];
+        if gun.stationary_fire && self.balloon_in_transit(ui) {
+            return false;
+        }
         if self.units[ui].kind == KIND_BASE || self.agents[ui].turret.is_some() || gun.omni_fire {
             return true;
         }

@@ -1201,6 +1201,10 @@ pub(crate) fn parse_ballistics(
 ) -> Ballistics {
     let mut ballistics = Ballistics {
         fire_once: parse_bool(lookup.value(weapon, "FireOnce").unwrap_or(""), false),
+        stationary_fire: !parse_bool(
+            lookup.value(weapon, "FireWhileMoving").unwrap_or("yes"),
+            true,
+        ),
         omni_fire: parse_bool(lookup.value(weapon, "OmniFire").unwrap_or(""), false),
         concealed_fire: !parse_bool(lookup.value(weapon, "RevealOnFire").unwrap_or("yes"), true),
         silent_fire: !parse_bool(lookup.value(weapon, "DecloakToFire").unwrap_or("yes"), true),
@@ -1295,6 +1299,7 @@ pub(crate) fn parse_ballistics(
         {
             // An ordinary drop uses the projectile's own acceleration. Its
             // altitude limit is measured in world space, not above the target.
+            ballistics.voxel_drop = enabled("Voxel");
             ballistics.drop_ceiling = Some(
                 lookup
                     .value(proj, "DetonationAltitude")

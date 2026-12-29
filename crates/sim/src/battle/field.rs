@@ -281,33 +281,45 @@ impl Battle {
     /// (cleared first). No full-army walk.
     pub(crate) fn collect_ground_at_cell(&self, x: i32, y: i32, out: &mut Vec<u32>) {
         out.clear();
+        self.visit_ground_marks(x, y, |i| out.push(self.units[i].id));
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Front to back, then infantry spots. A visible mark can also own
+    /// a spot, so callers collecting a set must remove duplicates.
+    pub(super) fn visit_ground_marks(&self, x: i32, y: i32, mut visit: impl FnMut(usize)) {
         let Some(ci) = self.cell_index(x, y) else {
             return;
         };
-        push_occ_mark(self, self.layer_mark(ci, MOBILITY_LAND), out);
+        let mut mark = |entry: u32| {
+            if let Some(i) = entry.checked_sub(1).map(|n| n as usize)
+                && self.units.get(i).is_some_and(|unit| unit.hp > 0)
+            {
+                visit(i);
+            }
+        };
+        let top = self.layer_mark(ci, MOBILITY_LAND);
+        mark(top);
         if let Some(&prev) = self.occ_covered.get(&ci) {
-            push_occ_mark(self, prev, out);
+            mark(prev);
         }
         if let Some(column) = self.vehicle_columns.get(&ci) {
-            // The two newest occupants are the visible mark and its cover.
-            out.extend(column.iter().rev().skip(2).filter_map(|&mark| {
-                let unit = self.units.get((mark - 1) as usize)?;
-                (unit.hp > 0).then_some(unit.id)
-            }));
+            for &entry in column.iter().rev().skip(2) {
+                mark(entry);
+            }
         }
-        // Multi-infantry: layer mark holds only one id; sub-slots hold the rest.
         if let Some(slots) = self.occ_subs.sub_slots(x, y) {
             for &id in slots.slots() {
-                if id == 0 || out.contains(&id) {
-                    continue;
-                }
-                if self.index_of(id).is_some_and(|ui| self.units[ui].hp > 0) {
-                    out.push(id);
+                if id != 0
+                    && let Some(i) = self.index_of(id)
+                    && i as u32 + 1 != top
+                    && self.units[i].hp > 0
+                {
+                    visit(i);
                 }
             }
         }
-        out.sort_unstable();
-        out.dedup();
     }
 
     /// Collect once per occupied unit even when a footprint spans many cells.

@@ -37,6 +37,34 @@ pub(super) struct RotorTurn {
     stopping: bool,
 }
 
+/// A navigation cell and the exact hover point within it. A foundation
+/// with an even side has its midpoint on a cell boundary.
+#[derive(Clone, Copy)]
+pub(super) struct RotorGoal {
+    pub(super) cell: (i32, i32),
+    offset: (i32, i32),
+}
+
+impl RotorGoal {
+    fn centered(cell: (i32, i32)) -> Self {
+        Self {
+            cell,
+            offset: (0, 0),
+        }
+    }
+
+    fn over([x, y, _]: [i32; 3]) -> Self {
+        let cell = (
+            (x + CELL / 2).div_euclid(CELL),
+            (y + CELL / 2).div_euclid(CELL),
+        );
+        Self {
+            cell,
+            offset: (x - cell.0 * CELL, y - cell.1 * CELL),
+        }
+    }
+}
+
 impl RotorTurn {
     pub(super) fn admit_lift(&mut self) -> bool {
         if self.takeoff != Takeoff::Requested {
@@ -64,8 +92,12 @@ impl RotorTurn {
     }
 
     fn remaining(self, delta: (i32, i32)) -> (i32, i32, i32) {
-        let dx = delta.0 * CELL - i32::from(self.offset.0);
-        let dy = delta.1 * CELL - i32::from(self.offset.1);
+        self.remaining_to(delta, (0, 0))
+    }
+
+    fn remaining_to(self, delta: (i32, i32), offset: (i32, i32)) -> (i32, i32, i32) {
+        let dx = delta.0 * CELL + offset.0 - i32::from(self.offset.0);
+        let dy = delta.1 * CELL + offset.1 - i32::from(self.offset.1);
         (
             dx,
             dy,
@@ -265,12 +297,12 @@ impl Battle {
 
     /// Sustained hover uses the same flight path to approach a weapon target
     /// and to move. The combat order stays live when the craft reaches range.
-    pub(super) fn rotor_goal(&self, ui: usize, profile: JumpjetProfile) -> Option<(i32, i32)> {
+    pub(super) fn rotor_goal(&self, ui: usize, profile: JumpjetProfile) -> Option<RotorGoal> {
         let a = &self.agents[ui];
         match a.order {
-            Order::Move { .. } => self.hover_destination(ui),
+            Order::Move { .. } => self.hover_destination(ui).map(RotorGoal::centered),
             Order::Idle | Order::Guard { .. } if self.hover_patrol(ui) => {
-                self.hover_destination(ui)
+                self.hover_destination(ui).map(RotorGoal::centered)
             }
             order
                 if super::has_attack_order(order)
@@ -280,32 +312,57 @@ impl Battle {
                 // The world destination stays fixed as the craft crosses
                 // the boundary into its reserved hover cell.
                 if let Some(turn) = a.motion.jet_leg.turn {
-                    return Some(turn.destination);
+                    return Some(RotorGoal::centered(turn.destination));
                 }
                 let station = a.motion.guard_station?;
                 let unit = self.units[ui];
-                Some((
+                Some(RotorGoal::centered((
                     unit.x + i32::from(station.dx),
                     unit.y + i32::from(station.dy),
-                ))
+                )))
             }
+            Order::Idle | Order::Guard { .. } if self.units[ui].kind != KIND_INFANTRY => a
+                .motion
+                .jet_leg
+                .turn
+                .filter(|turn| turn.stopping)
+                .map(|turn| RotorGoal::centered(turn.destination)),
             Order::Attack { target } if profile.balloon_hover => {
                 let ti = self.index_of(target)?;
-                let (a, t) = (self.units[ui], self.units[ti]);
-                let distance = crate::battle::chebyshev(a.x, a.y, t.x, t.y);
+                let (unit, t) = (self.units[ui], self.units[ti]);
+                let distance = crate::battle::chebyshev(unit.x, unit.y, t.x, t.y);
                 // Reinforcements outside the play area do not approach a
                 // target until a Move has brought them in.
                 if t.hp <= 0
                     || !self.entered_play_area(ui)
                     || (!self.combat_may_target(ui, ti) && !self.directed_fire(ui, ti))
                     || !self.can_engage_target(ui, ti)
-                    || self.in_attack_range(ui, ti, distance)
                     || self.below_weapon_minimum(ui, ti, distance)
                 {
                     return None;
                 }
                 let (slot, _) = self.select_engage_weapon(ui, ti)?;
-                Some(self.drain_station(ui, ti, slot).unwrap_or((t.x, t.y)))
+                // A vertical payload falls from the moving mount. Range
+                // enables release, but does not retire the approach.
+                let gun = &a.ballistics[usize::from(slot)];
+                if gun.vertical_drop().is_some() && gun.minimum_256 == 0 {
+                    return Some(RotorGoal::over(self.object_center_256(ti)));
+                }
+                if self.in_attack_range(ui, ti, distance) {
+                    return None;
+                }
+                Some(RotorGoal::centered(
+                    self.drain_station(ui, ti, slot).unwrap_or((t.x, t.y)),
+                ))
+            }
+            Order::AttackGround { x, y, scenery } if profile.balloon_hover => {
+                if !self.entered_play_area(ui) || (scenery && !self.has_scenery(x, y)) {
+                    return None;
+                }
+                let (slot, _) = self.ground_weapon(ui, x, y)?;
+                let gun = &a.ballistics[usize::from(slot)];
+                (gun.vertical_drop().is_some() && gun.minimum_256 == 0)
+                    .then_some(RotorGoal::centered((x, y)))
             }
             _ => None,
         }
@@ -363,6 +420,32 @@ impl Battle {
         })
     }
 
+    /// A player Stop ends pursuit. The pilot finishes centering independently
+    /// of the sentry's target and reload, even if it finds a contact in flight.
+    pub(in crate::battle) fn stop_bomb_run(&mut self, ui: usize) {
+        let unit = self.units[ui];
+        let a = &self.agents[ui];
+        if a.motion.jet == 0
+            || unit.kind != super::super::KIND_TANK
+            || !self.jet_profile(ui).balloon_hover
+            || !a.ballistics.iter().any(|gun| gun.vertical_drop().is_some())
+            || self.is_area_watch(ui)
+            || self.is_sticky_watch(ui)
+        {
+            return;
+        }
+        let rate = self.jet_profile(ui).guard_ticks;
+        let a = &mut self.agents[ui];
+        if let Some(turn) = &mut a.motion.jet_leg.turn {
+            turn.destination = (unit.x, unit.y);
+            turn.stopping = true;
+        }
+        if a.ground_guard.is_none() {
+            a.ground_guard = Some(crate::battle::targeting::GroundGuard::new(rate));
+            a.scan.visit = self.tick.saturating_add(1);
+        }
+    }
+
     /// The flight of a hovering craft whose team stops ends over the cell below
     /// it, or over the nearest one inside the play area. Rotorcraft that land
     /// have their own approach, and infantry on patrol pick a local hover slot.
@@ -399,26 +482,34 @@ impl Battle {
             self.agents[ui].motion.jet_leg.turn = None;
             return false;
         }
-        if a.motion.jet_leg.turn.is_some() {
+        if let Some(turn) = a.motion.jet_leg.turn {
             if matches!(a.order, Order::Move { .. })
                 || self.hover_patrol(ui)
+                || (turn.stopping && matches!(a.order, Order::Guard { .. }))
                 || (super::has_attack_order(a.order) && a.motion.guard_station.is_some())
-                || (profile.balloon_hover && matches!(a.order, Order::Idle | Order::Attack { .. }))
+                || (profile.balloon_hover
+                    && matches!(
+                        a.order,
+                        Order::Idle | Order::Attack { .. } | Order::AttackGround { .. }
+                    ))
             {
                 return true;
             }
             self.agents[ui].motion.jet_leg.turn = None;
             return false;
         }
-        let Some((x, y)) = self.rotor_goal(ui, profile) else {
+        let Some(goal) = self.rotor_goal(ui, profile) else {
             return false;
         };
+        let (x, y) = goal.cell;
+        let offset = self.jumpjet_samples(ui).map_or((0, 0), |s| s[0]);
         if (body.turning && !profile.balloon_hover)
-            || ((x, y) == (unit.x, unit.y) && !self.hover_patrol(ui))
+            || ((x, y) == (unit.x, unit.y)
+                && goal.offset == (i32::from(offset.0), i32::from(offset.1))
+                && !self.hover_patrol(ui))
         {
             return false;
         }
-        let offset = self.jumpjet_samples(ui).map_or((0, 0), |s| s[0]);
         // At lift-off the controller owns an eastward bearing independent
         // of the parked hull. Retargeting in flight retains the live heading.
         let heading = if (profile.balloon_hover || a.motion.guard_station.is_some())
@@ -492,8 +583,13 @@ impl Battle {
         let Some(mut turn) = a.motion.jet_leg.turn else {
             return false;
         };
+        if self.units[ui].kind != KIND_INFANTRY
+            && !matches!(a.order, Order::Idle | Order::Guard { .. })
+        {
+            turn.stopping = false;
+        }
         let profile = self.jet_profile(ui);
-        let Some((x, y)) = self.rotor_goal(ui, profile) else {
+        let Some(goal) = self.rotor_goal(ui, profile) else {
             // Hold the physical offset. Snapping back to cell centre would
             // move both the aim point of an incoming shot and the shadow.
             if profile.balloon_hover && self.units[ui].kind != KIND_INFANTRY {
@@ -510,6 +606,7 @@ impl Battle {
         if profile.deploy_to_land && self.changing_deployment(ui) {
             return true;
         }
+        let (x, y) = goal.cell;
         // Lower ground ahead lets a craft sink below its cruise height. The
         // climb is over all the same, so the flight goes on and can arrive.
         let height = match a.motion.air_height {
@@ -580,7 +677,10 @@ impl Battle {
             self.advance_infantry_action(ui, profile);
             return self.apply_air_step(ui, turn, step, speed, arrived);
         }
-        let (dx, dy, distance) = turn.remaining((x - unit.x, y - unit.y));
+        let (dx, dy, distance) = turn.remaining_to((x - unit.x, y - unit.y), goal.offset);
+        if distance == 0 && goal.offset != (0, 0) && a.motion.jet_leg.velocity == 0 {
+            return true;
+        }
         // Takeoff and a turn in progress finish their steering visit before
         // a new destination takes over. Level flight can redirect immediately.
         let (tx, ty) = if turn.heading.aligned() && a.motion.jet_leg.velocity != 0 {
@@ -684,6 +784,18 @@ impl Battle {
             self.units[ui].x = nx;
             self.units[ui].y = ny;
             self.on_cell_entered(ui, (unit.x, unit.y), (nx, ny));
+        }
+        if arrived && (px != nx * CELL || py != ny * CELL) && unit.kind != KIND_INFANTRY {
+            // Preserve the exact stationary offset for the next launch.
+            turn.offset = ((px - nx * CELL) as i16, (py - ny * CELL) as i16);
+            turn.delta = (0, 0);
+            let m = &mut self.agents[ui].motion;
+            m.jet_leg = FlightLeg {
+                turn: Some(turn),
+                ..FlightLeg::default()
+            };
+            m.pace = 0;
+            return true;
         }
         if arrived {
             let moving = matches!(self.agents[ui].order, Order::Move { .. });

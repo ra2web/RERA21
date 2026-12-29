@@ -639,6 +639,15 @@ impl Battle {
         .then_some(target)
     }
 
+    /// A balloon can finish a run and hover while still adjusting altitude.
+    pub(super) fn balloon_in_transit(&self, i: usize) -> bool {
+        let m = &self.agents[i].motion;
+        m.jet != 0
+            && self.jet_profile(i).balloon_hover
+            && (m.jet_leg.velocity != 0
+                || m.jet_leg.departure.is_some_and(rotor::Departure::climbing))
+    }
+
     pub(super) fn jumpjet_in_motion(&self, i: usize) -> bool {
         let a = &self.agents[i];
         let m = &a.motion;
@@ -1008,12 +1017,13 @@ impl Battle {
             && !profile.balloon_hover
             && (!agent.hunting || self.rotor_hunt_ticks.is_some());
         if !moving && height == 0 {
-            // A placed hunter can fire from its ground reservation. Acquiring
-            // an in-range target does not issue a navigation request.
+            // A placed hunter may fire before lift-off. A live approach
+            // still needs the next navigation visit, even within range.
             if self.timed_jet_hunter(ui)
                 && profile.balloon_hover
                 && unit.kind == super::KIND_TANK
                 && self.hover_target_in_range(ui) != Some(false)
+                && self.rotor_goal(ui, profile).is_none()
             {
                 return true;
             }
@@ -1138,7 +1148,9 @@ impl Battle {
         let mut level_off = false;
         if steering && let Some(departure) = prior.departure {
             let at_hover_cell = unit.kind == super::KIND_TANK
-                && self.rotor_goal(ui, profile) == Some((unit.x, unit.y));
+                && self
+                    .rotor_goal(ui, profile)
+                    .is_some_and(|goal| goal.cell == (unit.x, unit.y));
             let a = &mut self.agents[ui];
             let (next, hold) = if at_hover_cell {
                 departure.enter_hover_cell()
