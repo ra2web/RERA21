@@ -213,7 +213,11 @@ fn radiation_records_only_lethal_infantry_doses_before_culling() {
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0].kind,
-        CombatVisualKind::InfantryDeath { code: 7, position }
+        CombatVisualKind::InfantryDeath {
+            code: 7,
+            position,
+            house: None
+        }
     );
     assert_eq!((events[0].target, events[0].x, events[0].y), (1, 1, 1));
     assert!(b.units[b.index_of(2).unwrap()].hp > 0);

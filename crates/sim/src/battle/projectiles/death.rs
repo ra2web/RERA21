@@ -11,7 +11,7 @@ struct Casualty {
     id: u32,
     pieces: Option<crate::combat::debris::Loss>,
     infantry_code: u8,
-    source: u8,
+    source: crate::battle::DamageOwner,
     cause: LossCause,
 }
 
@@ -80,7 +80,7 @@ impl Battle {
         &mut self,
         ui: usize,
         infantry_code: u8,
-        source: u8,
+        source: crate::battle::DamageOwner,
         cause: LossCause,
     ) -> bool {
         let unit = self.units[ui];

@@ -15,9 +15,6 @@ use super::{
     SIDE_ENEMY, SIDE_NEUTRAL, SIDE_PLAYER, TICKS_PER_SECOND, maneuvers::Maneuver,
 };
 
-/// Hospital limbo heal length: 5 game-seconds at [`TICKS_PER_SECOND`].
-const HOSPITAL_HEAL_TICKS: u32 = 5 * TICKS_PER_SECOND;
-
 /// Building enter kind shared by player orders and script facility actions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -46,7 +43,7 @@ impl BuildingUse {
     }
 
     fn queued_ingress(self) -> bool {
-        matches!(self, Self::BioReactor | Self::Armory)
+        matches!(self, Self::BioReactor | Self::Armory | Self::Hospital)
     }
 
     fn single_bed(self) -> bool {
@@ -1051,6 +1048,7 @@ impl Battle {
                 // A seat reservation alone does not admit a walker onto the
                 // foundation. Finish the reserved stride before changing orders.
                 if self.agents[ui].move_cooldown == 0
+                    && (!pending.kind.single_bed() || self.cargo_count(pending.building) == 0)
                     && !self.entries.pending[..i]
                         .iter()
                         .any(|p| p.building == pending.building)
@@ -1233,18 +1231,19 @@ impl Battle {
                 }
                 if kind.single_bed() {
                     let training = kind == BuildingUse::Armory;
-                    let ticks = if training {
-                        let Some(q) = self.agents[ti].quarters.as_mut() else {
-                            return false;
-                        };
+                    let Some(q) = self.agents[ti].quarters.as_mut() else {
+                        return false;
+                    };
+                    let mut ticks = q.course_ticks.max(1);
+                    if training {
                         if q.courses_used >= q.armory.unwrap_or(0) {
                             return false;
                         }
                         q.courses_used += 1;
-                        q.course_ticks.max(1)
                     } else {
-                        HOSPITAL_HEAL_TICKS
-                    };
+                        let period = self.abilities.globals.repair.i_repair_period;
+                        ticks = ticks.saturating_add(u32::from(period.saturating_sub(1)));
+                    }
                     let ready_at = self.tick.saturating_add(ticks);
                     self.entries.hospital.push(HospitalJob {
                         building: building_id,
@@ -1259,6 +1258,29 @@ impl Battle {
             }
             BuildingUse::Garrison | BuildingUse::BattleBunker | BuildingUse::Service => false,
         }
+    }
+
+    /// Front and rear candidates alternate across the width before
+    /// probing the side walls. A friendly infantry spot can share the exit.
+    fn hospital_exit(&self, ti: usize, patient: u32) -> Option<((i32, i32), (i32, i32))> {
+        let host = self.units[ti];
+        let (w, h) = self.structure_size(host.id).unwrap_or((1, 1));
+        let (x, y) = (-1..=w)
+            .flat_map(|x| [(x, h), (x, -1)])
+            .chain((0..h).flat_map(|y| [(w, y), (-1, y)]))
+            .map(|(dx, dy)| (host.x + dx, host.y + dy))
+            .find(|&(x, y)| {
+                self.cell_playable(x, y)
+                    && self.terrain_passable(x, y, MOBILITY_LAND)
+                    && self
+                        .cell_index(x, y)
+                        .is_some_and(|cell| self.walk_cell_open(cell, false, patient, host.side))
+            })?;
+        let door = (
+            x.clamp(host.x, host.x + w - 1),
+            y.clamp(host.y, host.y + h - 1),
+        );
+        Some(((x, y), door))
     }
 
     fn tick_hospital_jobs(&mut self) {
@@ -1290,11 +1312,17 @@ impl Battle {
                 self.entries.hospital.remove(i);
                 continue;
             }
-            // Restore HP once when the timer elapses — even if the exit is blocked.
-            // Patient is limbo cargo; heal the cargo entry (roster index_of is empty).
             if !job.training && !job.healed {
-                let _ = self.heal_carried_full(job.patient);
-                job.healed = true;
+                let repair = self.abilities.globals.repair;
+                job.healed = self.treat_carried_patient(job.patient, repair.i_repair_step);
+                if !job.healed {
+                    job.ready_at = self
+                        .tick
+                        .saturating_add(u32::from(repair.i_repair_period.max(1)));
+                    self.entries.hospital[i] = job;
+                    i += 1;
+                    continue;
+                }
                 self.entries.hospital[i] = job;
                 self.push_building_pulse(BuildingPulse::Healed {
                     building: job.building,
@@ -1304,15 +1332,11 @@ impl Battle {
             self.ensure_occupancy();
             let exit = if job.training {
                 let (x, y) = self.entry_goal(ti);
-                self.infantry_sub_free_at(x, y).then_some((x, y))
+                self.infantry_sub_free_at(x, y).then_some(((x, y), (x, y)))
             } else {
-                let (bx, by, w, h) = match self.footprint(job.building) {
-                    Some(fp) => (self.units[ti].x, self.units[ti].y, fp.w.max(1), fp.h.max(1)),
-                    None => (self.units[ti].x, self.units[ti].y, 1, 1),
-                };
-                self.first_entry_perimeter_free(bx, by, w, h, MOBILITY_LAND)
+                self.hospital_exit(ti, job.patient)
             };
-            let Some((x, y)) = exit else {
+            let Some(((x, y), door)) = exit else {
                 // Exit blocked — keep the healed patient queued (do not destroy).
                 i = i.saturating_add(1);
                 continue;
@@ -1328,6 +1352,13 @@ impl Battle {
                 // Passenger restoration puts the ability row back on the roster,
                 // where the rank change can also switch weapons and passives.
                 self.graduate_infantry(job.patient);
+            } else {
+                self.face_exiting_infantry(job.patient, x - door.0, y - door.1);
+                if let Some(ui) = self.index_of(job.patient)
+                    && self.is_walking_infantry(ui)
+                {
+                    self.agents[ui].move_cooldown = self.walk_from_door(ui, door);
+                }
             }
             self.entries.hospital.remove(i);
         }

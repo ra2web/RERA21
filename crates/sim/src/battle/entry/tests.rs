@@ -433,7 +433,7 @@ fn walking_recycle_waits_for_contact_and_cancellation_restores_occupancy() {
 }
 
 #[test]
-fn hospital_heals_after_delay_then_exits() {
+fn hospital_treats_in_steps_then_exits_at_the_front_corner() {
     let mut b = Battle::new(
         8,
         4,
@@ -448,23 +448,121 @@ fn hospital_heals_after_delay_then_exits() {
         1,
         Quarters {
             hospital: true,
+            course_ticks: 7,
             ..Quarters::default()
         },
     ));
     assert!(b.configure_lift(1, 1, 1, 1));
     let ui = b.index_of(2).unwrap();
     let max = b.unit_max_hp(ui);
-    b.units[ui].hp = max / 2;
+    b.abilities.globals.repair.i_repair_step = 10;
+    b.abilities.globals.repair.i_repair_period = 2;
+    b.units[ui].hp = max - 21;
     assert!(b.enter(&[2], 1, BuildingUse::Hospital));
     b.tick_entries();
     assert!(b.is_carried(2));
-    for _ in 0..HOSPITAL_HEAL_TICKS {
-        b.tick = b.tick.saturating_add(1);
+    for tick in 1..12 {
+        b.tick = tick;
         b.tick_entries();
+        assert!(b.is_carried(2));
+        let hp = b.cargo_repair_view(2).unwrap().hp;
+        assert_eq!(
+            hp,
+            if tick < 8 {
+                max - 21
+            } else if tick < 10 {
+                max - 11
+            } else {
+                max - 1
+            }
+        );
     }
+    b.tick = 12;
+    b.tick_entries();
     assert!(!b.is_carried(2));
     let ui = b.index_of(2).unwrap();
     assert_eq!(b.units[ui].hp, max);
+    assert_eq!((b.units[ui].x, b.units[ui].y), (2, 2));
+}
+
+#[test]
+fn hospital_walks_patients_inside_then_returns_each_id_from_the_same_door() {
+    use crate::battle::{LocomotorKind, UnitSpec};
+    let mut b = Battle::new(
+        24,
+        24,
+        vec![
+            u(1, SIDE_PLAYER, KIND_INFANTRY, 5, 9),
+            u(2, SIDE_PLAYER, KIND_BASE, 8, 8),
+            u(3, SIDE_PLAYER, KIND_INFANTRY, 5, 10),
+            u(4, SIDE_ENEMY, KIND_BASE, 23, 23),
+        ],
+        open(24, 24),
+    );
+    b.set_campaign(true);
+    for id in [1, 3] {
+        assert!(b.configure(
+            id,
+            UnitSpec {
+                max_hp: 125,
+                targets: 0,
+                range_256: 0,
+                damage: 0,
+                rof: 0,
+                speed: 4,
+                armor: 0,
+                verses: [1000; 11],
+                secondary: None,
+            }
+        ));
+        assert!(b.configure_locomotor(id, LocomotorKind::Foot));
+        assert!(b.configure_motion(id, 100));
+        let ui = b.index_of(id).unwrap();
+        b.units[ui].hp = 62;
+    }
+    b.seed_infantry_spots(&[(1, 0), (3, 0)]);
+    assert!(b.reserve_structure(2, 6, 4));
+    assert!(b.configure_quarters(
+        2,
+        Quarters {
+            hospital: true,
+            course_ticks: 71,
+            ..Default::default()
+        }
+    ));
+    b.abilities.globals.repair.i_repair_period = 1;
+    b.abilities.globals.repair.i_repair_step = 20;
+    assert!(b.enter(&[1, 3], 2, BuildingUse::Hospital));
+    let mut seen = Vec::new();
+    let mut last = None;
+    for _ in 0..640 {
+        b.tick();
+        assert!(b.cargo_count(2) <= 1);
+        if let Some(id) = last
+            && !b.is_carried(id)
+        {
+            let ui = b.index_of(id).unwrap();
+            let unit = b.units[ui];
+            assert_eq!((unit.x, unit.y, unit.hp), (7, 12, 125));
+            assert!(b.agents[ui].move_cooldown > 0);
+            seen.push(id);
+            last = None;
+        }
+        if last.is_none() {
+            last = [1, 3].into_iter().find(|&id| b.is_carried(id));
+            if let Some(id) = last {
+                let patient = b.passengers().find(|(_, u)| u.id == id).unwrap().1;
+                assert!((8..14).contains(&patient.x) && (8..12).contains(&patient.y));
+                assert!(patient.x == 8 || patient.x == 13 || patient.y == 8 || patient.y == 11);
+            }
+        }
+        if seen.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(seen, [1, 3]);
+    assert_eq!(b.cargo_count(2), 0);
+    assert!(!b.spawn_cell_open(11, 10, MOBILITY_LAND));
 }
 
 #[test]
@@ -560,13 +658,16 @@ fn hospital_keeps_heal_when_exit_blocked() {
         1,
         Quarters {
             hospital: true,
+            course_ticks: 7,
             ..Quarters::default()
         },
     ));
     assert!(b.configure_lift(1, 1, 1, 1));
     let ui = b.index_of(2).unwrap();
     let max = b.unit_max_hp(ui);
-    b.units[ui].hp = max / 2;
+    b.abilities.globals.repair.i_repair_step = 10;
+    b.abilities.globals.repair.i_repair_period = 2;
+    b.units[ui].hp = max - 21;
     assert!(b.enter(&[2], 1, BuildingUse::Hospital));
     b.tick_entries();
     assert!(b.is_carried(2));
@@ -583,10 +684,10 @@ fn hospital_keeps_heal_when_exit_blocked() {
     ];
     let mut next_id = 10u32;
     for &(x, y) in &blockers {
-        assert!(b.reinforce(u(next_id, SIDE_PLAYER, KIND_INFANTRY, x, y)));
+        assert!(b.reinforce(u(next_id, SIDE_PLAYER, KIND_TANK, x, y)));
         next_id = next_id.saturating_add(1);
     }
-    for _ in 0..HOSPITAL_HEAL_TICKS {
+    for _ in 0..12 {
         b.tick = b.tick.saturating_add(1);
         b.tick_entries();
     }

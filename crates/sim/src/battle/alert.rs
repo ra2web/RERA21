@@ -98,7 +98,7 @@ impl Battle {
             if self.units[i].hp <= 0 || dispatched[i] {
                 return false;
             }
-            if self.agents[i].worker {
+            if self.agents[i].worker && !self.agents[i].hunting {
                 self.visit_placed_miner_guard(i);
             } else {
                 self.visit_mobile_mission(i, explored);
@@ -155,12 +155,12 @@ impl Battle {
     }
 
     /// Cancel orders / board / garrison / capture and begin map-wide hunt.
-    /// Side 0↔1 only; skips workers, unarmed units, and buildings.
+    /// Return only the accepted workers so they can release their old jobs.
     /// Drives and jumpjets with a bound mission rate acquire on their
     /// first visit. Other units acquire immediately and stagger idle retries.
-    pub fn scenario_hunt(&mut self, ids: &[u32]) {
+    pub fn scenario_hunt(&mut self, ids: &[u32]) -> &[u32] {
         if !self.campaign || self.winner.is_some() || ids.is_empty() {
-            return;
+            return &[];
         }
         self.order_ids.clear();
         for &id in ids {
@@ -174,7 +174,17 @@ impl Battle {
             if u.side != SIDE_PLAYER && u.side != SIDE_ENEMY {
                 continue;
             }
-            if self.agents[i].worker || !self.has_weapon(i) {
+            // An armed ore truck can leave its route. Other workers include
+            // attached aircraft and infantry assigned to a mobile depot.
+            let a = &self.agents[i];
+            if a.worker
+                && (u.kind != super::KIND_TANK
+                    || a.mobility == super::MOBILITY_FLY
+                    || a.spec.is_none())
+            {
+                continue;
+            }
+            if !self.has_weapon(i) && !(a.special.engineer && self.computer_controlled(i)) {
                 continue;
             }
             self.order_ids.push(id);
@@ -182,18 +192,23 @@ impl Battle {
         self.order_ids.sort_unstable();
         self.order_ids.dedup();
         if self.order_ids.is_empty() {
-            return;
+            return &[];
         }
-        let selected = core::mem::take(&mut self.order_ids);
+        let mut selected = core::mem::take(&mut self.order_ids);
         self.cancel_boarding(&selected);
         self.cancel_garrison(&selected);
         self.cancel_capture(&selected);
-        for &id in &selected {
+        // Switch the entire group, then let the economy release dock claims
+        // for workers only. Reuse the selection in its original sorted order.
+        selected.retain(|&id| {
             let Some(i) = self.index_of(id) else {
-                continue;
+                return false;
             };
             self.begin_hunt(i);
-        }
+            self.agents[i].worker
+        });
+        self.order_ids = selected;
+        &self.order_ids
     }
 
     pub fn hunt_after_control(&mut self, id: u32) {
@@ -273,7 +288,7 @@ impl Battle {
             if !matches!(self.agents[ui].order, Order::Idle) {
                 continue;
             }
-            if self.agents[ui].worker || !self.has_weapon(ui) {
+            if !self.has_weapon(ui) {
                 continue;
             }
             let id = self.units[ui].id;
@@ -292,7 +307,6 @@ impl Battle {
     pub(super) fn visit_hunt(&mut self, ui: usize) {
         let a = &self.agents[ui];
         if a.sleeping
-            || a.worker
             || a.motion.descent.is_some()
             || self.tick < a.scan.visit
             || !matches!(a.order, Order::Attack { .. } | Order::Idle)
@@ -347,7 +361,7 @@ impl Battle {
     /// Skips targets that fail [`Battle::can_engage_target`] (weapon / captive rules)
     /// or [`Battle::auto_target_visible`] (cloak / disguise), matching auto-acquire.
     pub(super) fn hunt_nearest_foe(&mut self, ui: usize) -> Option<u32> {
-        if !self.has_weapon(ui) || self.agents[ui].worker {
+        if !self.has_weapon(ui) {
             return None;
         }
         if self.control_primary(&self.agents[ui]) && !self.control_can_auto_acquire(ui) {

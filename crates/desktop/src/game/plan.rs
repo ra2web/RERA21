@@ -3,7 +3,7 @@ use super::{
 };
 use rera21_match::battle::{BattleSession, PlanBlock, PlannedOrder, Request};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::canvas::Image;
 
@@ -158,9 +158,8 @@ impl Plan {
         });
         self.active = true;
     }
-    pub(super) fn prompt(&self, now: Instant) -> Option<(&'static str, &'static str)> {
-        let (at, key, fallback) = self.notice?;
-        (now.saturating_duration_since(at) < Duration::from_secs(8)).then_some((key, fallback))
+    pub(super) fn take_prompt(&mut self) -> Option<(Instant, &'static str, &'static str)> {
+        self.notice.take()
     }
     pub(super) fn reject(&mut self, cmd: crate::commands::Command, now: Instant) -> bool {
         use crate::commands::Command::*;

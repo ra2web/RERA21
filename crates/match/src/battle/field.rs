@@ -255,6 +255,7 @@ impl FieldHost {
             };
             let _ = battle.field_add_overlay_with_crushability(overlay, crushable);
         }
+        battle.bind_map_walls();
         for &(x, y, kind, w, h, crater, burn) in pieces.smudges {
             let _ = battle.field_add_smudge(FieldSmudge {
                 x: x as i16,
@@ -358,7 +359,11 @@ impl super::BattleSession {
         force: bool,
     ) -> Option<SceneryAction> {
         let battle = self.battle.as_ref()?;
-        let object = battle.terrain_grid()?.object_at(x, y)?;
+        let grid = battle.terrain_grid()?;
+        let cell = grid.get(x, y)?;
+        if !cell.terrain_object && !cell.wall {
+            return None;
+        }
         if !self.explored_cell(x, y) {
             return None;
         }
@@ -369,6 +374,15 @@ impl super::BattleSession {
         }) {
             return None;
         }
+        if cell.wall {
+            let reach = if force {
+                battle.ground_attack_reach(ids, x, y)
+            } else {
+                battle.wall_attack_reach(ids, x, y)
+            };
+            return reach.map(|in_range| SceneryAction::Attack { in_range });
+        }
+        let object = grid.object_at(x, y)?;
         if !object.immune {
             let reach = if force || object.legal_target {
                 battle.ground_attack_reach(ids, x, y)

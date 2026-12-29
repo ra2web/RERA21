@@ -9,15 +9,20 @@ pub(super) fn bind(
     art: &Ini,
     combat: &Rules,
 ) -> (Vec<GasProfile>, Vec<GasEmitter>) {
-    profiles(rules, art, combat, |name| {
-        smudges::animation_ticks(lib, art, name)
-    })
+    profiles(
+        rules,
+        art,
+        combat,
+        lib.profile().animation_section(),
+        |name| smudges::animation_ticks(lib, art, name),
+    )
 }
 
 fn profiles(
     rules: &Ini,
     art: &Ini,
     combat: &Rules,
+    animation_section: &str,
     duration: impl Fn(&str) -> u32,
 ) -> (Vec<GasProfile>, Vec<GasEmitter>) {
     let names: Vec<_> = rules
@@ -76,7 +81,7 @@ fn profiles(
     }
     let emitters = (3..=10)
         .filter_map(|code| {
-            let animation = crate::art::death_name(rules, code)?;
+            let animation = crate::art::death_name(rules, animation_section, code)?;
             let profile = index(art.get(animation, "SpawnsParticle")?)?;
             let count = art
                 .get(animation, "NumParticles")?
@@ -118,7 +123,7 @@ mod tests {
                 ],
             ),
         ]));
-        let (particles, emitters) = profiles(&rules, &art, &combat, |_| 36);
+        let (particles, emitters) = profiles(&rules, &art, &combat, "General", |_| 36);
         assert_eq!(
             emitters,
             [GasEmitter {

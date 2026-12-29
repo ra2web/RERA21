@@ -57,7 +57,6 @@ const CNST_MISSING_FOUNDATION: i32 = 4;
 const SHADOW_ALPHA: u8 = crate::canvas::SHADOW_A;
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
-const MISSING_LABEL: [u8; 4] = [255, 80, 255, 255];
 #[cfg(test)]
 const TRACER: [u8; 4] = [255, 236, 160, 255];
 const PLACE_OK: [u8; 4] = [0, 198, 0, 255];
@@ -988,6 +987,8 @@ fn draw_units<'a>(
                 }
                 drew = true;
             } else {
+                // A map can reference scenery with no sprite in this theater.
+                // Keep diagnostics off the battlefield.
                 note_missing(type_id);
             }
         }
@@ -1005,12 +1006,6 @@ fn draw_units<'a>(
                     frame: crate::pips::wrench_frame(tick, art.animation_speed),
                 });
             }
-        }
-
-        if !drew && !type_id.is_empty() && !is_synthetic(type_id) {
-            // Conspicuous type id — never invent faction placeholder art.
-            let label = type_id.to_ascii_uppercase();
-            crate::menu::font::world_label(c, &label, pose.x, pose.y - 18, 8, MISSING_LABEL);
         }
     }
 

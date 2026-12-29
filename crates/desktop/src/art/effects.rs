@@ -566,7 +566,7 @@ impl Fuse {
     }
 }
 
-pub(crate) fn death_name(rules: &Ini, code: u8) -> Option<&str> {
+pub(crate) fn death_name<'a>(rules: &'a Ini, section: &str, code: u8) -> Option<&'a str> {
     let key = match code {
         3 => "InfantryExplode",
         4 => "FlamingInfantry",
@@ -583,7 +583,7 @@ pub(crate) fn death_name(rules: &Ini, code: u8) -> Option<&str> {
         10 => "InfantryBrute",
         _ => return None,
     };
-    rules.get("General", key)
+    rules.get(section, key)
 }
 
 fn fire_offsets(ini: &Ini, name: &str) -> Vec<(i32, i32)> {
@@ -912,9 +912,11 @@ impl Art {
                 return None;
             }
         };
-        let name =
-            rera21_match::rules::general_animations(field, self.rules.get("General", field)?)
-                .nth(usize::from(variant))?;
+        let name = rera21_match::rules::general_animations(
+            field,
+            self.effect_animation(lib.profile(), field)?,
+        )
+        .nth(usize::from(variant))?;
         if let Some(clip) = self.effects.clips.get(name) {
             return clip.clone();
         }
@@ -948,9 +950,9 @@ impl Art {
         clip
     }
 
-    fn mutation_clip(&mut self, lib: &Library, owner: u8) -> Option<Rc<Clip>> {
-        let name = death_name(&self.rules, 9)?.trim();
-        let paint = self.paint(owner);
+    fn mutation_clip(&mut self, lib: &Library, owner: super::Owner) -> Option<Rc<Clip>> {
+        let name = death_name(&self.rules, lib.profile().animation_section(), 9)?.trim();
+        let paint = owner.paint(self);
         let key = format!("{name}:MakeInfantry:{}", paint.0);
         if let Some(cached) = self.effects.clips.get(&key) {
             return cached.clone();
@@ -967,11 +969,11 @@ impl Art {
         &mut self,
         lib: &Library,
         tid: &str,
-        side: u8,
+        owner: super::Owner,
         code: u8,
         wet: bool,
     ) -> Option<Rc<Clip>> {
-        let team = self.paint(side);
+        let team = owner.paint(self);
         let key = format!("{tid}:Die{code}:{wet}:{}", team.0);
         if let Some(cached) = self.effects.clips.get(&key) {
             return cached.clone();
@@ -1004,19 +1006,14 @@ impl Art {
         clip
     }
 
-    /// Both the placement loop and the relocation effects belong to the
-    /// animation section of the active ruleset, including map overrides.
-    fn chrono_animation(&self, profile: ProfileId, key: &str) -> Option<&str> {
-        let section = match profile {
-            ProfileId::Ra2 => "AudioVisual",
-            ProfileId::Yuri => "General",
-        };
-        let name = self.rules.get(section, key)?.trim();
+    /// Resolve names in the active ruleset after applying map overrides.
+    fn effect_animation(&self, profile: ProfileId, key: &str) -> Option<&str> {
+        let name = self.rules.get(profile.animation_section(), key)?.trim();
         (!name.is_empty() && !name.eq_ignore_ascii_case("none")).then_some(name)
     }
 
     fn chrono_clip(&mut self, lib: &Library, key: &str) -> Option<Rc<Clip>> {
-        let name = self.chrono_animation(lib.profile(), key)?;
+        let name = self.effect_animation(lib.profile(), key)?;
         if let Some(cached) = self.effects.clips.get(name) {
             return cached.clone();
         }
@@ -1027,7 +1024,7 @@ impl Art {
     /// Releasing a held animation plays the frames following LoopEnd.
     /// Only End or the SHP frame count bounds the full sequence.
     fn held_clip(&self, lib: &Library, field: &str) -> Option<(Rc<Clip>, usize, usize)> {
-        let name = self.chrono_animation(lib.profile(), field)?;
+        let name = self.effect_animation(lib.profile(), field)?;
         let palette = self.clip_palette(lib, name)?;
         let clip = Clip::load_range(
             lib,
@@ -1174,8 +1171,11 @@ impl Art {
             | CombatVisualKind::BuildingDeath => tid
                 .zip(loss)
                 .and_then(|(id, plan)| self.combat_loss_prepared(lib, event, id, plan)),
-            CombatVisualKind::InfantryMutation { owner, .. } => self.mutation_clip(lib, owner),
+            CombatVisualKind::InfantryMutation { owner, house, .. } => {
+                self.mutation_clip(lib, self.owner_for_slot(owner, house))
+            }
             CombatVisualKind::InfantryDeath {
+                house,
                 code: code @ (1 | 2),
                 ..
             } => {
@@ -1183,11 +1183,14 @@ impl Art {
                     && land.is_some_and(|l| {
                         l.surface(event.x, event.y) == crate::terrain::SURFACE_WATER
                     });
-                tid.and_then(|id| self.infantry_end(lib, id, event.side, code, wet))
+                let owner = self.owner_for_slot(event.side, house);
+                tid.and_then(|id| self.infantry_end(lib, id, owner, code, wet))
             }
             CombatVisualKind::InfantryDeath { code, .. }
             | CombatVisualKind::InfantryDeathClip { code, .. } => {
-                let Some(name) = death_name(&self.rules, code).map(str::to_owned) else {
+                let Some(name) = death_name(&self.rules, lib.profile().animation_section(), code)
+                    .map(str::to_owned)
+                else {
                     return;
                 };
                 self.clip(lib, &name)
@@ -1515,28 +1518,152 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            art.chrono_animation(ProfileId::Ra2, "WarpOut"),
+            art.effect_animation(ProfileId::Ra2, "WarpOut"),
             Some("EXIT")
         );
         assert_eq!(
-            art.chrono_animation(ProfileId::Yuri, "WarpOut"),
+            art.effect_animation(ProfileId::Yuri, "WarpOut"),
             Some("RING")
         );
         assert_eq!(
-            art.chrono_animation(ProfileId::Ra2, "ChronoPlacement"),
+            art.effect_animation(ProfileId::Ra2, "ChronoPlacement"),
             Some("SITE")
         );
         assert_eq!(
-            art.chrono_animation(ProfileId::Yuri, "ChronoPlacement"),
+            art.effect_animation(ProfileId::Yuri, "ChronoPlacement"),
             Some("AREA")
         );
         art.rules
             .merge(&Ini::parse(b"[audiovisual]\nwarpout=None\n[general]\nWarpOut=ALT\n").unwrap());
-        assert_eq!(art.chrono_animation(ProfileId::Ra2, "WarpOut"), None);
+        assert_eq!(art.effect_animation(ProfileId::Ra2, "WarpOut"), None);
         assert_eq!(
-            art.chrono_animation(ProfileId::Yuri, "WarpOut"),
+            art.effect_animation(ProfileId::Yuri, "WarpOut"),
             Some("ALT")
         );
+    }
+
+    #[test]
+    fn named_effects_and_death_clocks_resolve_the_same_map_sections() {
+        let mut art = Art::bare_beams_host();
+        let mut text = String::new();
+        let keys = [
+            "InfantryExplode",
+            "FlamingInfantry",
+            "InfantryHeadPop",
+            "InfantryNuked",
+            "WeatherConClouds",
+            "WeatherConBolts",
+            "WeatherConBoltExplosion",
+            "NukeTakeOff",
+            "IronCurtainInvokeAnim",
+            "IonBlast",
+            "Wake",
+            "Behind",
+            "MoveFlash",
+        ];
+        for (section, name) in [("AudioVisual", "First"), ("General", "Second")] {
+            text.push_str(&format!("[{section}]\n"));
+            for key in keys {
+                text.push_str(&format!("{key}={name}\n"));
+            }
+        }
+        art.rules = Ini::parse(text.as_bytes()).unwrap();
+        for (profile, name) in [(ProfileId::Ra2, "First"), (ProfileId::Yuri, "Second")] {
+            for key in keys {
+                assert_eq!(art.effect_animation(profile, key), Some(name));
+            }
+            for code in [3, 4, 6, 7] {
+                assert_eq!(
+                    death_name(&art.rules, profile.animation_section(), code),
+                    Some(name)
+                );
+            }
+        }
+        art.rules
+            .merge(&Ini::parse(b"[AudioVisual]\nWake=None\n[General]\nWake=Trail\n").unwrap());
+        assert_eq!(art.effect_animation(ProfileId::Ra2, "Wake"), None);
+        assert_eq!(art.effect_animation(ProfileId::Yuri, "Wake"), Some("Trail"));
+    }
+
+    #[test]
+    #[ignore = "requires both local game profiles in RERA21_ASSETS"]
+    fn mounted_lightning_and_death_effects_bind_in_both_games() {
+        use rera21_match::battle::PowerPhase::*;
+        let root = std::path::PathBuf::from(std::env::var_os("RERA21_ASSETS").unwrap());
+        for id in ["ra2", "yuri"] {
+            let mut lib = Library::open(std::slice::from_ref(&root), id).unwrap();
+            lib.select_theater("temperate").unwrap();
+            let rules = crate::art::load_ini_chain(&lib, lib.rules_ini_names());
+            let mut art = Art::new(&lib, id, "temperate", rules);
+            let map = Ini::parse(
+                b"[Houses]\n0=West\n1=East\n[West]\nColor=Gold\n[East]\nColor=DarkBlue\n",
+            )
+            .unwrap();
+            art.bind_house_palettes(&map, |name| Some(if name == "West" { 3 } else { 5 }));
+            for slot in [3, 5] {
+                let event = CombatVisual {
+                    target: slot,
+                    tick: 1,
+                    side: 1,
+                    x: 2,
+                    y: 2,
+                    deck: 0,
+                    footprint: (1, 1),
+                    kind: CombatVisualKind::InfantryDeath {
+                        house: Some(slot),
+                        code: 1,
+                        position: [512, 512, 0],
+                    },
+                };
+                art.note_combat_effect(&lib, event, Some("E1"), None, None);
+                let paint = art.owner_for_slot(1, Some(slot)).paint(&art);
+                let clip = &art.effects.infantry_bodies.last().unwrap().clip;
+                assert_eq!(clip.palette, art.house_palettes[paint.0]);
+            }
+            let [west, east] = art.effects.infantry_bodies.as_slice() else {
+                panic!("missing death clips")
+            };
+            assert!((0..west.clip.frames.len()).any(|frame| {
+                west.clip.decode(frame).unwrap().image.pixels
+                    != east.clip.decode(frame).unwrap().image.pixels
+            }));
+            for phase in [
+                StormCloud {
+                    variant: 0,
+                    lift: 0,
+                    animation: 1,
+                },
+                StormBolt {
+                    variant: Some(0),
+                    sound: None,
+                    animation: 2,
+                },
+                StormImpact { animation: 3 },
+                Curtain,
+                MissileLaunch,
+                IonBlast(4),
+            ] {
+                let clip = art
+                    .power_clip(&lib, phase)
+                    .unwrap_or_else(|| panic!("{id} {phase:?}"));
+                assert!(clip.decode(clip.frames.len() / 2).is_some());
+            }
+            for key in [
+                "InfantryExplode",
+                "FlamingInfantry",
+                "InfantryHeadPop",
+                "InfantryNuked",
+                "Wake",
+                "Behind",
+                "MoveFlash",
+            ] {
+                let name = art.effect_animation(lib.profile(), key).unwrap().to_owned();
+                let clip = art
+                    .clip(&lib, &name)
+                    .unwrap_or_else(|| panic!("{id} {key}"));
+                assert!(clip.decode(clip.frames.len() / 2).is_some());
+            }
+        }
     }
 
     #[test]
@@ -1669,9 +1796,9 @@ mod tests {
     #[test]
     fn radiation_resolves_through_rules_and_does_not_fall_back_to_gunfire() {
         let ini=Ini::parse(b"[General]\nInfantryNuked=Custom\nInfantryHeadPop=Head\n[Plant]\nDamageFireOffset0=-12,30\nDamageFireOffset1=0,0\nDamageFireOffset2=4,9").unwrap();
-        assert_eq!(death_name(&ini, 7), Some("Custom"));
-        assert_eq!(death_name(&ini, 6), Some("Head"));
-        assert_eq!(death_name(&ini, 0), None);
+        assert_eq!(death_name(&ini, "General", 7), Some("Custom"));
+        assert_eq!(death_name(&ini, "General", 6), Some("Head"));
+        assert_eq!(death_name(&ini, "General", 0), None);
         assert_eq!(fire_offsets(&ini, "Plant"), [(-12, 30)]);
         assert_eq!(center(3, 2), (15, 22));
     }

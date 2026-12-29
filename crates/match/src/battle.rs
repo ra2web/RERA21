@@ -7118,6 +7118,9 @@ impl BattleSession {
         if !battle.spawn_mutant(unit, recruit.mobility, victim.sub_cell, victim.on_bridge) {
             return;
         }
+        if let Some(house) = victim.house {
+            battle.assign_mission_house(id, house);
+        }
         self.next_id += 1;
         self.unit_meta.insert(id, recruit.meta());
         let hunt = self.settlement.players().seat(victim.owner).is_ai();
@@ -7418,9 +7421,9 @@ impl BattleSession {
         if self.campaign_ended() {
             return BattleResponse::error("invalid_support");
         }
-        // Reconnaissance can target unexplored terrain. Never inspect the
+        // Some powers can target unexplored terrain. Never inspect the
         // contents of the destination when deciding whether to accept it.
-        let valid = if self.support.reconnaissance(key) {
+        let valid = if self.support.allows_unexplored(key) {
             self.battle
                 .as_ref()
                 .is_some_and(|b| b.power_in_bounds(x, y) && b.cell_playable(x, y))
@@ -9365,6 +9368,7 @@ fn configure_techno(battle: &mut Battle, id: u32, techno: &Techno) -> bool {
     let mut special = techno.special;
     if techno.kind == KIND_BASE {
         special.powered &= techno.power.checked_neg().is_some_and(|drain| drain > 0);
+        special.needs_engineer = techno.needs_engineer;
     }
     if !battle.configure_special(id, special) {
         return false;

@@ -264,6 +264,7 @@ struct AnimationVoice {
 pub(super) struct Cues {
     pub general: HashMap<String, Id>,
     thunder: Vec<Option<Id>>,
+    animation_section: &'static str,
     death_reports: [Option<Id>; 11],
     credit_ticks: [Option<Id>; 2],
     pub side: usize,
@@ -329,6 +330,7 @@ impl Cues {
     pub fn new(c: &Catalog, lib: &Library) -> Self {
         let mut me = Self {
             building_drop_on_unfold: lib.uses_building_drop_for_unfold(),
+            animation_section: lib.profile().animation_section(),
             ..Default::default()
         };
         let art = ini(lib, lib.art_ini_names());
@@ -348,7 +350,7 @@ impl Cues {
     }
     fn general(&mut self, c: &Catalog, rules: &Ini) {
         for (code, report) in self.death_reports.iter_mut().enumerate() {
-            *report = crate::art::death_name(rules, code as u8)
+            *report = crate::art::death_name(rules, self.animation_section, code as u8)
                 .and_then(|name| get(&self.art, name.trim()).copied());
         }
         self.thunder = rules

@@ -326,6 +326,34 @@ mod tests {
     use alloc::vec;
 
     #[test]
+    fn death_sequences_keep_the_house_after_the_unit_leaves_the_roster() {
+        for code in [1, 2] {
+            let mut b = Battle::new(
+                4,
+                4,
+                vec![Unit {
+                    id: 1,
+                    side: crate::battle::SIDE_ENEMY,
+                    x: 2,
+                    y: 2,
+                    hp: 100,
+                    kind: KIND_INFANTRY,
+                }],
+                vec![false; 16],
+            );
+            b.set_campaign(true);
+            b.assign_mission_house(1, 5);
+            b.units[0].hp = 0;
+            b.combat_fell(0, code);
+            b.cull_dead();
+            assert!(b.mission_house(1).is_none());
+            assert!(matches!(b.combat_visuals()[0].kind,
+                CombatVisualKind::InfantryDeath { house: Some(5), code: observed, .. } if observed == code
+            ));
+        }
+    }
+
+    #[test]
     fn remains_use_the_selected_art_clock_and_hold_the_successor_once() {
         let mut b = Battle::new(
             6,

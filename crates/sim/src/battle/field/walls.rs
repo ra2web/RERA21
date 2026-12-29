@@ -19,6 +19,7 @@ pub struct WallMaterial {
 impl Field {
     pub(super) fn detach_wall(&mut self, old: FieldOverlay) {
         self.wall_owners.remove(&(old.y, old.x));
+        self.map_walls.remove(&(old.y, old.x));
         self.update_links(old, false);
     }
 
@@ -144,6 +145,70 @@ impl Battle {
         self.field.wall(x.try_into().ok()?, y.try_into().ok()?)
     }
 
+    /// Resolve the nearest structure once, before any capture or demolition.
+    /// Use the original object order to break equal-distance ties.
+    pub fn bind_map_walls(&mut self) {
+        if self.field.live_walls == 0 {
+            return;
+        }
+        let mut buildings: alloc::vec::Vec<_> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, unit)| unit.kind == crate::battle::KIND_BASE && unit.hp > 0)
+            .map(|(i, unit)| {
+                let [x, y, _] = self.object_center_256(i);
+                (
+                    x,
+                    y,
+                    self.sight_visit_order(i),
+                    unit.side,
+                    self.controlling_house(i),
+                )
+            })
+            .collect();
+        buildings.sort_unstable_by_key(|b| (b.0, b.2));
+        for wall in self.field.overlays.iter().filter(|o| o.wall_hp > 0) {
+            let key = (wall.y, wall.x);
+            if self.field.wall_owners.contains_key(&key) || self.field.map_walls.contains_key(&key)
+            {
+                continue;
+            }
+            let x = i32::from(wall.x) * 256;
+            let y = i32::from(wall.y) * 256;
+            let split = buildings.partition_point(|b| b.0 < x);
+            let mut best = (i64::MAX, u64::MAX);
+            let mut owner = None;
+            let mut visit = |&(cx, cy, i, side, house): &(i32, i32, u64, u8, Option<u32>)| {
+                let dx = i64::from(x - cx);
+                if dx * dx > best.0 {
+                    return false;
+                }
+                let dy = i64::from(y - cy);
+                let rank = (dx * dx + dy * dy, i);
+                if rank < best {
+                    best = rank;
+                    owner = Some((side, house));
+                }
+                true
+            };
+            let _ = buildings[split..].iter().all(&mut visit);
+            let _ = buildings[..split].iter().rev().all(visit);
+            if let Some(value) = owner {
+                self.field.map_walls.insert(key, value);
+            }
+        }
+    }
+
+    pub(in crate::battle) fn wall_house(&self, x: i32, y: i32) -> Option<(u8, Option<u32>)> {
+        let key = (y.try_into().ok()?, x.try_into().ok()?);
+        self.field.map_walls.get(&key).copied().or_else(|| {
+            let side = self.wall_owner(x, y)?;
+            Some((side, self.viewer_house(side)))
+        })
+    }
+
+    /// Ownership of purchased segments, used by construction and sale.
     pub fn wall_owner(&self, x: i32, y: i32) -> Option<u8> {
         self.field
             .wall_owners

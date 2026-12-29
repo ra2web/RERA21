@@ -116,6 +116,7 @@ impl Battle {
                 last_x: host.x,
                 last_y: host.y,
                 last_mobility: host_mode,
+                shelter_size: None,
             });
         }
         // Publish the prepared holds after placement. A passenger can have

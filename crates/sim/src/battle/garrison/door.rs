@@ -1,6 +1,6 @@
 //! Shared garrison exit geometry for normal unload and cancelled ingress.
 //!
-//! Ring order matches south-first RadialTileFinder (bottom → right → top → left).
+//! The emergency door is chosen once, before releasing any passengers.
 
 use super::super::{Battle, KIND_BASE, MOBILITY_LAND};
 
@@ -40,22 +40,31 @@ pub(super) fn door_clear(battle: &Battle, x: i32, y: i32, mode: u8) -> bool {
             .is_some_and(|i| battle.layer_mark(i, mode) == 0)
 }
 
-/// First free ring cell (south-first). Used by urgent full dump only.
+/// First clear threshold for an urgent exit, starting at the south corner.
 pub(super) fn first_free_ring(
-    battle: &Battle,
+    battle: &mut Battle,
     bx: i32,
     by: i32,
     w: i32,
     h: i32,
     mode: u8,
 ) -> Option<(i32, i32)> {
-    each_ring_cell(bx, by, w, h, |x, y| {
-        if door_clear(battle, x, y, mode) {
-            Some((x, y))
-        } else {
-            None
-        }
-    })
+    // From the south corner try the two near walls, then both far walls.
+    let east = bx.saturating_add(w);
+    let south = by.saturating_add(h);
+    let west = bx.saturating_sub(1);
+    let north = by.saturating_sub(1);
+    (north..=south)
+        .rev()
+        .map(|y| (east, y))
+        .chain((west..east).rev().map(|x| (x, south)))
+        .chain((bx..east).map(|x| (x, north)))
+        .chain((by..south).map(|y| (west, y)))
+        .find(|&(x, y)| {
+            battle.cell_playable(x, y)
+                && door_clear(battle, x, y, mode)
+                && battle.infantry_sub_free_at(x, y)
+        })
 }
 
 /// Chebyshev distance from a point to a footprint rectangle.

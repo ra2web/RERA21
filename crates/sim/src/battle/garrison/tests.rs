@@ -1328,61 +1328,257 @@ fn normal_evacuate_releases_group_at_one_door() {
 }
 
 #[test]
-fn urgent_red_evac_still_dumps_and_scatters() {
-    let mut b = open_battle(vec![
-        Unit {
-            id: 1,
-            side: SIDE_NEUTRAL,
-            x: 4,
-            y: 4,
-            hp: 800,
-            kind: KIND_BASE,
-        },
-        Unit {
-            id: 2,
-            side: SIDE_PLAYER,
-            x: 3,
-            y: 4,
-            hp: 100,
-            kind: KIND_INFANTRY,
-        },
-        Unit {
-            id: 3,
-            side: SIDE_PLAYER,
-            x: 5,
-            y: 4,
-            hp: 100,
-            kind: KIND_INFANTRY,
-        },
-    ]);
-    assert!(b.configure_quarters(1, quarters_map(3, false, 25)));
-    assert!(b.configure_quarters(2, quarters_occupier(5, 10)));
-    assert!(b.configure_quarters(3, quarters_occupier(5, 10)));
-    assert!(b.configure_body_turn(2, 0) && b.configure_body_turn(3, 0));
-    assert!(b.garrison(&[2, 3], 1));
-    b.tick_garrisons();
-    assert_eq!(b.shelter_cargo_count(1), 2);
-    let bi = b.index_of(1).unwrap();
-    b.units[bi].hp = 200;
-    b.tick_garrisons();
-    assert_eq!(
-        b.shelter_cargo_count(1),
-        0,
-        "urgent red dumps all free exits"
-    );
-    assert!(!b.is_carried(2));
-    assert!(!b.is_carried(3));
-    for id in [2, 3] {
-        let i = b.index_of(id).unwrap();
-        let outward = (b.units[i].x - 4, b.units[i].y - 4);
-        assert_ne!(outward, (0, 0));
-        assert_eq!(
-            b.agents[i].body.unwrap().yaw32,
-            super::super::turret::yaw32_from_delta(outward.0, outward.1),
-            "unit {id} looks away from the shelter"
-        );
+fn damage_releases_both_sides_from_one_door_before_and_after_culling() {
+    for side in [SIDE_PLAYER, SIDE_ENEMY] {
+        for (hp, culled) in [(200, false), (0, false), (0, true)] {
+            let mut units = vec![Unit {
+                id: 6,
+                side,
+                x: 5,
+                y: 5,
+                hp: 800,
+                kind: KIND_BASE,
+            }];
+            for id in 1..=5 {
+                units.push(Unit {
+                    id,
+                    side,
+                    x: 4,
+                    y: id as i32 + 2,
+                    hp: 80,
+                    kind: KIND_INFANTRY,
+                });
+            }
+            units.push(Unit {
+                id: 7,
+                side: if side == SIDE_PLAYER {
+                    SIDE_ENEMY
+                } else {
+                    SIDE_PLAYER
+                },
+                x: 14,
+                y: 14,
+                hp: 100,
+                kind: KIND_INFANTRY,
+            });
+            units.sort_by_key(|u| u.id);
+            let mut b = Battle::new(16, 16, units, vec![false; 256]);
+            b.set_campaign(true);
+            assert!(b.reserve_structure(6, 3, 3));
+            assert!(b.configure_quarters(6, quarters_map(5, false, 25)));
+            for id in 1..=5 {
+                assert!(b.configure(
+                    id,
+                    UnitSpec {
+                        max_hp: 100,
+                        targets: 0,
+                        range_256: 0,
+                        damage: 0,
+                        rof: 0,
+                        speed: 6,
+                        armor: 0,
+                        verses: [1000; 11],
+                        secondary: None,
+                    }
+                ));
+                assert!(b.configure_locomotor(id, crate::battle::LocomotorKind::Foot));
+                assert!(b.configure_motion(id, 100));
+                assert!(b.configure_quarters(id, quarters_occupier(5, 10)));
+                b.embark_at(b.index_of(id).unwrap(), 1, 6, true);
+            }
+            b.clear_campaign_events();
+            b.units[0].hp = hp;
+            if culled {
+                b.cull_dead();
+                b.cull_passengers();
+            } else {
+                b.tick();
+            }
+            assert_eq!(b.shelter_cargo_count(6), 0);
+            assert_eq!(b.index_of(6).is_none(), hp == 0);
+            if hp == 0 {
+                assert!(
+                    !b.campaign_events()
+                        .contains(&crate::battle::CampaignEvent::OwnerChanged { id: 6 })
+                );
+            } else {
+                assert_eq!(b.units[b.index_of(6).unwrap()].side, SIDE_NEUTRAL);
+            }
+            let exits: Vec<_> = b.drain_shelter_exits().collect();
+            assert_eq!(exits.len(), 5);
+            let mut destinations = Vec::new();
+            for (id, x, y) in exits {
+                assert_eq!((x, y), (8, 8));
+                let ui = b.index_of(id).unwrap();
+                let u = b.units[ui];
+                assert_eq!((u.side, u.hp), (side, 80));
+                assert!(b.stride_ticks(id) > 1);
+                assert_eq!(b.object_center(id), Some([8 * 256, 8 * 256, 0]));
+                assert_eq!(chebyshev(u.x, u.y, x, y), 1);
+                assert_ne!(dist_to_rect(u.x, u.y, 5, 5, 3, 3), 0);
+                let spot = (u.x, u.y, b.unit_sub_cell(id));
+                assert!(!destinations.contains(&spot));
+                destinations.push(spot);
+            }
+            for _ in 0..40 {
+                b.tick();
+            }
+            for id in 1..=5 {
+                assert_eq!(b.stride_ticks(id), 0);
+                assert_ne!(b.object_center(id), Some([8 * 256, 8 * 256, 0]));
+            }
+        }
     }
-    assert_eq!(b.units[b.index_of(1).unwrap()].side, SIDE_NEUTRAL);
+}
+
+#[test]
+fn emergency_exit_tries_the_east_wall_before_the_south_wall() {
+    let mut b = open_battle(vec![]);
+    let first = |b: &mut Battle| door::first_free_ring(b, 2, 2, 3, 3, MOBILITY_LAND);
+    assert_eq!(first(&mut b), Some((5, 5)));
+    for y in (1..=5).rev() {
+        assert_eq!(first(&mut b), Some((5, y)));
+        let cell = b.cell_index(5, y).unwrap();
+        b.blocked[cell] = true;
+    }
+    assert_eq!(first(&mut b), Some((4, 5)));
+    b.blocked.fill(true);
+    assert_eq!(first(&mut b), None);
+}
+
+#[test]
+fn trapped_party_survives_together_and_keeps_every_receiver() {
+    for health in [0, 200] {
+        let mut b = surrounded_door(health);
+        let cell = b.cell_index(8, 8).unwrap();
+        let mut ids = Vec::new();
+        let all: Vec<_> = (1..=10).collect();
+        assert_eq!(b.shelter_cargo_count(11), 0);
+        let exits: Vec<_> = b.drain_shelter_exits().collect();
+        assert_eq!(exits.len(), 10);
+        assert!(exits.iter().all(|&(_, x, y)| (x, y) == (8, 8)));
+        for rebuild in [false, true] {
+            if rebuild {
+                b.occ_dirty = true;
+                b.ensure_occupancy();
+            }
+            b.collect_layers_at_cell(8, 8, &mut ids);
+            assert_eq!(ids, all);
+            assert_eq!(b.crowded_door(cell).len(), 5);
+            assert_eq!(b.occ_subs.sub_slots(8, 8).unwrap().occupied_count(), 5);
+        }
+        let stamp = b.sync_stamp();
+        b.door_crowds.get_mut(&cell).unwrap().reverse();
+        assert_ne!(stamp, b.sync_stamp());
+        b.detonate_power(
+            SIDE_ENEMY,
+            12,
+            (8, 8),
+            crate::combat::debris::Blast {
+                damage: 10,
+                spread_256: 256,
+                edge_1000: 1000,
+                verses: [1000; 11],
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        for &id in &ids {
+            assert_eq!(b.units[b.index_of(id).unwrap()].hp, 70, "id={id}");
+        }
+        b.power_crush_at(8, 8, 12, 12);
+        b.cull_dead();
+        b.collect_layers_at_cell(8, 8, &mut ids);
+        assert!(ids.is_empty());
+        assert!(b.door_crowds.is_empty());
+    }
+}
+
+#[test]
+fn leaving_the_threshold_frees_only_the_departing_soldiers_spot() {
+    let mut b = surrounded_door(200);
+    let cell = b.cell_index(8, 8).unwrap();
+    b.blocked.fill(false);
+    let mut ids = Vec::new();
+    for (id, expected) in [(1, 4), (10, 3)] {
+        assert_eq!(b.order_move(&[id], 12, 8, false), 1);
+        for _ in 0..100 {
+            b.tick();
+            let u = b.units[b.index_of(id).unwrap()];
+            if (u.x, u.y) != (8, 8) {
+                break;
+            }
+        }
+        b.collect_layers_at_cell(8, 8, &mut ids);
+        assert!(!ids.contains(&id));
+        assert_eq!(ids.len(), 5 + expected);
+        assert_eq!(b.crowded_door(cell).len(), expected);
+        assert_eq!(b.occ_subs.sub_slots(8, 8).unwrap().occupied_count(), 5);
+    }
+}
+
+fn surrounded_door(health: i32) -> Battle {
+    let mut units: Vec<_> = (1..=10)
+        .map(|id| Unit {
+            id,
+            side: SIDE_PLAYER,
+            x: 4,
+            y: id as i32 + 1,
+            hp: 80,
+            kind: KIND_INFANTRY,
+        })
+        .collect();
+    units.push(Unit {
+        id: 11,
+        side: SIDE_PLAYER,
+        x: 5,
+        y: 5,
+        hp: 800,
+        kind: KIND_BASE,
+    });
+    units.push(Unit {
+        id: 12,
+        side: SIDE_ENEMY,
+        x: 14,
+        y: 14,
+        hp: 100,
+        kind: KIND_TANK,
+    });
+    let mut b = Battle::new(16, 16, units, vec![false; 256]);
+    b.set_campaign(true);
+    assert!(b.reserve_structure(11, 3, 3));
+    assert!(b.configure_quarters(11, quarters_map(10, false, 25)));
+    for id in 1..=10 {
+        assert!(b.configure(
+            id,
+            UnitSpec {
+                max_hp: 100,
+                targets: 0,
+                range_256: 0,
+                damage: 0,
+                rof: 0,
+                speed: 6,
+                armor: 0,
+                verses: [1000; 11],
+                secondary: None,
+            }
+        ));
+        assert!(b.configure_locomotor(id, crate::battle::LocomotorKind::Foot));
+        assert!(b.configure_motion(id, 100));
+        assert!(b.configure_quarters(id, quarters_occupier(5, 10)));
+        b.embark_at(b.index_of(id).unwrap(), 1, 11, true);
+    }
+    for x in 7..=9 {
+        for y in 7..=9 {
+            if (x, y) != (8, 8) && (x, y) != (7, 7) {
+                let cell = b.cell_index(x, y).unwrap();
+                b.blocked[cell] = true;
+            }
+        }
+    }
+    b.units[0].hp = health;
+    b.tick();
+    b
 }
 
 #[test]
@@ -1647,8 +1843,7 @@ fn blocked_door_retries_the_group_when_cleared() {
 }
 
 #[test]
-fn urgent_burst_unchanged_when_paced_latch_armed() {
-    // Arming paced evacuate must not replace ConditionRed urgent dump+scatter.
+fn red_and_ordered_evacuation_release_the_group_once() {
     let mut b = open_battle(vec![
         Unit {
             id: 1,
@@ -1685,11 +1880,8 @@ fn urgent_burst_unchanged_when_paced_latch_armed() {
     let bi = b.index_of(1).unwrap();
     b.units[bi].hp = 200;
     b.tick_garrisons();
-    assert_eq!(
-        b.shelter_cargo_count(1),
-        0,
-        "urgent red still dumps every free ring cell"
-    );
+    assert_eq!(b.shelter_cargo_count(1), 0);
+    assert_eq!(b.drain_shelter_exits().count(), 2);
     assert_eq!(b.units[b.index_of(1).unwrap()].side, SIDE_NEUTRAL);
 }
 
@@ -2513,4 +2705,141 @@ fn exiting_occupants_can_share_the_only_clear_foot_tile() {
         assert_eq!((u.x, u.y), (6, 5));
     }
     assert_ne!(b.unit_sub_cell(2), b.unit_sub_cell(3));
+}
+
+#[test]
+fn occupied_building_selects_the_first_guests_house_and_preserves_the_shot_slot() {
+    for (faction, slot, damage, rof) in [(0, 0, 30, 15), (1, 1, 20, 20)] {
+        let mut b = open_battle(vec![
+            Unit {
+                id: 1,
+                side: SIDE_NEUTRAL,
+                kind: KIND_BASE,
+                x: 4,
+                y: 4,
+                hp: 800,
+            },
+            Unit {
+                id: 2,
+                side: SIDE_ENEMY,
+                kind: KIND_INFANTRY,
+                x: 3,
+                y: 4,
+                hp: 100,
+            },
+            Unit {
+                id: 3,
+                side: SIDE_PLAYER,
+                kind: KIND_INFANTRY,
+                x: 7,
+                y: 4,
+                hp: 100,
+            },
+        ]);
+        b.set_campaign(true);
+        b.set_crew_quotes(SIDE_ENEMY, 1 - faction, []);
+        b.set_mission_crew_quotes(17, faction, []);
+        b.assign_mission_house(2, 17);
+        let mut shelter = quarters_map(10, true, 25);
+        shelter.building_reports = true;
+        shelter.weapon = quarters_occupier(7, 30).weapon;
+        shelter.weapon.as_mut().unwrap().rof = 15;
+        let mut secondary = quarters_occupier(7, 20).weapon.unwrap();
+        secondary.rof = 20;
+        b.configure_shelter_secondary(
+            0,
+            secondary,
+            Ballistics {
+                impact_id: 8,
+                ..Default::default()
+            },
+        );
+        assert!(b.configure_quarters(1, shelter));
+        assert!(b.configure_quarters(2, quarters_occupier(4, 5)));
+        b.abilities.rows[1].veteran.level = crate::battle::VeteranLevel::Elite;
+        assert!(b.script_garrison(2, 1));
+        b.tick_garrisons();
+        assert!(b.is_carried(2));
+        b.collect_shot(0, 3, 7, 4);
+        b.fire_collected_shots(0);
+        let shot = b.shots()[0];
+        assert_eq!((shot.slot, shot.effect.damage), (slot, damage));
+        assert_eq!(shot.effect.profile, if slot == 1 { 8 } else { 0 });
+        assert_eq!(b.agents[0].cooldown, rof);
+    }
+}
+
+#[test]
+fn shelter_search_rings_and_weapon_reach_use_distinct_origins() {
+    use crate::battle::targeting::acquire_in_range;
+    for (size, building_gun, east, west) in [(4, true, 4, 5), (2, true, 6, 6), (4, false, 5, 5)] {
+        let mut b = Battle::new(
+            24,
+            24,
+            vec![
+                Unit {
+                    id: 1,
+                    side: SIDE_NEUTRAL,
+                    kind: KIND_BASE,
+                    x: 10,
+                    y: 10,
+                    hp: 800,
+                },
+                Unit {
+                    id: 2,
+                    side: SIDE_PLAYER,
+                    kind: KIND_INFANTRY,
+                    x: 9,
+                    y: 10,
+                    hp: 100,
+                },
+                Unit {
+                    id: 3,
+                    side: SIDE_ENEMY,
+                    kind: KIND_TANK,
+                    x: 21,
+                    y: 10,
+                    hp: 240,
+                },
+            ],
+            vec![false; 24 * 24],
+        );
+        assert!(b.reserve_structure(1, size, size));
+        let mut shelter = quarters_map(10, true, 25);
+        shelter.building_reports = building_gun;
+        shelter.weapon = quarters_occupier(7, 30).weapon;
+        assert!(b.configure_quarters(1, shelter));
+        assert!(b.configure_quarters(2, quarters_occupier(5, 10)));
+        assert!(b.garrison(&[2], 1));
+        b.tick_garrisons();
+        assert!(b.is_carried(2));
+        assert_eq!(b.current_weapon_range_256(1), Some(7 * 256));
+        for (dx, dy, limit) in [(1, 0, east), (0, 1, east), (-1, 0, west), (0, -1, west)] {
+            for d in [limit, limit + 1] {
+                let axis = |direction: i32| {
+                    10 + if direction == 0 {
+                        size / 2
+                    } else if direction < 0 {
+                        -d
+                    } else {
+                        size - 1 + d
+                    }
+                };
+                b.units[1].x = axis(dx);
+                b.units[1].y = axis(dy);
+                b.prepare_targeting_index();
+                assert_eq!(
+                    acquire_in_range(&mut b, 0, SIDE_ENEMY),
+                    (d == limit).then_some(3),
+                    "size {size}, building gun {building_gun}, direction ({dx},{dy}), distance {d}"
+                );
+                if building_gun && size == 4 && dx + dy == 1 && d == 5 {
+                    assert!(
+                        b.in_attack_range(0, 1, 8),
+                        "designated contact still in physical range"
+                    );
+                }
+            }
+        }
+    }
 }

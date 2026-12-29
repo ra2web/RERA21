@@ -710,6 +710,16 @@ impl SessionAbilities {
         if !profile.passenger_ports.is_empty() {
             battle.configure_passenger_ports(id, &profile.passenger_ports);
         }
+        if techno.quarters.building_reports
+            && let Some(secondary) = &techno.secondary
+            && let Some(&key) = self.type_keys.get(&techno.index)
+        {
+            battle.configure_shelter_secondary(
+                key,
+                super::weapon_to_spec(secondary),
+                secondary.ballistics,
+            );
+        }
         if let Some(&(weapon, gun)) = profile.elite_occupant.as_deref()
             && let Some(&key) = self.type_keys.get(&techno.index)
         {

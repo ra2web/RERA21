@@ -391,6 +391,21 @@ fn a_turning_ship_launches_along_the_hull() {
 }
 
 #[test]
+fn deck_flights_inherit_the_launch_house_even_on_a_shared_side() {
+    let hull = |id, x| u(id, SIDE_ENEMY, KIND_TANK, x, 3);
+    let mut b = Battle::new(10, 8, vec![hull(1, 2), hull(2, 7)], open_map(10, 8));
+    b.set_campaign(true);
+    for (ship, slot) in [(1, 7), (2, 4)] {
+        b.assign_mission_house(ship, slot);
+        let plane = ship + 2;
+        assert!(b.place_deck_flight(hull(plane, 0), ship));
+        assert!(b.bind_sortie(plane, ship));
+        assert_eq!(b.mission_house(plane), Some(slot));
+    }
+    assert_eq!(b.population_units().count(), 2);
+}
+
+#[test]
 fn a_second_launch_uses_the_ship_column_while_the_first_is_climbing() {
     let mut b = embarked_flight();
     b.tick();

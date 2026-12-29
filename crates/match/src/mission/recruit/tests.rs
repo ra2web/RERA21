@@ -1419,3 +1419,24 @@ fn blocked_centre_uses_task_slot_order_without_overwriting_the_approach() {
         assert_eq!(battle.player_order_target(other), Some(Move { x: 1, y: 1 }));
     }
 }
+
+#[test]
+fn current_controller_supersedes_the_census_until_release() {
+    let secs = catalog_two_houses(true, 1);
+    let mut rec = Recruiter::new(&secs);
+    let mut scripted = Teams::new(&secs);
+    let mut b = campaign_battle(vec![unit(1, SIDE_PLAYER, KIND_INFANTRY, 2, 2)]);
+    let (permanent, houses) = owners_two_houses();
+    b.configure_mission_houses(Some(0), []);
+    b.assign_mission_house(1, 0);
+    rec.observe(&b, |_| Some(("E1", false)));
+    rec.queue(ACT_CREATE_TEAM, "allyTeam");
+    rec.run(&mut b, &mut scripted, &permanent, &houses, &[]);
+    assert!(rec.reserved.contains_key(&1));
+    b.assign_mission_house(1, 1);
+    rec.run(&mut b, &mut scripted, &permanent, &houses, &[]);
+    assert!(!rec.reserved.contains_key(&1));
+    b.assign_mission_house(1, 0);
+    rec.run(&mut b, &mut scripted, &permanent, &houses, &[]);
+    assert!(rec.reserved.contains_key(&1));
+}

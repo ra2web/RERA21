@@ -156,6 +156,7 @@ enum Stage {
 
 pub(super) struct NukeEffect {
     pub side: u8,
+    house: Option<u32>,
     pub x: i32,
     pub y: i32,
     firer: u32,
@@ -169,6 +170,7 @@ pub(super) struct NukeEffect {
 pub struct NuclearSample<'a> {
     pub firer: u32,
     pub side: u8,
+    pub house: Option<u32>,
     pub position: [i32; 3],
     pub image: &'a str,
     pub owner_palette: bool,
@@ -243,7 +245,7 @@ impl NukeEffect {
     pub(super) fn new(
         battle: &Battle,
         rules: &Rules,
-        side: u8,
+        owner: super::PowerOwner,
         (x, y): (i32, i32),
         profile: &Arc<MissileRules>,
         silo: Option<(u32, (i32, i32))>,
@@ -258,7 +260,11 @@ impl NukeEffect {
             }
         };
         Some(Self {
-            side,
+            side: owner.side,
+            // Both stages keep the launch colours if the silo changes hands.
+            house: owner
+                .house
+                .or_else(|| silo.and_then(|(id, _)| battle.mission_house(id))),
             x,
             y,
             firer,
@@ -354,6 +360,7 @@ impl NukeEffect {
         (flight.age != 0).then_some(NuclearSample {
             firer: self.firer,
             side: self.side,
+            house: self.house,
             position: [flight.cell.0, flight.cell.1, flight.z],
             image: &profile.image,
             owner_palette: profile.owner_palette,

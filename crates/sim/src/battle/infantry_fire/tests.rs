@@ -6,6 +6,10 @@ use crate::battle::{
 use alloc::vec;
 
 fn scene() -> Battle {
+    scene_at(2)
+}
+
+fn scene_at(x: i32) -> Battle {
     let mut b = Battle::new(
         8,
         4,
@@ -21,7 +25,7 @@ fn scene() -> Battle {
             Unit {
                 id: 2,
                 side: SIDE_ENEMY,
-                x: 2,
+                x,
                 y: 1,
                 hp: 100,
                 kind: KIND_TANK,
@@ -29,7 +33,7 @@ fn scene() -> Battle {
             Unit {
                 id: 3,
                 side: SIDE_ENEMY,
-                x: 2,
+                x,
                 y: 2,
                 hp: 100,
                 kind: KIND_TANK,
@@ -84,7 +88,11 @@ fn scene() -> Battle {
 }
 
 fn sentry() -> Battle {
-    let mut b = scene();
+    sentry_at(2)
+}
+
+fn sentry_at(x: i32) -> Battle {
+    let mut b = scene_at(x);
     b.set_campaign(true);
     b.set_passive_search(9, None);
     b.set_infantry_attack_ticks(14);
@@ -298,6 +306,48 @@ fn every_round_uses_the_infantry_discharge_stage_for_objects_and_ground() {
         }
         // Action stage 2 applies both initially and after each burst gap.
         assert_eq!(released, [3, 10, 15]);
+    }
+}
+
+#[test]
+fn ordered_walk_finishes_before_the_first_weapon_action() {
+    use crate::orders::{OrderFocus, OrderKind, OrderSpec};
+
+    for ground in [false, true] {
+        let mut b = sentry_at(7);
+        b.seed_scenario(3);
+        b.set_ground_move_ticks(14);
+        b.seed_infantry_spots(&[(1, 1)]);
+        if ground {
+            let order =
+                OrderSpec::immediate(OrderKind::ForceAttack, OrderFocus::Cell { x: 7, y: 1 });
+            assert_eq!(b.issue_player_orders(&[1], order), 1);
+        } else {
+            assert_eq!(b.order_attack(&[1], 2, false), 1);
+        }
+        let mut last_stride = None;
+        let mut fired = false;
+        for _ in 0..240 {
+            b.tick();
+            if b.agents[0].move_cooldown != 0 {
+                last_stride = Some(b.tick);
+                assert_eq!(b.infantry_fire_pose(1), None);
+            }
+            if let Some(shot) = b.shots().iter().find(|s| s.from == 1) {
+                assert_eq!(shot.to, if ground { 0 } else { 2 });
+                assert!(b.tick > last_stride.unwrap() + 2);
+                fired = true;
+                break;
+            }
+        }
+        assert!(
+            fired,
+            "ground={ground} pos={:?} moving={} target={:?} units={:?}",
+            b.surface_position(1),
+            b.agents[0].move_cooldown,
+            b.agents[0].order,
+            b.units()
+        );
     }
 }
 

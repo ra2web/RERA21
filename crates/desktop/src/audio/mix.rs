@@ -45,6 +45,11 @@ impl Random {
         self.0 ^= self.0 << 17;
         (self.0 as usize) % n
     }
+    fn shuffle(&mut self, clips: &mut [usize]) {
+        for i in (1..clips.len()).rev() {
+            clips.swap(i, self.index(i + 1));
+        }
+    }
     fn range(&mut self, [a, b]: [i32; 2]) -> i32 {
         if a >= b {
             a
@@ -179,18 +184,29 @@ impl Mixer {
         }
     }
     fn order(rng: &mut Random, s: &Spec) -> Vec<usize> {
-        let mut v = s.clips.clone();
-        if s.random {
-            let a = usize::from(s.attack && v.len() > 1);
-            let b = v.len() - usize::from(s.decay && v.len() > a + 1);
-            for k in (a + 1..b).rev() {
-                v.swap(k, a + rng.index(k + 1 - a));
+        let (start, rest) = s.clips.split_at(s.attack);
+        let (body, tail) = rest.split_at(rest.len() - s.decay);
+        let mut group = Vec::with_capacity(
+            usize::from(!start.is_empty())
+                + if s.all { body.len() } else { 1 }
+                + usize::from(!tail.is_empty()),
+        );
+        if !start.is_empty() {
+            group.push(start[rng.index(start.len())]);
+        }
+        if s.all {
+            let first = group.len();
+            group.extend_from_slice(body);
+            if s.random {
+                rng.shuffle(&mut group[first..]);
             }
+        } else {
+            group.push(body[if s.random { rng.index(body.len()) } else { 0 }]);
         }
-        if !s.all && !s.attack && !s.decay {
-            v.truncate(1);
+        if !tail.is_empty() {
+            group.push(tail[rng.index(tail.len())]);
         }
-        v
+        group
     }
     fn voice(
         &mut self,
@@ -329,15 +345,17 @@ impl Mixer {
         let mut group = v.group;
         let mut cycles = v.cycles;
         let mut i = v.current + 1;
-        let end = group.len() - usize::from(s.decay && group.len() > 1 && s.repeat);
+        let end = group.len() - usize::from(s.decay > 0 && s.repeat);
         let mut ending = false;
         if i >= end {
             cycles += 1;
             if s.repeat && (s.cycles == 0 || cycles < s.cycles) {
-                if s.random {
-                    group = Self::order(&mut self.random, s);
+                i = usize::from(s.attack > 0);
+                // A loop repeats only the body. Keep the release sample
+                // selected when the voice started.
+                if s.random && s.all {
+                    self.random.shuffle(&mut group[i..end]);
                 }
-                i = usize::from(s.attack && end > 1);
             } else if i < group.len() {
                 ending = true;
             } else {
@@ -366,7 +384,7 @@ impl Mixer {
             }
             let last = v.group.len() - 1;
             if !v.ending
-                && self.catalog.specs[v.play.id].decay
+                && self.catalog.specs[v.play.id].decay > 0
                 && last > v.current
                 && let Some(mut end) =
                     self.voice(v.play, v.group, last, 0, true, BlockOffset::Pending(0))

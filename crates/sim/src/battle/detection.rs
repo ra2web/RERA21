@@ -964,7 +964,7 @@ impl Battle {
         let Some(row) = self.abilities.rows.get(ui) else {
             return;
         };
-        if !row.cloak.active || row.cloak.needs_submerge {
+        if !row.cloak.active {
             return;
         }
         let mover = self.units[ui];
@@ -980,7 +980,14 @@ impl Battle {
                     let Some(i) = self.index_of(id) else {
                         continue;
                     };
-                    if self.units[i].hp <= 0 || self.allied(mover.side, self.units[i].side) {
+                    if self.units[i].hp <= 0
+                        || self.considers_friendly(
+                            mover.side,
+                            self.controlling_house(ui),
+                            self.units[i].side,
+                            self.controlling_house(i),
+                        )
+                    {
                         continue;
                     }
                     if self.abilities.rows.get(i).is_some_and(|r| r.detect.sensors)
@@ -998,7 +1005,11 @@ impl Battle {
         }
         self.detection.cell_scratch = ids;
         if exposed {
-            self.detection_uncloak(mover.id);
+            if self.agents[ui].naval.dive_enabled() {
+                self.emerge(mover.id);
+            } else {
+                self.detection_uncloak(mover.id);
+            }
         }
     }
 

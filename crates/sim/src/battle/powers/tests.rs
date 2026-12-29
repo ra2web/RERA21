@@ -70,14 +70,20 @@ fn mutation_blast_hits_each_slot_once_and_births_use_the_casting_house() {
         affects_allies: true,
         ..Default::default()
     };
-    b.detonate_power(SIDE_PLAYER, 0, (3, 3), blast, WarheadEffects::default());
+    let caster = crate::battle::DamageOwner {
+        side: SIDE_PLAYER,
+        house: Some(7),
+    };
+    b.detonate_power(caster, 0, (3, 3), blast, WarheadEffects::default());
     let deaths: Vec<_> = b
         .combat_visuals()
         .iter()
         .filter_map(|event| match event.kind {
             CombatVisualKind::InfantryDeath { code, .. } => Some((event.target, code)),
             CombatVisualKind::InfantryMutation {
-                owner: SIDE_PLAYER, ..
+                owner: SIDE_PLAYER,
+                house: Some(7),
+                ..
             } => Some((event.target, 9)),
             _ => None,
         })
@@ -104,7 +110,10 @@ fn mutation_blast_hits_each_slot_once_and_births_use_the_casting_house() {
     );
     for (index, job) in births.into_iter().enumerate() {
         let victim = job.victim;
-        assert_eq!((victim.owner, job.infantry_type), (SIDE_PLAYER, 13));
+        assert_eq!(
+            (victim.owner, victim.house, job.infantry_type),
+            (SIDE_PLAYER, Some(7), 13)
+        );
         let u = Unit {
             id: 8 + index as u32,
             side: victim.owner,
@@ -150,13 +159,20 @@ fn direct_mutation_is_confined_to_the_selected_ground_cell() {
         },
     ]);
     b.set_mutation_animation(2, 1);
-    b.mutate_infantry_cell(SIDE_ENEMY, 3, 4, 9);
+    let caster = crate::battle::DamageOwner {
+        side: SIDE_ENEMY,
+        house: Some(4),
+    };
+    b.mutate_infantry_cell(caster, 3, 4, 9);
     assert_eq!(b.units()[0].hp, 0);
     assert_eq!(b.units()[1].hp, 90);
     let pending = b.abilities.mutation.pending_mutations();
     assert_eq!(pending.len(), 1);
     let victim = pending[0].victim;
-    assert_eq!((victim.owner, victim.id), (SIDE_ENEMY, 1));
+    assert_eq!(
+        (victim.owner, victim.house, victim.id),
+        (SIDE_ENEMY, Some(4), 1)
+    );
 }
 
 #[test]

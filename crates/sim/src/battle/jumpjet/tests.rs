@@ -1688,6 +1688,99 @@ fn flying_sentry(distance: i32) -> Battle {
     b
 }
 
+fn idle_hover(kind: u8) -> Battle {
+    let mut b = runway(kind);
+    b.seed_scenario(3);
+    b.set_passive_search(27, None);
+    b.set_infantry_guard_ticks(26, 35, 26, 36);
+    assert!(b.configure(
+        1,
+        UnitSpec {
+            max_hp: 400,
+            targets: crate::battle::TARGETS_GROUND,
+            range_256: 5 * 256,
+            damage: 25,
+            rof: 15,
+            speed: 9,
+            armor: 0,
+            verses: [1000; 11],
+            secondary: None,
+        }
+    ));
+    assert!(b.configure_body_turn(1, craft().turn_rate * 45));
+    assert!(b.set_mobility(1, MOBILITY_FLY));
+    assert!(b.set_air_height(1, 500));
+    assert!(b.configure_jumpjet(
+        1,
+        JumpjetProfile {
+            balloon_hover: true,
+            ..craft()
+        }
+    ));
+    b
+}
+
+#[test]
+fn idle_jumpjets_search_again_after_a_move_an_attack_or_reinforcement() {
+    for kind in [KIND_INFANTRY, KIND_TANK] {
+        for command in ["move", "advance", "attack", "arrival"] {
+            let mut b = idle_hover(kind);
+            match command {
+                "move" => assert_eq!(b.order_move(&[1], 5, 0, false), 1),
+                "advance" => assert_eq!(b.order_attack_move(&[1], 5, 0, false), 1),
+                "attack" => {
+                    assert!(b.reinforce_exact(
+                        Unit {
+                            hp: 1,
+                            ..unit(2, KIND_TANK, 3)
+                        },
+                        MOBILITY_LAND
+                    ));
+                    b.scenario_sleep(&[2]);
+                    assert_eq!(b.order_attack(&[1], 2, false), 1);
+                }
+                _ => {}
+            }
+            for _ in 0..180 {
+                b.tick();
+            }
+            assert!(b.script_move_settled(1), "{kind} {command}");
+            assert!(b.air_height(1) > 0);
+            assert!(b.index_of(2).is_none_or(|i| b.units[i].hp <= 0));
+            let x = b.units[0].x;
+            assert!(b.reinforce_exact(unit(3, KIND_TANK, x + 3), MOBILITY_LAND));
+            b.scenario_sleep(&[3]);
+            assert!(
+                (0..90).any(|_| {
+                    b.tick();
+                    b.shots().iter().any(|s| s.from == 1 && s.to == 3)
+                }),
+                "{kind} {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_silences_local_hover_until_a_new_order() {
+    let mut b = idle_hover(KIND_INFANTRY);
+    for _ in 0..60 {
+        b.tick();
+    }
+    assert_eq!(b.order_stop(&[1]), 1);
+    assert!(b.reinforce_exact(unit(2, KIND_TANK, 4), MOBILITY_LAND));
+    b.scenario_sleep(&[2]);
+    for _ in 0..350 {
+        b.tick();
+        assert!(b.shots().is_empty());
+    }
+    assert_eq!(b.order_guard(&[1], false), 1);
+    assert!((0..90).any(|_| {
+        b.tick();
+        b.shots().iter().any(|s| s.from == 1 && s.to == 2)
+    }));
+}
+
 #[test]
 fn area_order_replaces_parked_poll_without_resetting_search_or_extending_reach() {
     let mut b = flying_sentry(7);

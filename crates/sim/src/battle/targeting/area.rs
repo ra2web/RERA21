@@ -39,6 +39,7 @@ impl Battle {
             || a.worker
             || a.sleeping
             || a.hunting
+            || a.scan.hover_stopped
             || a.move_cooldown != 0
             || !self.can_watch_area(i)
             || self.units[i].in_parasite_limbo()
@@ -50,12 +51,12 @@ impl Battle {
         if self.abilities.rows[i].guard_area {
             self.begin_area_watch(i, self.tick);
         } else if self.campaign
-            && a.mobility != MOBILITY_FLY
             && self.commanded_by_person(i)
             && let Some(rate) = self.infantry_guard_ticks
+            && (a.mobility != MOBILITY_FLY || self.has_weapon(i))
         {
-            let id = self.units[i].id;
-            self.scenario_ground_guard(id, rate);
+            // Flight changes the movement layer, not a jumpjet's local watch.
+            self.agents[i].ground_guard = Some(super::GroundGuard::new(rate));
         }
     }
 

@@ -54,10 +54,7 @@ impl Art {
         }
         if sample.splash.is_none() && self.effects.wakes.clip.is_none() {
             let name = self
-                .rules
-                .get("General", "Wake")
-                .map(str::trim)
-                .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("none"))
+                .effect_animation(lib.profile(), "Wake")
                 .map(str::to_owned);
             let clip = name.and_then(|name| self.clip(lib, &name));
             self.effects.wakes.clip = Some(clip);

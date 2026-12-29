@@ -234,16 +234,15 @@ fn direct_missile_warns_once_at_the_hidden_target_without_showing_the_flight() {
     let mut support = Support::new(Some(&sections), 0);
     let mut next = 4;
     let mut live = LiveBattle::new(&mut b, &rules, &mut meta, &mut next);
-    assert!(support.force_activate(SIDE_ENEMY, "SiloStrike", 7, 8, &mut live));
+    assert!(support.force_activate((SIDE_ENEMY, Some(4)), "SiloStrike", 7, 8, &mut live));
     let warning = PowerCue::MissileWarning { x: 7, y: 8 };
     assert_eq!(support.cues, [warning]);
     support.tick(&mut live);
     support.tick(&mut live);
     assert!(live.battle.combat_visuals().is_empty());
-    assert_eq!(
-        support.powers.nuclear_samples().next().unwrap().image,
-        "DOWN"
-    );
+    let missile = support.powers.nuclear_samples().next().unwrap();
+    assert_eq!(missile.image, "DOWN");
+    assert_eq!(missile.house, Some(4));
 
     let mut session = BattleSession::new();
     session.battle = Some(b);
@@ -360,6 +359,7 @@ fn campaign_nuclear_launch_needs_an_enemy_and_uses_the_charged_houses_own_silo()
     support.tick(&mut live);
     let missile = support.powers.nuclear_samples().next().unwrap();
     assert_eq!(&missile.position[..2], &[10, 2]);
+    assert_eq!(missile.house, Some(5));
     for _ in 1..420 {
         support.tick(&mut live);
     }

@@ -1569,6 +1569,7 @@ impl Battle {
             !matches!(a.order, Order::Idle)
                 || !matches!(a.maneuver, Maneuver::None)
                 || a.sleeping
+                || a.hunting
                 || (a.move_cooldown > 0 && a.motion.stride != 0)
         })
     }

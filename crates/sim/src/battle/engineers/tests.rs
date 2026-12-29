@@ -173,6 +173,21 @@ fn engineer_hunt_promotes_a_guard_stride_and_transfers_the_actual_house() {
 }
 
 #[test]
+fn house_hunt_sends_engineers_past_their_guard_range_to_capture() {
+    let mut b = guarded_engineer(14);
+    assert!(b.scenario_hunt(&[1]).is_empty());
+    b.tick();
+    assert_eq!(b.agents[0].engineer_target, Some(2));
+    for _ in 0..250 {
+        if b.index_of(1).is_none() {
+            break;
+        }
+        b.tick();
+    }
+    assert_eq!(b.mission_house(2), Some(20));
+}
+
+#[test]
 fn a_captured_engineer_can_hunt_for_the_controlling_house() {
     let mut b = guarded_engineer(14);
     b.assign_mission_house(3, 20);
@@ -1762,4 +1777,22 @@ fn repair_rejects_full_hp_and_infiltrate_rejects_friendly() {
     ));
     assert!(!b.repair_building(1, 2), "full HP rejected");
     assert!(!b.infiltrate(3, 4), "friendly spyable rejected");
+}
+
+#[test]
+fn capturing_and_vacating_an_outpost_checks_the_house_even_on_one_side() {
+    let mut b = guarded_engineer(7);
+    b.configure_mission_sight(false, [21]);
+    b.agents[1].special.needs_engineer = true;
+    b.transfer_owner(1, SIDE_ENEMY, Some((21, SIDE_ENEMY)));
+    assert!(!b.weapon_powered(1));
+    b.apply_capture(0, 1);
+    assert_eq!(b.mission_house(2), Some(20));
+    assert!(b.weapon_powered(1));
+    b.assign_mission_house(2, 21);
+    assert!(!b.weapon_powered(1));
+    b.assign_mission_house(2, 20);
+    assert!(b.weapon_powered(1));
+    b.assign_side(1, crate::battle::SIDE_NEUTRAL);
+    assert!(!b.weapon_powered(1));
 }

@@ -719,6 +719,11 @@ impl Game {
         if let Some(BattleResponse::State { mission, .. }) = self.state.as_ref() {
             self.hud.post_mission_texts(mission.as_deref());
         }
+        if let Some((at, key, fallback)) = self.plan.take_prompt()
+            && let Some(art) = self.art.as_ref()
+        {
+            self.hud.plan_notice(at, key, fallback, art.message_color());
+        }
         for _ in 0..self.hud.advance_notices() {
             self.audio.general("messagechartyped");
         }
@@ -2876,18 +2881,6 @@ impl Game {
             (view, hovered, new_move)
         };
         self.viewport.finish(buffer, c);
-        if let Some((key, fallback)) = self.plan.prompt(self.hud.ui_now()) {
-            crate::menu::font::label(
-                c,
-                self.hud.panel_text(key, fallback),
-                3,
-                0,
-                self.viewport.field.width - 6,
-                15,
-                false,
-                [0, 208, 96, 255],
-            );
-        }
 
         // Bottom bar above the scene, under the menu overlay drawn by Hud.
         if let Some(bar) = self.bar.as_ref() {

@@ -536,3 +536,23 @@ fn vehicle_column_delays_keep_independent_time_units() {
         );
     }
 }
+
+#[test]
+fn bridge_and_body_animations_use_the_profile_section() {
+    let map = sections(&[
+        (
+            "AudioVisual",
+            &[("BridgeExplosions", "One, Two"), ("DeadBodies", "A,A")],
+        ),
+        (
+            "General",
+            &[("BridgeExplosions", "Three"), ("DeadBodies", "B")],
+        ),
+    ]);
+    let classic = Rules::for_session(&map, true, true).general;
+    assert_eq!(classic.bridge_explosions, ["One", "Two"]);
+    assert_eq!(classic.dead_bodies, ["A", "A"]);
+    let expansion = Rules::for_session(&map, true, false).general;
+    assert_eq!(expansion.bridge_explosions, ["Three"]);
+    assert_eq!(expansion.dead_bodies, ["B"]);
+}

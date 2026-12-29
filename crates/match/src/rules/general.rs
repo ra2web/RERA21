@@ -1017,10 +1017,11 @@ impl General {
             .and_then(parse_u16_clamped)
             .unwrap_or(g.chrono.min_delay);
         g.base_units = parse_base_units(lookup);
-        g.dead_bodies = super::body_animations(lookup.value("General", "DeadBodies"));
+        let animations = super::animation_section(lookup.base_game);
+        g.dead_bodies = super::body_animations(lookup.value(animations, "DeadBodies"));
         g.bridge_explosions = super::general_animations(
             "BridgeExplosions",
-            lookup.value("General", "BridgeExplosions").unwrap_or(""),
+            lookup.value(animations, "BridgeExplosions").unwrap_or(""),
         )
         .map(clamp_name)
         .filter(|name| !name.is_empty())
@@ -1328,9 +1329,11 @@ fn parse_repair(lookup: &SectionIndex<'_>) -> RepairGlobals {
     r.u_repair_ticks =
         parse_nonneg_minutes_ticks_900(lookup.value("General", "URepairRate").unwrap_or(""))
             .unwrap_or(0);
-    r.i_repair_ticks =
-        parse_nonneg_minutes_ticks_900(lookup.value("General", "IRepairRate").unwrap_or(""))
-            .unwrap_or(0);
+    // Infantry progress is compared to the fractional threshold on each visit.
+    r.i_repair_ticks = lookup
+        .value("General", "IRepairRate")
+        .and_then(parse_number)
+        .map_or(0, |minutes| (minutes * 900.).ceil() as u32);
     r.i_repair_step =
         parse_u16_clamped(lookup.value("General", "IRepairStep").unwrap_or("")).unwrap_or(0);
     r

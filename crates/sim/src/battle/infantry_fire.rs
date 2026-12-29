@@ -170,6 +170,11 @@ impl Battle {
         previous_slot: Option<u8>,
     ) -> bool {
         let agent = &self.agents[ui];
+        // Reaching the weapon radius partway through a stride cannot start
+        // the firing action. Wait for the reserved spot, even on a direct order.
+        if agent.move_cooldown != 0 && !agent.opportunity_fire && self.is_walking_infantry(ui) {
+            return false;
+        }
         let weapon = &agent.ballistics[usize::from(slot)];
         // Each round starts an action after its reload or burst gap.
         // Designators use the launch manager's own timing.

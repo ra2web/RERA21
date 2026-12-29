@@ -107,11 +107,17 @@ pub(crate) enum WorldEffect {
         x: i32,
         y: i32,
     },
-    /// Force-fire support strike at a cell (90 / 95 / 102 / 109).
+    /// A single weather cloud at a waypoint, independent of support ownership.
+    Lightning {
+        x: i32,
+        y: i32,
+    },
+    /// Force-fire support strike at a cell (95 / 102 / 109).
     /// `kind` is the trigger action id; battle maps it onto Support.
     Strike {
         kind: u32,
         side: u8,
+        house: Option<u32>,
         x: i32,
         y: i32,
     },
@@ -451,6 +457,10 @@ impl Mission {
                 let Some(&(x, y)) = self.waypoints.get(&wp) else {
                     return;
                 };
+                if action.kind == 90 {
+                    self.effects.push(WorldEffect::Lightning { x, y });
+                    return;
+                }
                 let owner = match self.triggers.get(idx) {
                     Some(t) if !t.owner_name.trim().is_empty() && !is_none(&t.owner_name) => {
                         t.owner_name.clone()
@@ -461,6 +471,7 @@ impl Mission {
                 self.effects.push(WorldEffect::Strike {
                     kind: action.kind,
                     side,
+                    house: self.house_slot(&owner),
                     x,
                     y,
                 });

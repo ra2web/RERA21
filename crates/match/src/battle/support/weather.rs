@@ -3,7 +3,6 @@
 use rera21_sim::battle::{Battle, PowerPhase};
 
 use super::entry_value;
-use super::powers::{PowerGlobals, Powers};
 use crate::rules::{Rules, parse_bool, parse_i32_floor};
 
 const DEFAULT_DEFERMENT: u32 = 50;
@@ -98,8 +97,6 @@ pub(super) struct LightningEffect {
     state: StormState,
     start_left: u32,
     end_left: u32,
-
-    clouds: Vec<Cloud>,
 }
 
 impl LightningEffect {
@@ -115,8 +112,6 @@ impl LightningEffect {
             state: StormState::Approaching,
             start_left: g.deferment,
             end_left: g.duration,
-
-            clouds: Vec::new(),
         }
     }
 
@@ -124,11 +119,9 @@ impl LightningEffect {
     pub(super) fn tick(
         &mut self,
         battle: &mut Battle,
-        _rules: &Rules,
-        globals: &PowerGlobals,
-        _powers: &mut Powers,
+        g: &WeatherGlobals,
+        clouds: &Clouds,
     ) -> bool {
-        let g = &globals.weather;
         if !self.visible() {
             if self.start_left > 0 {
                 // Only countdown transitions issue warnings. The initial value
@@ -151,15 +144,81 @@ impl LightningEffect {
             }
         }
 
-        self.clouds
+        self.end_left == 0 && clouds.live.is_empty()
+    }
+
+    pub(super) fn generate(
+        &mut self,
+        battle: &mut Battle,
+        g: &WeatherGlobals,
+        clouds: &mut Clouds,
+    ) {
+        // The environment visits the outgoing world frame before actors.
+        // Resolve all mature bolts before consuming the next cloud's draws.
+        // Inserting it here also gives it its first animation visit this step.
+        if !self.visible() || self.end_left == 0 {
+            return;
+        }
+        self.end_left -= 1;
+        let frame = battle.tick_count().saturating_sub(1);
+        if frame.is_multiple_of(g.hit_delay.max(1)) {
+            clouds.spawn(self.side, self.x, self.y, g, battle);
+        }
+        if g.scatter_delay != 0
+            && g.cell_spread > 0
+            && frame.is_multiple_of(g.scatter_delay)
+            && let Some((x, y)) = self.pick_scatter(battle, g, clouds)
+        {
+            clouds.spawn(self.side, x, y, g, battle);
+        }
+    }
+
+    fn pick_scatter(
+        &self,
+        battle: &mut Battle,
+        g: &WeatherGlobals,
+        clouds: &Clouds,
+    ) -> Option<(i32, i32)> {
+        let half = (g.cell_spread / 2) as u32;
+        for _ in 0..3 {
+            let x = self.x.saturating_add(battle.power_scatter(half));
+            let y = self.y.saturating_add(battle.power_scatter(half));
+            if battle.power_in_bounds(x, y)
+                && clouds
+                    .live
+                    .iter()
+                    .all(|c| (c.x - x).abs() + (c.y - y).abs() >= g.separation)
+            {
+                return Some((x, y));
+            }
+        }
+        None
+    }
+}
+
+/// Scripted bolts and storms share one ordered list, including the clouds
+/// still fading after discharge. Only a storm controls lighting and radar.
+#[derive(Default)]
+pub(super) struct Clouds {
+    live: Vec<Cloud>,
+}
+
+impl Clouds {
+    pub(super) fn expire(&mut self, battle: &Battle) {
+        self.live
             .retain(|cloud| battle.impact_logic_age(cloud.animation).is_some());
-        self.end_left == 0 && self.clouds.is_empty()
     }
 
     /// The weather pass precedes the world object pass. A cloud which
     /// crossed its middle during the last visit discharges exactly once.
-    pub(super) fn discharge(&mut self, battle: &mut Battle, rules: &Rules, g: &WeatherGlobals) {
-        for cloud in self.clouds.iter_mut().rev() {
+    pub(super) fn discharge(
+        &mut self,
+        battle: &mut Battle,
+        rules: &Rules,
+        g: &WeatherGlobals,
+        side: u8,
+    ) {
+        for cloud in self.live.iter_mut().rev() {
             let Some(strike) = cloud.strike_at else {
                 continue;
             };
@@ -180,7 +239,7 @@ impl LightningEffect {
             // Selection is part of the world stream, even when audio is muted.
             let sound = (g.sound_count > 0).then(|| battle.power_variant(g.sound_count) as u16);
             battle.power_visual(
-                self.side,
+                side,
                 x,
                 y,
                 PowerPhase::StormBolt {
@@ -190,34 +249,23 @@ impl LightningEffect {
                 },
             );
             let animation = battle.admit_power_animation(g.explosion_ticks);
-            battle.power_visual(self.side, x, y, PowerPhase::StormImpact { animation });
+            battle.power_visual(side, x, y, PowerPhase::StormImpact { animation });
             if let Some(wh) = rules.warhead(&g.warhead) {
                 let before = battle.strike_site(x, y);
-                super::strikes::power_blast(battle, self.side, 0, x, y, g.damage, wh);
-                battle.finish_lightning(self.side, x, y, before, &g.metallic);
+                super::strikes::power_blast(battle, side, 0, x, y, g.damage, wh);
+                battle.finish_lightning(side, x, y, before, &g.metallic);
             }
-        }
-        // The environment visits the outgoing world frame before actors.
-        // Resolve all mature bolts before consuming the next cloud's draws.
-        // Inserting it here also gives it its first animation visit this step.
-        if !self.visible() || self.end_left == 0 {
-            return;
-        }
-        self.end_left -= 1;
-        let frame = battle.tick_count().saturating_sub(1);
-        if frame.is_multiple_of(g.hit_delay.max(1)) {
-            self.spawn_cloud(self.x, self.y, g, battle);
-        }
-        if g.scatter_delay != 0
-            && g.cell_spread > 0
-            && frame.is_multiple_of(g.scatter_delay)
-            && let Some((x, y)) = self.pick_scatter(battle, g)
-        {
-            self.spawn_cloud(x, y, g, battle);
         }
     }
 
-    fn spawn_cloud(&mut self, x: i32, y: i32, g: &WeatherGlobals, battle: &mut Battle) {
+    pub(super) fn spawn(
+        &mut self,
+        side: u8,
+        x: i32,
+        y: i32,
+        g: &WeatherGlobals,
+        battle: &mut Battle,
+    ) {
         let (index, duration) = if g.cloud_ticks.is_empty() {
             (0, DEFAULT_CLOUD_TICKS)
         } else {
@@ -233,14 +281,14 @@ impl LightningEffect {
             .copied()
             .unwrap_or(duration / 2 + 1);
         let animation = battle.admit_power_animation(duration);
-        self.clouds.push(Cloud {
+        self.live.push(Cloud {
             x,
             y,
             animation,
             strike_at: Some(strike_at),
         });
         battle.power_visual(
-            self.side,
+            side,
             x,
             y,
             PowerPhase::StormCloud {
@@ -249,23 +297,6 @@ impl LightningEffect {
                 animation,
             },
         );
-    }
-
-    fn pick_scatter(&self, battle: &mut Battle, g: &WeatherGlobals) -> Option<(i32, i32)> {
-        let half = (g.cell_spread / 2) as u32;
-        for _ in 0..3 {
-            let x = self.x.saturating_add(battle.power_scatter(half));
-            let y = self.y.saturating_add(battle.power_scatter(half));
-            if battle.power_in_bounds(x, y)
-                && self
-                    .clouds
-                    .iter()
-                    .all(|c| (c.x - x).abs() + (c.y - y).abs() >= g.separation)
-            {
-                return Some((x, y));
-            }
-        }
-        None
     }
 }
 

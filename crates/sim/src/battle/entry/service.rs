@@ -16,14 +16,15 @@ pub(super) enum Visit {
 impl Battle {
     pub(in crate::battle) fn stamp_service_visits(&self, state: &mut SyncStamp) {
         for job in &self.entries.hospital {
-            if job.training {
-                state.word(job.building);
-                state.word(job.patient);
-                state.word(job.ready_at);
+            state.word(job.building);
+            state.word(job.patient);
+            state.word(job.ready_at);
+            if !job.training {
+                state.word(u32::from(job.healed));
             }
         }
         for pending in &self.entries.pending {
-            if pending.kind == BuildingUse::Armory {
+            if pending.kind.single_bed() {
                 state.word(pending.unit);
                 state.word(pending.building);
             }

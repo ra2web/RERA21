@@ -389,6 +389,9 @@ impl Battle {
         } else {
             0
         };
+        if !sail.underway() {
+            self.check_cloaked_entry(i);
+        }
         sail.underway()
     }
 

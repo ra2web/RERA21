@@ -2744,7 +2744,7 @@ impl Battle {
     /// target, reading the launcher's gun, or creating another impact sprite.
     pub fn detonate_power(
         &mut self,
-        side: u8,
+        owner: impl Into<super::DamageOwner>,
         firer: u32,
         cell: (i32, i32),
         blast: crate::combat::debris::Blast,
@@ -2752,9 +2752,10 @@ impl Battle {
     ) {
         self.ensure_occupancy();
         let (x, y) = cell;
+        let owner = owner.into();
         let flight = Flight {
             from_id: firer,
-            firer_side: side,
+            firer_side: owner.side,
             from_x: x,
             from_y: y,
             aim_x: x,
@@ -2772,7 +2773,7 @@ impl Battle {
             wood: blast.wood,
             ..Flight::default()
         };
-        self.resolve_blast_from(&flight, cell, false, None, Some(effects));
+        self.resolve_blast_from(&flight, cell, false, None, Some((effects, owner.house)));
     }
 
     fn resolve_blast_from(
@@ -2781,13 +2782,23 @@ impl Battle {
         (impact_x, impact_y): (i32, i32),
         homing_alive: bool,
         impact_index: Option<usize>,
-        power: Option<super::WarheadEffects>,
+        power: Option<(super::WarheadEffects, Option<u32>)>,
     ) {
-        let effects = power.unwrap_or_else(|| self.flight_effects(flight));
+        let (effects, house) = power.unwrap_or_else(|| (self.flight_effects(flight), None));
         let mut receivers =
             self.blast_receivers(flight, (impact_x, impact_y), homing_alive, effects);
         let base = receivers.start;
-        let primary_hurt = self.damage_receivers(flight, &mut receivers, effects, impact_index);
+        let owner = super::DamageOwner {
+            side: flight.firer_side,
+            house,
+        };
+        let primary_hurt = self.damage_receivers_with_credit(
+            flight,
+            &mut receivers,
+            effects,
+            impact_index,
+            Some(owner),
+        );
         self.projectiles.candidates.truncate(base);
         // Finish direct and area damage on the original layer. A collapse
         // removes ground victims and detaches actors from the deck.
@@ -2977,7 +2988,7 @@ impl Battle {
             receivers,
             effects,
             impact_index,
-            Some(flight.firer_side),
+            Some(flight.firer_side.into()),
         )
     }
 
@@ -2989,7 +3000,7 @@ impl Battle {
         receivers: &mut core::ops::Range<usize>,
         effects: super::WarheadEffects,
         impact_index: Option<usize>,
-        credit: Option<u8>,
+        credit: Option<super::DamageOwner>,
     ) -> bool {
         let source = if effects.psychedelic {
             self.index_of(flight.from_id)
@@ -3077,8 +3088,16 @@ impl Battle {
             // First living→dead combat kill only; attacker is flight firer (splash included).
             // Mutual exclusion: already-dead victims skipped above; non-lethal skips here.
             if before > 0 && after <= 0 {
-                self.combat_fell_by(vi, flight.infantry_death, flight.firer_side);
-                self.record_combat_loss(victim_id, flight.from_id, credit);
+                let mut owner = credit.unwrap_or_else(|| flight.firer_side.into());
+                if flight.infantry_death == 9 && owner.house.is_none() && flight.from_id != 0 {
+                    owner.house = self.mission_house(flight.from_id);
+                }
+                self.combat_fell_by(vi, flight.infantry_death, owner);
+                self.record_combat_loss(
+                    victim_id,
+                    flight.from_id,
+                    credit.map(|source| source.side),
+                );
                 let _ = self.abilities_note_kill(flight.from_id, victim_id, false);
             }
             if victim_id == flight.to_id {
@@ -3293,6 +3312,14 @@ impl Battle {
                     self.push_spread_stack(flight, site, (cx, cy), top, *slots.slots());
                 } else {
                     self.push_spread_mark(flight, site, (cx, cy), top);
+                }
+                for n in 0..self.crowded_door(ci).len() {
+                    let id = self.door_crowds[&ci][n];
+                    if let Some(i) = self.index_of(id)
+                        && i as u32 + 1 != top
+                    {
+                        self.push_spread_mark(flight, site, (cx, cy), i as u32 + 1);
+                    }
                 }
                 if let Some(i) = self.covered_crush_target(ci, false) {
                     self.push_spread_mark(flight, site, (cx, cy), i as u32 + 1);

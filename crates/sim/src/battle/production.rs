@@ -448,6 +448,9 @@ impl Battle {
             {
                 return false;
             }
+            // A tactical side can contain several campaign houses. Bind
+            // the launch owner's identity before the first aircraft visit.
+            agent.house = self.controlling_house(i).map(|slot| (slot, ship.side));
             agent.motion.air_height = super::airfield::CLIMB;
             column
         } else {

@@ -108,8 +108,7 @@ impl Art {
         }
         if self.effects.hidden.clip.is_none() {
             let clip = self
-                .rules
-                .get("General", "Behind")
+                .effect_animation(lib.profile(), "Behind")
                 .map(str::to_owned)
                 .and_then(|id| self.clip(lib, &id));
             self.effects.hidden.clip = Some(clip);

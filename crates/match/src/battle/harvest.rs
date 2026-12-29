@@ -1115,6 +1115,10 @@ impl Harvest {
                     miner.walk_rate = d.walk_rate;
                     miner.idle_rate = d.idle_rate;
                 }
+                // A tick-zero mission may precede the first economy pass.
+                if b.inventory_mission(unit.id) == Some(rera21_sim::battle::RecruitMission::Hunt) {
+                    miner.phase = Phase::Interrupted;
+                }
                 entry.insert(miner);
                 // Armed ore trucks must not take skirmish map-wide auto-attack.
                 b.set_worker(unit.id, true);
@@ -1144,7 +1148,9 @@ impl Harvest {
             side == SIDE_PLAYER || guarding.binary_search(&id).is_ok()
         });
         for id in guarding {
-            if let Some(miner) = self.miners.get_mut(id) {
+            if let Some(miner) = self.miners.get_mut(id)
+                && miner.phase != Phase::Interrupted
+            {
                 miner.phase = Phase::Stationed;
                 miner.clock = WorkClock::PlacedGuard;
             }

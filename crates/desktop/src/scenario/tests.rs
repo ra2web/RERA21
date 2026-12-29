@@ -1999,3 +1999,54 @@ fn firing_offsets_resolve_the_building_image_and_keep_scenario_overrides() {
         Some("32,0,42")
     );
 }
+
+#[test]
+fn scenario_crushing_changes_preserve_vehicle_speed_until_explicitly_overridden() {
+    let base = Sections::from([
+        ("VehicleTypes".into(), vec![("0".into(), "SCOUT".into())]),
+        (
+            "SCOUT".into(),
+            vec![
+                ("Locomotor".into(), "Vehicle".into()),
+                ("Crusher".into(), "no".into()),
+            ],
+        ),
+    ]);
+    let mut map = Sections::from([("scout".into(), vec![("Crusher".into(), "yes".into())])]);
+    for class in ["Wheel", "Track"] {
+        let merged = apply_map_rules_overlay(base.clone(), &map);
+        let rules = Rules::new(&merged);
+        let unit = rules.get("SCOUT").unwrap();
+        assert!(rules.abilities(unit.index).unwrap().crusher);
+        assert_eq!(
+            section_field(Some(&merged), "SCOUT", "SpeedType"),
+            Some(class)
+        );
+        map.get_mut("scout")
+            .unwrap()
+            .push(("SpeedType".into(), "Track".into()));
+    }
+}
+
+#[test]
+fn changing_crusher_does_not_assign_land_running_gear_to_boats_or_hovercraft() {
+    for (motor, key, value) in [
+        ("Ship", "Naval", "yes"),
+        ("Hover", "MovementZone", "Amphibious"),
+        ("Jumpjet", "MovementZone", "Fly"),
+    ] {
+        let base = Sections::from([
+            ("VehicleTypes".into(), vec![("0".into(), "SCOUT".into())]),
+            (
+                "SCOUT".into(),
+                vec![
+                    ("Locomotor".into(), motor.into()),
+                    (key.into(), value.into()),
+                ],
+            ),
+        ]);
+        let map = Sections::from([("scout".into(), vec![("Crusher".into(), "yes".into())])]);
+        let merged = apply_map_rules_overlay(base, &map);
+        assert_eq!(section_field(Some(&merged), "SCOUT", "SpeedType"), None);
+    }
+}

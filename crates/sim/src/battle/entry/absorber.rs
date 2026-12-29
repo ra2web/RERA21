@@ -21,7 +21,9 @@ impl Battle {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.building == entry.building);
-        if same.next().is_none() {
+        if same.next().is_none()
+            && (!entry.kind.single_bed() || self.cargo_count(entry.building) == 0)
+        {
             if self.start_facility_ingress(ui, ti) {
                 self.entries.pending.push(entry);
             }

@@ -87,7 +87,14 @@ impl Battle {
 
     /// The non-explosive converter walks the deck (or the ground when
     /// there is no deck). Snapshot its infantry slots before lethal hits.
-    pub fn mutate_infantry_cell(&mut self, side: u8, x: i32, y: i32, death: u8) {
+    pub fn mutate_infantry_cell(
+        &mut self,
+        owner: impl Into<super::DamageOwner>,
+        x: i32,
+        y: i32,
+        death: u8,
+    ) {
+        let owner = owner.into();
         let Some(cell) = self.cell_index(x, y) else {
             return;
         };
@@ -109,10 +116,10 @@ impl Battle {
                 && u.kind == KIND_INFANTRY
                 && u.x == x
                 && u.y == y
-                && self.power_damage(id, self.unit_max_hp(i), 0, side, true) > 0
+                && self.power_damage(id, self.unit_max_hp(i), 0, owner.side, true) > 0
                 && self.units[i].hp <= 0
             {
-                self.combat_fell_by(i, death, side);
+                self.combat_fell_by(i, death, owner);
             }
         }
         self.field.cell_scratch = ids;
@@ -638,33 +645,15 @@ impl Battle {
             .checked_sub(1)
             .map(|i| i as usize);
         let covered = self.covered_crush_target(cell, upper);
-        let slots = if upper {
-            self.deck_traffic.get(&cell).map(|d| &d.slots)
-        } else {
-            self.occ_subs.sub_slots(x, y)
-        };
-        let infantry = (0..5).map(|slot| slots?.get(slot).and_then(|id| self.index_of(id)));
-        let mut targets = [0; 7];
-        let mut count = 0;
-        for index in [mark, covered].into_iter().chain(infantry).flatten() {
-            let Some(u) = self.units.get(index) else {
-                continue;
-            };
-            if u.hp <= 0
-                || u.id == except
-                || self.agents[index].mobility == MOBILITY_FLY
+        let mut local = [0; 7];
+        let targets = self.crush_targets(cell, upper, [mark, covered], except, &mut local);
+        for &index in targets.iter() {
+            let u = self.units[index];
+            if self.agents[index].mobility == MOBILITY_FLY
                 || (u.kind != KIND_BASE && (u.x, u.y) != (x, y))
-                || targets[..count].contains(&index)
             {
                 continue;
             }
-            targets[count] = index;
-            count += 1;
-        }
-        // Death effects can change occupancy. Resolve a stable roster order.
-        targets[..count].sort_unstable();
-        for &index in &targets[..count] {
-            let u = self.units[index];
             if self.status_invulnerable(u.id) {
                 self.power_destroy(except, firer_id);
                 break;

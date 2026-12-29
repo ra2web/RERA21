@@ -1410,6 +1410,15 @@ impl Battle {
             .replace_prices(prices);
     }
 
+    /// A passenger retains its own house while off the map. Several mission
+    /// houses can share a tactical side and still field different weapons.
+    pub(super) fn passenger_faction(&self, side: u8, agent: &super::Agent) -> Option<u8> {
+        self.owner_slot(side, agent.house)
+            .and_then(|slot| self.abilities.mission_crew.get(&slot))
+            .or_else(|| self.abilities.crew_houses.get(usize::from(side)))
+            .map(|house| house.faction)
+    }
+
     /// Works for both a roster unit and the detached row in a cargo slot.
     pub(super) fn recycling_value(&self, side: u8, agent: &super::Agent, type_key: u16) -> u32 {
         self.owner_slot(side, agent.house)
@@ -1651,7 +1660,13 @@ impl Battle {
             {
                 self.queue_crew_stride(id, after);
             }
-        } else if self.computer_controlled(ui) {
+        }
+        // Assign the owner's mission after scattering. Hunt waits for the
+        // escape route to finish and engineers use their own capture search.
+        if self.computer_controlled(ui)
+            && (matches!(a.site, CrewSite::Vehicle { .. })
+                || (self.campaign && !self.passive_owner(ui)))
+        {
             self.power_set_hunt(id, true);
         }
         Some((a.kind, a.side))

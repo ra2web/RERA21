@@ -11,7 +11,7 @@ use super::strikes::{
     ForceShieldEffect, GeneticEffect, IronCurtainEffect, NukeEffect, PsychicDominatorEffect,
     PsychicRevealEffect, SpyPlaneEffect, StrikeGlobals,
 };
-use super::weather::{LightningEffect, WeatherGlobals};
+use super::weather::{Clouds, LightningEffect, WeatherGlobals};
 use super::{Flights, Scan};
 use crate::rules::Rules;
 
@@ -152,8 +152,10 @@ pub(super) struct Powers {
     pub(super) captures: Vec<(u8, u32)>,
     /// True while a Psychic Dominator is Rising/Struck (busy gate).
     dominator_busy: bool,
-    /// Side of the active lightning storm owner (dominator warhead source house).
+    /// Source of all lightning damage while a storm is active.
     storm_owner: Option<u8>,
+    clouds: Clouds,
+    opening_clouds: Vec<(i32, i32)>,
     /// Force Shield blackout queued for the firing house: (side, frames).
     pub(super) blackout_pending: Vec<(u8, u32)>,
     /// Units held in chrono warp-out (untargetable / unmovable until settle).
@@ -252,15 +254,39 @@ impl Powers {
         }
     }
 
+    pub(super) fn lightning_at(
+        &mut self,
+        battle: &mut Battle,
+        x: i32,
+        y: i32,
+        weather: &WeatherGlobals,
+    ) {
+        // Opening triggers run before art clocks are bound and before the
+        // first batch of world visuals can be presented.
+        if battle.tick_count() == 0 {
+            self.opening_clouds.push((x, y));
+        } else {
+            let side = self.storm_owner.unwrap_or(rera21_sim::battle::SIDE_NEUTRAL);
+            self.clouds.spawn(side, x, y, weather, battle);
+        }
+    }
+
     pub(super) fn discharge_clouds(
         &mut self,
         battle: &mut Battle,
         rules: &Rules,
         weather: &WeatherGlobals,
     ) {
-        for effect in &mut self.active {
-            if let Active::Storm(storm) = effect {
-                storm.discharge(battle, rules, weather);
+        let side = self.storm_owner.unwrap_or(rera21_sim::battle::SIDE_NEUTRAL);
+        for (x, y) in self.opening_clouds.drain(..) {
+            self.clouds.spawn(side, x, y, weather, battle);
+        }
+        self.clouds.discharge(battle, rules, weather, side);
+        if self.storm_owner.is_some() {
+            for effect in &mut self.active {
+                if let Active::Storm(storm) = effect {
+                    storm.generate(battle, weather, &mut self.clouds);
+                }
             }
         }
     }
@@ -339,11 +365,12 @@ impl Powers {
         });
 
         // Keep allocation and insertion order across frames, including overlapping casts.
+        self.clouds.expire(live.battle);
         let mut active = core::mem::take(&mut self.active);
         active.retain_mut(|effect| {
             let ended = match effect {
                 Active::Chrono(e) => e.tick(live.battle, rules, live.meta, self, missile_spawn),
-                Active::Storm(e) => e.tick(live.battle, rules, globals, self),
+                Active::Storm(e) => e.tick(live.battle, &globals.weather, &self.clouds),
                 Active::Nuke(e) => e.tick(live.battle, rules),
                 Active::Iron(e) => {
                     e.run(live.battle, rules, live.meta, globals, missile_spawn, self);
@@ -393,7 +420,7 @@ impl Powers {
                 Active::Iron(i) => ("iron", i.x, i.y, i.side),
                 Active::Shield(s) => ("shield", s.x, s.y, s.side),
                 Active::Dominator(d) => ("dominator", d.x, d.y, d.side),
-                Active::Mutate(m) => ("mutate", m.x, m.y, m.side),
+                Active::Mutate(m) => ("mutate", m.x, m.y, m.owner.side),
                 Active::Reveal(r) if r.side == rera21_sim::battle::SIDE_PLAYER => {
                     ("reveal", r.x, r.y, r.side)
                 }

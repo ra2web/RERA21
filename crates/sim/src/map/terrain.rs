@@ -114,6 +114,13 @@ pub enum BridgeDeck {
     High = 2,
 }
 
+/// A surface used just for travel, or a replacement for the tile itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlayLand {
+    Travel(LandKind),
+    Replace(LandKind),
+}
+
 /// One cell of pathable terrain state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cell {
@@ -121,6 +128,8 @@ pub struct Cell {
     pub z: u8,
     /// Ground land (may be Wall overlay).
     pub land: LandKind,
+    /// Overlay rate applied while driving, independent of route costs.
+    pub travel_land: Option<LandKind>,
     /// Theater terrain byte used when walls clear.
     pub terrain: u8,
     /// TMP slope shape, independent of the land type.
@@ -150,6 +159,7 @@ impl Default for Cell {
         Self {
             z: 0,
             land: LandKind::Clear,
+            travel_land: None,
             terrain: 0,
             ramp: 0,
             bridge: BridgeDeck::None,
@@ -399,6 +409,10 @@ impl IslandBank {
 }
 
 impl Grid {
+    pub(crate) fn surface_speed(&self, land: LandKind, class: SpeedClass) -> u16 {
+        self.speeds.get(land, class)
+    }
+
     pub fn set_land_speeds(&mut self, speeds: LandSpeeds) {
         if self.speeds != speeds {
             self.speeds = speeds;
@@ -532,6 +546,9 @@ impl Grid {
         let Some(cell) = self.get_mut(x, y) else {
             return false;
         };
+        if hp != 0 {
+            cell.travel_land = None;
+        }
         let was_crushable = cell.wall_crushable;
         let crushable = hp > 0 && crushable;
         cell.wall_crushable = crushable;

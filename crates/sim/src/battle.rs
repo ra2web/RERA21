@@ -223,6 +223,8 @@ pub enum CombatVisualKind {
         overlay: u16,
     },
     InfantryDeath {
+        /// The body can outlive both the unit and its campaign assignment.
+        house: Option<u32>,
         code: u8,
         position: [i32; 3],
     },
@@ -242,6 +244,7 @@ pub enum CombatVisualKind {
     /// The victim and the animation's future infantry can have different owners.
     InfantryMutation {
         owner: u8,
+        house: Option<u32>,
         animation: u64,
         position: [i32; 3],
     },
@@ -294,6 +297,19 @@ pub enum CombatVisualKind {
         destination: bool,
     },
     Power(PowerPhase),
+}
+
+/// Combat credit may come from a power with no live firing unit.
+#[derive(Clone, Copy)]
+pub struct DamageOwner {
+    pub side: u8,
+    pub house: Option<u32>,
+}
+
+impl From<u8> for DamageOwner {
+    fn from(side: u8) -> Self {
+        Self { side, house: None }
+    }
 }
 
 /// How a combatant was lost, which decides what the body sets off.
@@ -1171,6 +1187,9 @@ pub struct Battle {
     /// Infantry sub-cell slots for spatial queries (crates / gas / rad / detect).
     /// Kept in sync on birth / move / board / unload / death; never overwrites stayers.
     occ_subs: TileMap,
+    /// Evacuees at a surrounded threshold, waiting for an ordinary infantry spot.
+    /// Only crowded ground cells have an entry. Values are stable unit ids.
+    door_crowds: BTreeMap<usize, Vec<u32>>,
     // BFS scratch
     bfs_seen: Vec<u32>,
     bfs_parent: Vec<i32>,
@@ -1342,6 +1361,7 @@ impl Battle {
             column_visits: Vec::new(),
             occ_dirty: false,
             occ_subs: TileMap::default(),
+            door_crowds: BTreeMap::new(),
             bfs_seen: vec![0; cells],
             bfs_parent: vec![-1; cells],
             bfs_queue: VecDeque::new(),
@@ -1918,11 +1938,18 @@ impl Battle {
         self.combat_fell_by(ui, infantry_code, self.units[ui].side);
     }
 
-    fn combat_fell_by(&mut self, ui: usize, infantry_code: u8, source: u8) {
+    fn combat_fell_by(&mut self, ui: usize, infantry_code: u8, source: impl Into<DamageOwner>) {
         self.record_fall(ui, infantry_code, source, LossCause::Damage);
     }
 
-    fn record_fall(&mut self, ui: usize, infantry_code: u8, source: u8, cause: LossCause) {
+    fn record_fall(
+        &mut self,
+        ui: usize,
+        infantry_code: u8,
+        source: impl Into<DamageOwner>,
+        cause: LossCause,
+    ) {
+        let source = source.into();
         self.expire_combat_target(self.units[ui].id);
         if cause == LossCause::Crush {
             self.take_charge(self.units[ui].id);
@@ -1936,7 +1963,7 @@ impl Battle {
         &mut self,
         ui: usize,
         infantry_code: u8,
-        source: u8,
+        source: DamageOwner,
         cause: LossCause,
         pieces: Option<crate::combat::debris::Loss>,
     ) {
@@ -1973,12 +2000,14 @@ impl Battle {
                     let deck = self.unit_on_bridge(u.id);
                     let animation = self
                         .admit_animation(self.abilities.mutation.anim_duration.saturating_sub(1));
+                    let house = source.house.or_else(|| self.viewer_house(source.side));
                     self.abilities.mutation.enqueue_mutation(
                         self.tick,
                         abilities::MutationVictim {
                             id: u.id,
                             animation,
-                            owner: source,
+                            owner: source.side,
+                            house,
                             x: u.x,
                             y: u.y,
                             sub_cell: slot,
@@ -1986,7 +2015,8 @@ impl Battle {
                         },
                     );
                     CombatVisualKind::InfantryMutation {
-                        owner: source,
+                        owner: source.side,
+                        house,
                         animation,
                         position,
                     }
@@ -2000,6 +2030,7 @@ impl Battle {
                 } else {
                     self.start_infantry_end(ui, infantry_code, position, deck);
                     CombatVisualKind::InfantryDeath {
+                        house: self.controlling_house(ui),
                         code: infantry_code,
                         position,
                     }
@@ -4162,6 +4193,9 @@ impl Battle {
             self.compact_living_units(false);
             self.clear_stale_attack_orders();
             self.rebuild_occupancy();
+            if !self.door_crowds.is_empty() {
+                self.reseed_infantry_subs();
+            }
             self.abilities_clear_kill_awards();
             return;
         }
@@ -5259,6 +5293,9 @@ impl Battle {
         for sub in 0u8..=4 {
             let _ = self.release_sub_cell(x, y, sub, id);
         }
+        if !self.door_crowds.is_empty() {
+            self.leave_crowded_door(id, x, y);
+        }
     }
 
     fn terrain_object_mask(&self, x: i32, y: i32) -> Option<u8> {
@@ -5348,7 +5385,14 @@ impl Battle {
         for deck in self.deck_traffic.values_mut() {
             deck.slots = Default::default();
         }
+        let waiting = core::mem::take(&mut self.door_crowds);
         for (id, x, y) in roster {
+            if !waiting.is_empty()
+                && let Some(cell) = self.cell_index(x, y)
+                && waiting.get(&cell).is_some_and(|ids| ids.contains(&id))
+            {
+                continue;
+            }
             let preferred = if let Some(rng) = draws.as_mut() {
                 // Start from one of four quadrants. Skip the top quadrant
                 // and cycle past occupied infantry spots.
@@ -5371,6 +5415,21 @@ impl Battle {
                 self.unit_sub_cell(id)
             };
             let _ = self.infantry_claim_at(id, x, y, preferred);
+        }
+        // Existing spot holders take precedence over a crowded doorway even
+        // when their ids sort after the soldiers waiting at its centre.
+        for (cell, ids) in waiting {
+            let (x, y) = self.cell_xy(cell);
+            for id in ids {
+                if let Some(i) = self.index_of(id)
+                    && self.units[i].hp > 0
+                    && (self.units[i].x, self.units[i].y) == (x, y)
+                    && self.agents[i].mobility != MOBILITY_FLY
+                    && self.infantry_claim_at(id, x, y, None).is_none()
+                {
+                    self.door_crowds.entry(cell).or_default().push(id);
+                }
+            }
         }
     }
 

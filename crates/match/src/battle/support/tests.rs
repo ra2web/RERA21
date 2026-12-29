@@ -64,8 +64,8 @@ fn reconnaissance_is_granted_by_type_and_never_shares_hostile_scans() {
     let sections = reconnaissance_rules();
     let rules = Rules::new(&sections);
     let mut support = Support::new(Some(&sections), 0);
-    assert!(support.reconnaissance("eYe") && support.reconnaissance("OVERFLIGHT"));
-    assert!(!support.reconnaissance("unknown"));
+    assert!(support.allows_unexplored("eYe") && support.allows_unexplored("OVERFLIGHT"));
+    assert!(!support.allows_unexplored("unknown"));
     let mut b = open_battle(Vec::new());
     let mut world = VisionState::new(12, 12);
     let mut screen = ScreenSight::new(12, 12, false);
@@ -735,6 +735,14 @@ fn staggered_para_sections(recharge: &str) -> Sections {
         ],
     );
     sections
+}
+
+#[test]
+fn shroud_targeting_uses_the_power_type() {
+    let sections = staggered_para_sections("10");
+    let support = Support::new(Some(&sections), 0);
+    assert!(support.allows_unexplored("nukedummy"));
+    assert!(!support.allows_unexplored("ParaDrop"));
 }
 
 #[test]

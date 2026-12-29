@@ -117,8 +117,7 @@ impl Art {
         fall: InfantryFall,
     ) {
         let Some(name) = self
-            .rules
-            .get("General", "InfantryExplode")
+            .effect_animation(lib.profile(), "InfantryExplode")
             .map(str::to_owned)
         else {
             return;

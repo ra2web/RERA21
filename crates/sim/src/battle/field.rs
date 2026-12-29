@@ -31,7 +31,7 @@ pub use walls::WallMaterial;
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use super::{Battle, MOBILITY_FLY, MOBILITY_LAND, TICKS_PER_SECOND};
-use crate::map::terrain::LandKind;
+use crate::map::terrain::{LandKind, OverlayLand};
 
 pub use bridges::{BridgeHead, BridgeKind, BridgePiece, BridgeSpec, overlay_ids};
 pub use crates::{CrateBonuses, CrateGrant, CrateRules, FieldCrate, PowerupKind, PowerupWeight};
@@ -221,10 +221,12 @@ pub(super) struct Field {
     // Keep insertion order for presentation, with sparse indices for map loading.
     overlays: Vec<FieldOverlay>,
     overlay_at: BTreeMap<(i16, i16), usize>,
-    /// Only placed walls have an owner. Key by row first for viewport queries.
+    /// Authored segments keep their original artwork and opening house.
+    map_walls: BTreeMap<(i16, i16), (u8, Option<u32>)>,
+    /// Additional player-built segments, keyed by row for viewport queries.
     wall_owners: BTreeMap<(i16, i16), u8>,
     wall_types: Vec<WallMaterial>,
-    overlay_land: Vec<Option<LandKind>>,
+    overlay_land: Vec<Option<OverlayLand>>,
     live_walls: usize,
     smudge_at: BTreeMap<(i16, i16), usize>,
     smudges: Vec<FieldSmudge>,
@@ -310,7 +312,7 @@ impl Battle {
             }
         }
         if let Some(slots) = self.occ_subs.sub_slots(x, y) {
-            for &id in slots.slots() {
+            for &id in slots.slots().iter().chain(self.crowded_door(ci)) {
                 if id != 0
                     && let Some(i) = self.index_of(id)
                     && i as u32 + 1 != top
@@ -320,6 +322,62 @@ impl Battle {
                 }
             }
         }
+    }
+
+    #[inline]
+    pub(super) fn crowded_door(&self, cell: usize) -> &[u32] {
+        if self.door_crowds.is_empty() {
+            return &[];
+        }
+        self.door_crowds.get(&cell).map_or(&[], Vec::as_slice)
+    }
+
+    /// Take a stable snapshot before a crush changes this cell's occupancy.
+    /// Two solid marks and five spots fit on the stack for ordinary traffic.
+    pub(super) fn crush_targets<'a>(
+        &self,
+        cell: usize,
+        upper: bool,
+        marks: [Option<usize>; 2],
+        except: u32,
+        local: &'a mut [usize; 7],
+    ) -> alloc::borrow::Cow<'a, [usize]> {
+        let (x, y) = self.cell_xy(cell);
+        let slots = if upper {
+            self.deck_traffic.get(&cell).map(|d| &d.slots)
+        } else {
+            self.occ_subs.sub_slots(x, y)
+        };
+        let infantry = (0..5).map(|slot| slots?.get(slot).and_then(|id| self.index_of(id)));
+        let mut count = 0;
+        let eligible = |&i: &usize| {
+            self.units
+                .get(i)
+                .is_some_and(|u| u.hp > 0 && u.id != except)
+        };
+        for i in marks.into_iter().chain(infantry).flatten().filter(eligible) {
+            if !local[..count].contains(&i) {
+                local[count] = i;
+                count += 1;
+            }
+        }
+        let local = &mut local[..count];
+        let extra = self.crowded_door(cell);
+        if !upper && !extra.is_empty() {
+            let mut all = Vec::with_capacity(count + extra.len());
+            all.extend_from_slice(local);
+            all.extend(
+                extra
+                    .iter()
+                    .filter_map(|&id| self.index_of(id))
+                    .filter(eligible),
+            );
+            all.sort_unstable();
+            all.dedup();
+            return alloc::borrow::Cow::Owned(all);
+        }
+        local.sort_unstable();
+        alloc::borrow::Cow::Borrowed(local)
     }
 
     /// Collect once per occupied unit even when a footprint spans many cells.
@@ -466,12 +524,12 @@ impl Battle {
         self.field.overlays.get(*self.field.overlay_at.get(&key)?)
     }
 
-    pub fn bind_overlay_land(&mut self, land: &[Option<LandKind>]) {
+    pub fn bind_overlay_land(&mut self, land: &[Option<OverlayLand>]) {
         self.field.overlay_land.clear();
         self.field.overlay_land.extend_from_slice(land);
     }
 
-    fn overlay_land(&self, id: u16) -> Option<LandKind> {
+    fn overlay_land(&self, id: u16) -> Option<OverlayLand> {
         self.field
             .overlay_land
             .get(usize::from(id))
@@ -479,11 +537,18 @@ impl Battle {
             .flatten()
     }
 
-    fn apply_overlay_land(&mut self, x: i16, y: i16, land: Option<LandKind>) {
+    fn apply_overlay_land(&mut self, x: i16, y: i16, land: Option<OverlayLand>) {
         if let Some(mut grid) = self.terrain_grid_mut()
             && let Some(mut cell) = grid.get_mut(i32::from(x), i32::from(y))
         {
-            let next = land.unwrap_or_else(|| LandKind::from_terrain_byte(cell.terrain));
+            let next = match land {
+                Some(OverlayLand::Replace(kind)) => kind,
+                _ => LandKind::from_terrain_byte(cell.terrain),
+            };
+            cell.travel_land = match land {
+                Some(OverlayLand::Travel(kind)) => Some(kind),
+                _ => None,
+            };
             if next == cell.land {
                 return;
             }

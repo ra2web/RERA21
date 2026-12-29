@@ -74,6 +74,8 @@ pub(in crate::battle) struct PassiveScan {
     /// An automatic interception owns the mission timer through its final visit.
     intercepting: bool,
     pub(in crate::battle) flight: FlightContact,
+    /// Airborne infantry given Stop await another order instead of standing guard.
+    pub(super) hover_stopped: bool,
     /// A weapon contact never takes the place of a navigation order.
     opportunity: u32,
     /// A computer-led Move may search on its next visit, independently of the unit flag.
@@ -102,6 +104,7 @@ impl PassiveScan {
             pending: 0,
             intercepting: false,
             flight: FlightContact::None,
+            hover_stopped: false,
             opportunity: 0,
             team_search: false,
             crew: false,
@@ -146,6 +149,7 @@ impl PassiveScan {
         self.pending = 0;
         self.intercepting = false;
         self.flight = FlightContact::None;
+        self.hover_stopped = false;
         self.opportunity = 0;
         self.team_search = false;
         self.drive_response = false;
@@ -244,7 +248,9 @@ impl Battle {
                 u32::from(scan.drive_response)
                     | u32::from(scan.team_search) << 1
                     | u32::from(scan.intercepting) << 2
-                    | u32::from(scan.crew) << 3,
+                    | u32::from(scan.crew) << 3
+                    | u32::from(scan.hover_stopped) << 4
+                    | u32::from(a.hunting) << 5,
             );
             if a.wing_slots != 0 {
                 state.word(a.wing_command as u32);
@@ -673,6 +679,16 @@ impl Battle {
     }
 
     pub(in crate::battle) fn stop_drive_mission(&mut self, i: usize) {
+        let a = &self.agents[i];
+        if self.campaign
+            && a.motion.jet != 0
+            && a.motion.air_height != 0
+            && self.units[i].kind == super::super::KIND_INFANTRY
+            && !self.is_area_watch(i)
+        {
+            self.agents[i].ground_guard = None;
+            self.agents[i].scan.hover_stopped = true;
+        }
         if let Some(g) = self.agents[i].ground_guard.as_mut()
             && matches!(g.duty, Duty::Move | Duty::Attack)
         {
@@ -958,6 +974,9 @@ impl Battle {
             if unit.kind != KIND_BASE {
                 self.visit_ground_guard(ui);
                 self.visit_mobile_search_with(ui, GuardContact::Observed(None));
+                continue;
+            }
+            if agent.special.needs_engineer && !agent.commissioned {
                 continue;
             }
             if !self.has_weapon(ui) {

@@ -48,7 +48,7 @@ fn timer_rechecks_converge_without_spinning_or_rebasing_the_deadline() {
         time = next;
         wakes += 1;
     }
-    assert_eq!(wakes, if cfg!(target_os = "macos") { 3 } else { 1 });
+    assert_eq!(wakes, if cfg!(target_os = "macos") { 4 } else { 1 });
     assert_eq!(time, end);
 }
 

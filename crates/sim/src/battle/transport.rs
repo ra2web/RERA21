@@ -35,6 +35,8 @@ pub(super) struct Transport {
     open_topped: Vec<u32>,
     /// Indexed by the compact carrier type, shared across all hulls.
     ports: BTreeMap<u16, Box<[[i16; 3]]>>,
+    /// Shared by all shelters of a type, independent of the current owner.
+    shelter_secondary: BTreeMap<u16, (WeaponSpec, Ballistics)>,
     /// Only types with a rank-specific shelter weapon occupy a row.
     elite_occupants: BTreeMap<u16, (WeaponSpec, Ballistics)>,
     /// All vehicles of one packed type share the same immutable loadouts.
@@ -96,6 +98,7 @@ impl Default for Transport {
             unloading: Vec::new(),
             open_topped: Vec::new(),
             ports: BTreeMap::new(),
+            shelter_secondary: BTreeMap::new(),
             elite_occupants: BTreeMap::new(),
             gunner_types: BTreeMap::new(),
             open_damage_1000: 1000,
@@ -190,6 +193,8 @@ struct CargoEntry {
     last_x: i32,
     last_y: i32,
     last_mobility: u8,
+    /// The foundation may already be gone by the time cargo is released.
+    shelter_size: Option<(i32, i32)>,
 }
 
 /// Read-only dock / hospital repair snapshot for one limbo passenger.
@@ -948,8 +953,8 @@ impl Battle {
         true
     }
 
-    /// Set a limbo passenger to full HP (hospital heal-to-full while still cargo).
-    pub(super) fn heal_carried_full(&mut self, id: u32) -> bool {
+    /// Apply one treatment step and report whether the patient can leave.
+    pub(super) fn treat_carried_patient(&mut self, id: u32, amount: u16) -> bool {
         let Some(e) = self.transport.cargo.iter_mut().find(|e| e.unit.id == id) else {
             return false;
         };
@@ -957,11 +962,8 @@ impl Battle {
             return false;
         }
         let max = cargo_entry_max_hp(e);
-        if e.unit.hp >= max {
-            return true;
-        }
-        e.unit.hp = max;
-        true
+        e.unit.hp = e.unit.hp.saturating_add(i32::from(amount.max(1))).min(max);
+        e.unit.hp == max
     }
 
     /// Skirmish eliminate helper: living limbo passengers still on `side` become neutral.
@@ -1311,11 +1313,23 @@ impl Battle {
     }
 
     fn release_dying_cargo(&mut self, carrier: u32, cx: i32, cy: i32, mobility: u8, forced: bool) {
-        let kill_all = forced
+        let mut kill_all = forced
             || mobility == MOBILITY_FLY
             || self
                 .index_of(carrier)
                 .is_some_and(|i| self.explodes_on_loss(i));
+        if !kill_all
+            && let Some((w, h)) = self
+                .transport
+                .cargo
+                .iter()
+                .find(|e| e.carrier_id == carrier)
+                .and_then(|e| e.shelter_size)
+        {
+            self.walk_out_garrison(carrier, (cx, cy, w, h), true);
+            // A destroyed shelter cannot retry or eject through its rubble.
+            kill_all = true;
+        }
         self.ensure_occupancy();
         while let Some(ci) = self
             .transport
@@ -1801,10 +1815,13 @@ impl Battle {
         agent.scan.visit = self.tick;
         // Preserve id / hp / kind / spec / mobility inside limbo.
         unit.hp = unit.hp.max(1);
-        let (lx, ly, lm) = self
-            .index_of(carrier_id)
+        let host = self.index_of(carrier_id);
+        let (lx, ly, lm) = host
             .map(|ti| (self.units[ti].x, self.units[ti].y, self.agents[ti].mobility))
             .unwrap_or((unit.x, unit.y, MOBILITY_FLY));
+        let shelter_size = host
+            .filter(|&i| self.is_shelter_unit(i))
+            .map(|_| self.structure_size(carrier_id).unwrap_or((1, 1)));
         self.transport.cargo.push(CargoEntry {
             carrier_id,
             admission,
@@ -1816,6 +1833,7 @@ impl Battle {
             last_x: lx,
             last_y: ly,
             last_mobility: lm,
+            shelter_size,
         });
         self.clear_stale_attack_orders();
         if admission == Admission::Boarded {
@@ -1892,6 +1910,18 @@ impl Battle {
         true
     }
 
+    pub fn configure_shelter_secondary(
+        &mut self,
+        type_key: u16,
+        weapon: WeaponSpec,
+        gun: Ballistics,
+    ) {
+        self.transport
+            .shelter_secondary
+            .entry(type_key)
+            .or_insert((weapon, gun));
+    }
+
     pub fn configure_elite_occupant(&mut self, type_key: u16, weapon: WeaponSpec, gun: Ballistics) {
         self.transport
             .elite_occupants
@@ -1904,20 +1934,38 @@ impl Battle {
         &self,
         building: usize,
         port: u8,
-    ) -> Option<(WeaponSpec, Ballistics)> {
+    ) -> Option<(u8, WeaponSpec, Ballistics)> {
         let carrier = self.units[building].id;
-        let slot = self.transport.firing_occupant(carrier, port)?;
-        let entry = &self.transport.cargo[slot];
-        let crew = entry.agent.quarters.as_deref()?;
         let house = self.agents[building].quarters.as_deref()?;
-        let mut loadout = if house.building_reports && house.weapon.is_some() {
-            (house.weapon?, house.ballistics)
+        // A building-owned pair follows the first soldier's house. The
+        // rotating seat still supplies the muzzle, regardless of rank.
+        let paired = house.building_reports && house.weapon.is_some();
+        let slot = self
+            .transport
+            .firing_occupant(carrier, if paired { 0 } else { port })?;
+        let entry = &self.transport.cargo[slot];
+        let (index, weapon, mut gun) = if paired {
+            let faction = self
+                .passenger_faction(entry.unit.side, &entry.agent)
+                .unwrap_or(entry.ability.disguise.house_side);
+            if faction == 1
+                && let Some(&(weapon, gun)) = self
+                    .transport
+                    .shelter_secondary
+                    .get(&self.abilities.rows[building].type_key)
+            {
+                (1, weapon, gun)
+            } else {
+                (0, house.weapon?, house.ballistics)
+            }
         } else if entry.ability.veteran.level == super::VeteranLevel::Elite
-            && let Some(pair) = self.transport.elite_occupants.get(&entry.ability.type_key)
+            && let Some(&(weapon, gun)) =
+                self.transport.elite_occupants.get(&entry.ability.type_key)
         {
-            *pair
+            (0, weapon, gun)
         } else {
-            (crew.weapon?, crew.ballistics)
+            let crew = entry.agent.quarters.as_deref()?;
+            (0, crew.weapon?, crew.ballistics)
         };
         let [x, y, _] = self
             .abilities
@@ -1927,12 +1975,12 @@ impl Battle {
             .and_then(|ports| ports.get(usize::from(port)))
             .copied()
             .unwrap_or_default();
-        loadout.1.mount = super::GunMount {
+        gun.mount = super::GunMount {
             building: true,
             turret_xy: [x, y],
             ..Default::default()
         };
-        Some(loadout)
+        Some((index, weapon, gun))
     }
 
     fn restore_passenger(

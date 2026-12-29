@@ -34,6 +34,7 @@ pub struct Special {
     pub powered: bool,
     pub engineer: bool,
     pub capturable: bool,
+    pub needs_engineer: bool,
 }
 
 /// The first matching ceiling wins. The last band also covers larger loads.
@@ -377,7 +378,10 @@ impl Battle {
         if u.kind != KIND_BASE {
             return true;
         }
-        self.abilities.rows[ui].overpower.has_chargers_to_power_on() || self.grid_supplied(ui)
+        let a = &self.agents[ui];
+        (!a.special.needs_engineer || a.commissioned)
+            && (self.abilities.rows[ui].overpower.has_chargers_to_power_on()
+                || self.grid_supplied(ui))
     }
 
     /// The grid state excludes power provided by the infantry themselves.

@@ -369,3 +369,83 @@ fn cell_splash_is_resolved_at_impact_not_by_a_lock_on_the_occupant() {
         Some(OrderTarget::AttackGround { x: 4, y: 2 })
     );
 }
+
+#[test]
+fn wall_click_follows_initial_ownership_and_selected_warhead() {
+    use crate::battle::{FieldOverlay, KIND_BASE, WallMaterial};
+    let mut b = scene();
+    let mut grid = crate::map::terrain::Grid::default();
+    grid.resize(20, 20);
+    assert!(b.bind_terrain(grid));
+    let wall = WallMaterial {
+        overlay: 1,
+        strength: 200,
+        ..Default::default()
+    };
+    let fence = WallMaterial {
+        overlay: 2,
+        wood: true,
+        ..wall
+    };
+    b.bind_wall_types(&[WallMaterial::default(), wall, fence]);
+    let gun = Ballistics {
+        wall: true,
+        ..Default::default()
+    };
+    assert!(b.configure_ballistics(1, gun, Ballistics::default()));
+    assert!(b.configure_ballistics(
+        2,
+        Ballistics {
+            wood: true,
+            ..Default::default()
+        },
+        Ballistics::default()
+    ));
+    assert!(b.field_add_overlay(FieldOverlay {
+        x: 5,
+        y: 2,
+        overlay_id: 1,
+        value: 0,
+        wall_hp: 200
+    }));
+    b.bind_map_walls();
+    assert!(b.wall_attack_reach(&[1], 5, 2).is_none());
+    b.units[2].kind = KIND_BASE;
+    b.bind_map_walls();
+    assert!(b.wall_attack_reach(&[1], 5, 2).is_some());
+    assert!(b.wall_attack_reach(&[2], 5, 2).is_none());
+    assert!(b.build_wall(wall, SIDE_PLAYER, 6, 2));
+    assert!(b.wall_attack_reach(&[1], 6, 2).is_none());
+    assert!(b.build_wall(fence, SIDE_ENEMY, 7, 2));
+    assert!(b.wall_attack_reach(&[2], 7, 2).is_some());
+    assert!(b.field_clear_overlay(5, 2));
+    assert!(b.wall_attack_reach(&[1], 5, 2).is_none());
+    assert!(b.build_wall(fence, SIDE_PLAYER, 5, 2));
+    assert!(b.wall_attack_reach(&[1], 5, 2).is_none());
+}
+
+#[test]
+fn equidistant_map_wall_uses_placement_order_and_keeps_its_owner() {
+    use crate::battle::{FieldOverlay, KIND_BASE};
+    let mut b = scene();
+    b.units[1].kind = KIND_BASE;
+    b.units[2].kind = KIND_BASE;
+    b.units[2].x = 8;
+    b.units[2].y = 2;
+    b.start_object_visits(&[(3, 0), (2, 0)]);
+    let mut grid = crate::map::terrain::Grid::default();
+    grid.resize(20, 20);
+    assert!(b.bind_terrain(grid));
+    assert!(b.field_add_overlay(FieldOverlay {
+        x: 6,
+        y: 2,
+        overlay_id: 1,
+        value: 0,
+        wall_hp: 200
+    }));
+    b.bind_map_walls();
+    assert_eq!(b.wall_house(6, 2), Some((SIDE_ENEMY, None)));
+    b.units[2].side = SIDE_PLAYER;
+    b.bind_map_walls();
+    assert_eq!(b.wall_house(6, 2), Some((SIDE_ENEMY, None)));
+}

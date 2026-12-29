@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rera21_sim::battle::{Battle, KIND_BASE, KIND_INFANTRY, MOBILITY_FLY, PowerPhase};
+use rera21_sim::battle::{Battle, DamageOwner, KIND_BASE, KIND_INFANTRY, MOBILITY_FLY, PowerPhase};
 
 use super::super::live::LiveBattle;
 use super::super::{UnitMeta, sight_contributor};
@@ -99,7 +99,7 @@ impl StrikeGlobals {
 
 pub(super) fn power_blast(
     battle: &mut Battle,
-    side: u8,
+    owner: impl Into<DamageOwner>,
     firer: u32,
     x: i32,
     y: i32,
@@ -111,7 +111,7 @@ pub(super) fn power_blast(
         *v = value;
     }
     battle.detonate_power(
-        side,
+        owner,
         firer,
         (x, y),
         rera21_sim::combat::debris::Blast {
@@ -232,20 +232,27 @@ impl ForceShieldEffect {
 // ——— Genetic Mutator ————————————————————————————————————————————————————
 
 pub(super) struct GeneticEffect {
-    pub side: u8,
+    pub owner: DamageOwner,
     pub x: i32,
     pub y: i32,
 }
 
 impl GeneticEffect {
-    pub(super) fn new(side: u8, x: i32, y: i32) -> Self {
-        Self { side, x, y }
+    pub(super) fn new(owner: super::PowerOwner, x: i32, y: i32) -> Self {
+        Self {
+            owner: DamageOwner {
+                side: owner.side,
+                house: owner.house,
+            },
+            x,
+            y,
+        }
     }
 
     pub(super) fn run(&self, battle: &mut Battle, rules: &Rules, globals: &PowerGlobals) {
         let g = &globals.strike;
         battle.power_visual(
-            self.side,
+            self.owner.side,
             self.x,
             self.y,
             rera21_sim::battle::PowerPhase::Mutate,
@@ -254,7 +261,7 @@ impl GeneticEffect {
             if let Some(wh) = rules.warhead(&g.mutate_explosion_warhead) {
                 power_blast(
                     battle,
-                    self.side,
+                    self.owner,
                     0,
                     self.x,
                     self.y,
@@ -265,7 +272,7 @@ impl GeneticEffect {
         } else if let Some(wh) = rules.warhead(&g.mutate_warhead) {
             for &(dx, dy) in &CELL_3X3 {
                 battle.mutate_infantry_cell(
-                    self.side,
+                    self.owner,
                     self.x.saturating_add(dx),
                     self.y.saturating_add(dy),
                     wh.infantry_death,

@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn planning_prompts_are_posted_once_for_each_input() {
+    let now = Instant::now();
+    let mut plan = Plan::default();
+    for (button, key) in [
+        (true, "msg:planningmodeintro1button"),
+        (false, "msg:planningmodeintro1key"),
+    ] {
+        plan.begin(now, button);
+        let (when, label, _) = plan.take_prompt().unwrap();
+        assert_eq!((when, label), (now, key));
+        assert!(plan.take_prompt().is_none());
+        assert!(plan.active);
+        plan.cancel();
+    }
+}
+
+#[test]
 fn unsupported_actions_do_not_dispatch_while_editing_a_route() {
     let mut plan = Plan::default();
     let now = Instant::now();

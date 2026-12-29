@@ -94,7 +94,8 @@ impl ActionPass<'_> {
             );
             let ids = hunt_targets(self.battle, mission, &owner);
             mission.detach_orders(&ids);
-            self.battle.scenario_hunt(&ids);
+            self.harvest
+                .interrupt_ordered(self.battle.scenario_hunt(&ids), tick);
         }
         // Houses choose the next jobs after receiving this step's events.
         let first = *self.next_id;
@@ -316,7 +317,8 @@ fn apply_with_sales(
             WorldEffect::Hunt { owner } => {
                 let ids = hunt_targets(battle, mission, &owner);
                 mission.detach_orders(&ids);
-                battle.scenario_hunt(&ids);
+                let tick = battle.tick_count();
+                harvest.interrupt_ordered(battle.scenario_hunt(&ids), tick);
             }
             WorldEffect::Sell(ids) => {
                 start_sales(
@@ -369,10 +371,17 @@ fn apply_with_sales(
                 // Action 42: P2 is WeaponTypes ordinal → weapon.damage + warhead verses.
                 detonate_warhead_action(battle, rules.as_deref(), weapon_id, x, y);
             }
-            WorldEffect::Strike { kind, side, x, y } => {
+            WorldEffect::Lightning { x, y } => support.lightning_at(battle, x, y),
+            WorldEffect::Strike {
+                kind,
+                side,
+                house,
+                x,
+                y,
+            } => {
                 if let Some(rules) = rules.as_deref() {
                     let live = &mut LiveBattle::new(battle, rules, meta, next_id);
-                    apply_strike(support, live, kind, side, x, y);
+                    apply_strike(support, live, kind, (side, house), x, y);
                 }
             }
             WorldEffect::CreateCrate { crate_type, x, y } => {
@@ -404,8 +413,7 @@ fn apply_with_sales(
                 duration,
                 side,
             } => {
-                // Duration latched on Mission; Support lightning needs cell strike
-                // (90 / 102). Lighting snaps like MapLightingTrait.setLighting —
+                // Duration latched on Mission. Lighting snaps like MapLightingTrait.setLighting —
                 // not ambient-step retint timing (71–73 / 142–144).
                 let _ = (duration, side, &support);
                 mission.apply_ion_storm_lighting(active, battle);
@@ -451,12 +459,12 @@ fn apply_strike(
     support: &mut Support,
     live: &mut LiveBattle<'_>,
     kind: u32,
-    side: u8,
+    owner: (u8, Option<u32>),
     x: i32,
     y: i32,
 ) {
     for key in strike_aliases(kind) {
-        if support.force_activate(side, key, x, y, live) {
+        if support.force_activate(owner, key, x, y, live) {
             return;
         }
     }
@@ -468,8 +476,8 @@ fn strike_aliases(kind: u32) -> &'static [&'static str] {
         109 => &["IronCurtain", "IRONCURTAIN", "IronCurtainSpecial"],
         // NukeStrike
         95 => &["Nuke", "MultiMissile", "NukeDummy", "NuclearMissile"],
-        // LightningStrikeLegacy / LightningStrike
-        90 | 102 => &["LightningStorm", "Lightning", "WeatherStorm"],
+        // LightningStorm
+        102 => &["LightningStorm", "Lightning", "WeatherStorm"],
         _ => &[],
     }
 }
@@ -495,14 +503,21 @@ fn cheer_targets(battle: &Battle, mission: &Mission, owner: &str) -> Vec<u32> {
     ids
 }
 
-/// On-map living non-buildings registered to `owner` (action 6 / AllToHunt).
+/// House orders follow current control. The census retains the permanent
+/// owner so a released unit can resume its former duties.
 fn hunt_targets(battle: &Battle, mission: &Mission, owner: &str) -> Vec<u32> {
     let mut ids = Vec::new();
-    for unit in battle.units() {
+    let Some(house) = mission.house_slot(owner) else {
+        return ids;
+    };
+    for (index, unit) in battle.units().iter().enumerate() {
         if unit.hp <= 0 || unit.kind == KIND_BUILDING {
             continue;
         }
-        if mission.owns(unit.id, owner) {
+        if battle
+            .mission_house_at(index)
+            .map_or_else(|| mission.owns(unit.id, owner), |current| current == house)
+        {
             ids.push(unit.id);
         }
     }
@@ -922,3 +937,6 @@ mod superweapon_charge_apply_tests;
 
 #[cfg(test)]
 mod campaign_owner_sale_tests;
+
+#[cfg(test)]
+mod lightning_tests;

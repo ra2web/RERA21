@@ -20,9 +20,11 @@ impl Art {
         session: &BattleSession,
     ) {
         for missile in session.nuclear_samples() {
-            let team = missile
-                .owner_palette
-                .then(|| self.owner_for_slot(missile.side, None).paint(self).0);
+            let team = missile.owner_palette.then(|| {
+                self.owner_for_slot(missile.side, missile.house)
+                    .paint(self)
+                    .0
+            });
             let image = missile.image;
             let index = self
                 .effects

@@ -1808,3 +1808,54 @@ fn gate_completion_reopens_a_corridor_cached_during_construction() {
     }
     assert_eq!(b.units()[0].y, 4);
 }
+
+#[test]
+fn mineral_rate_follows_live_presence_without_routing_around_it() {
+    use crate::map::terrain::{Grid, LandKind, LandSpeeds, SpeedClass};
+    let mut b = Battle::new(
+        5,
+        3,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 0, 1),
+            u(2, SIDE_PLAYER, crate::battle::KIND_INFANTRY, 0, 0),
+        ],
+        open_map(5, 3),
+    );
+    let mut grid = Grid::default();
+    grid.resize(5, 3);
+    let mut speeds = LandSpeeds::default();
+    speeds.set(LandKind::Tiberium, SpeedClass::Track, 710);
+    speeds.set(LandKind::Tiberium, SpeedClass::Wheel, 300);
+    speeds.set(LandKind::Tiberium, SpeedClass::Foot, 800);
+    grid.set_land_speeds(speeds);
+    assert!(b.bind_terrain(grid));
+    assert!(b.configure_locomotor(1, crate::battle::LocomotorKind::Drive));
+    assert!(b.configure_motion(1, 65));
+    for x in 0..4 {
+        b.set_mineral_present(x, 1, true);
+    }
+    b.set_mineral_present(0, 0, true);
+    assert_eq!(b.tile_speed_permille(0), 710);
+    assert_eq!(b.tile_speed_permille(1), 1000);
+    assert!(b.configure_speed_class(1, Some(SpeedClass::Wheel)));
+    assert_eq!(b.drive_track_pace(0, 20), 6);
+    assert_eq!(b.ground_step((0, 1), (4, 1), 1), Some((1, 1)));
+    b.set_mineral_present(0, 1, false);
+    assert_eq!(b.tile_speed_permille(0), 1000);
+    use crate::map::terrain::OverlayLand;
+    b.bind_overlay_land(&[Some(OverlayLand::Travel(LandKind::Tiberium))]);
+    for x in 0..4 {
+        b.set_mineral_present(x, 1, false);
+        assert!(b.field_add_overlay(crate::battle::FieldOverlay {
+            x: x as i16,
+            y: 1,
+            overlay_id: 0,
+            value: 0,
+            wall_hp: 0
+        }));
+    }
+    assert_eq!(b.tile_speed_permille(0), 300);
+    assert_eq!(b.ground_step((0, 1), (4, 1), 1), Some((1, 1)));
+    assert!(b.field_clear_overlay(0, 1));
+    assert_eq!(b.tile_speed_permille(0), 1000);
+}

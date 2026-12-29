@@ -107,6 +107,10 @@ impl ProfileId {
         }
     }
 
+    pub(crate) fn animation_section(self) -> &'static str {
+        rera21_match::rules::animation_section(self == Self::Ra2)
+    }
+
     pub(crate) fn required(self) -> &'static [&'static str] {
         match self {
             Self::Ra2 => rera21_profiles::classic::RA2.module.required_local_archives,

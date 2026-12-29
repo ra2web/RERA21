@@ -5153,3 +5153,44 @@ fn prerequisites_only_bind_registered_buildings_and_group_tokens() {
     assert!(rules.general.prereq_list(PrereqCategory::Tech).is_empty());
     assert!(rules.general.prereq_defined[PrereqCategory::Tech as usize]);
 }
+
+#[test]
+fn drive_defaults_follow_crusher_and_explicit_classes_win_on_rails() {
+    use rera21_sim::map::terrain::{LandKind, SpeedClass};
+    let rules = Rules::new(&sections(&[
+        (
+            "VehicleTypes",
+            &[("0", "LIGHT"), ("1", "HEAVY"), ("2", "SPECIAL")],
+        ),
+        (
+            "LIGHT",
+            &[("Locomotor", "Vehicle"), ("MovementZone", "Destroyer")],
+        ),
+        ("HEAVY", &[("Locomotor", "Vehicle"), ("Crusher", "yes")]),
+        (
+            "SPECIAL",
+            &[
+                ("Locomotor", "Vehicle"),
+                ("Crusher", "yes"),
+                ("SpeedType", "Wheel"),
+            ],
+        ),
+        ("OverlayTypes", &[("0", "RAIL"), ("1", "DECOR")]),
+        ("RAIL", &[("Land", "Railroad")]),
+        ("DECOR", &[("Land", "Rock")]),
+    ]));
+    for (id, class) in [
+        ("LIGHT", SpeedClass::Wheel),
+        ("HEAVY", SpeedClass::Track),
+        ("SPECIAL", SpeedClass::Wheel),
+    ] {
+        assert_eq!(rules.get(id).unwrap().speed_class, Some(class));
+    }
+    assert_eq!(
+        rules.overlay_land,
+        [
+            Some(OverlayLand::Travel(LandKind::Railroad)),
+            Some(OverlayLand::Travel(LandKind::Rock))
+        ]
+    );
+}

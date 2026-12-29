@@ -54,6 +54,13 @@ impl Battle {
         self.stamp_control(&mut state);
         self.stamp_rubble(&mut state);
         self.stamp_mission_visits(&mut state);
+        for (&cell, waiting) in &self.door_crowds {
+            state.word(cell as u32);
+            state.word(waiting.len() as u32);
+            for &id in waiting {
+                state.word(id);
+            }
+        }
         self.stamp_arrival_contacts(&mut state);
         self.stamp_service_visits(&mut state);
         self.stamp_factory_exits(&mut state);

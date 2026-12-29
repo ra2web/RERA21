@@ -21,6 +21,7 @@ pub struct MutationVictim {
     pub animation: u64,
     /// House that owns the mutant. The lethal hit decides it.
     pub owner: u8,
+    pub house: Option<u32>,
     pub x: i32,
     pub y: i32,
     /// Preferred sub-cell (0..=3); match places around it.
@@ -240,6 +241,7 @@ mod tests {
             id: 1,
             animation: 0,
             owner: 0,
+            house: None,
             x: 3,
             y: 4,
             sub_cell: 0,

@@ -1103,7 +1103,12 @@ impl Recruiter {
                 self.scratch_ids.push(id);
                 continue;
             };
-            if owner_by_unit.get(&id) != Some(&req.owner) {
+            if battle
+                .mission_house(id)
+                .map(|slot| slot as usize)
+                .or_else(|| owner_by_unit.get(&id).copied())
+                != Some(req.owner)
+            {
                 self.scratch_ids.push(id);
             }
         }
@@ -1356,7 +1361,13 @@ impl Recruiter {
             let Some(&kind) = self.unit_types.get(&unit.id) else {
                 continue;
             };
-            let Some(&owner) = owners.get(&unit.id) else {
+            // Population keeps the permanent owner while a controller has
+            // the unit. Team orders always belong to the current house.
+            let Some(owner) = battle
+                .mission_house_at(index)
+                .map(|slot| slot as usize)
+                .or_else(|| owners.get(&unit.id).copied())
+            else {
                 continue;
             };
             // The job has left the queue, but the factory still owns the

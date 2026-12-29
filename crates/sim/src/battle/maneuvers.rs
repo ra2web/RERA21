@@ -743,7 +743,7 @@ impl Battle {
                     .ground_hunt
                     .as_ref()
                     .is_some_and(|h| h.dispatched.get(ui) == Some(&true));
-            if self.agents[ui].worker {
+            if self.agents[ui].worker && !self.agents[ui].hunting {
                 if pending {
                     self.visit_placed_miner_guard(ui);
                 }

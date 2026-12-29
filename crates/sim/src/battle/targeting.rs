@@ -228,7 +228,19 @@ impl Battle {
         contacts.clear();
         let mends = self.mends(attacker);
         let origin = self.units[attacker];
-        let (ax, ay) = area.map_or_else(|| self.guard_cell(attacker), |s| s.post);
+        // Building-owned garrison guns scan rings from the foundation
+        // anchor. The physical reach check still uses the building centre.
+        let (ax, ay) = if let Some(search) = area {
+            search.post
+        } else if self.agents[attacker]
+            .quarters
+            .as_deref()
+            .is_some_and(|q| q.building_reports && q.firing_count != 0)
+        {
+            (origin.x, origin.y)
+        } else {
+            self.guard_cell(attacker)
+        };
         let mut air_origin = None;
         let radius = match area {
             Some(search) => Some(search.rings()),

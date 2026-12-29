@@ -139,7 +139,9 @@ fn paratrooper_death_uses_the_airborne_contact_instead_of_a_ground_sequence() {
     b.units[0].hp = 0;
     b.combat_fell(0, 1);
     match b.combat_visuals()[0].kind {
-        CombatVisualKind::InfantryDeath { code: 3, position }
+        CombatVisualKind::InfantryDeath {
+            code: 3, position, ..
+        }
         | CombatVisualKind::InfantryDeathClip {
             code: 3, position, ..
         } => assert_eq!(position[2], 631),

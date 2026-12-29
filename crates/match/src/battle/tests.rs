@@ -4419,6 +4419,43 @@ fn absorber_settles_power_before_the_next_empty_layer_visit() {
 }
 
 #[test]
+fn hospital_treatment_obeys_mission_and_infantry_repair_rates() {
+    let mut body = start_body();
+    body["rules"] = garrison_rules();
+    body["rules"]["GI"] = json!([["Strength", "100"], ["Speed", "4"]]);
+    body["rules"]["CIVH"] = json!([["Strength", "800"], ["Hospital", "yes"]]);
+    body["rules"]["General"] = json!([["IRepairRate", ".001"], ["IRepairStep", "20"]]);
+    body["rules"]["Repair"] = json!([["Rate", ".08"]]);
+    body["types"] = json!({"1":"GI", "2":"GI", "3":"CIVH"});
+    body["foundations"] = json!({"3":[2, 2]});
+    body["units"] = json!([
+        {"id":1, "side":0, "kind":0, "x":1, "y":1, "hp":50},
+        {"id":2, "side":1, "kind":0, "x":7, "y":5, "hp":100},
+        {"id":3, "side":0, "kind":2, "x":2, "y":1, "hp":800}
+    ]);
+    let mut session = BattleSession::new();
+    assert!(matches!(
+        handle(&mut session, &body),
+        BattleResponse::State { .. }
+    ));
+    let order = session.contextual_order(&[1], 3).unwrap();
+    session.dispatch(order);
+    for (tick, hp) in [(70, 50), (71, 70), (72, 90)] {
+        let now = session.battle.as_ref().unwrap().tick_count();
+        for _ in now..tick {
+            session.step(1, &[]);
+        }
+        let b = session.battle.as_ref().unwrap();
+        assert_eq!(b.passengers().find(|(_, u)| u.id == 1).unwrap().1.hp, hp);
+    }
+    session.step(1, &[]);
+    let b = session.battle.as_ref().unwrap();
+    let patient = unit_by_sorted_id(b.units(), 1).unwrap();
+    assert_eq!((patient.hp, patient.x, patient.y), (100, 1, 3));
+    assert!(session.contextual_order(&[1], 3).is_none());
+}
+
+#[test]
 fn contextual_entry_hospital_and_grinder_admit_different_units() {
     let mut hospital = contextual_fixture(0, json!([["Strength", "400"], ["Hospital", "yes"]]));
     assert!(hospital.contextual_order(&[5], 3).is_none());
@@ -4658,8 +4695,10 @@ fn shelter_guns_are_bound_only_while_a_firing_seat_is_occupied() {
         {"id": 3, "side": 3, "kind": 2, "x": 3, "y": 2, "hp": 400}
     ]);
     let reach = |s: &BattleSession| s.battle.as_ref().unwrap().current_weapon_range_256(3);
-    for (profile, cells) in [("ra2", 4), ("yuri", 6)] {
+    for (profile, faction, cells) in [("ra2", 0, 4), ("ra2", 1, 5), ("yuri", 0, 6), ("yuri", 1, 6)]
+    {
         body["profileId"] = json!(profile);
+        body["faction"] = json!(faction);
         let mut session = BattleSession::new();
         assert!(matches!(
             handle(&mut session, &body),
@@ -12375,6 +12414,86 @@ fn campaign_strike_finds_an_enemy_house_that_joined_the_player() {
 }
 
 #[test]
+fn campaign_building_crew_hunt_after_escaping_without_a_trigger() {
+    for profile in ["ra2", "yuri"] {
+        let mut req = base_operations_setup();
+        req["profileId"] = json!(profile);
+        req["foundations"] = json!({"3":[3,3]});
+        let mut session = BattleSession::new();
+        let result = handle(&mut session, &req);
+        assert!(matches!(result, BattleResponse::State { .. }), "{result:?}");
+        assert!(session.battle.as_mut().unwrap().power_destroy(3, 0));
+        session.step(1, &[]);
+        let b = session.battle.as_ref().unwrap();
+        assert_eq!(b.mission_house(5), session.campaign_house_slot("Blue"));
+        assert!(b.inventory_mission(5) == Some(rera21_sim::battle::RecruitMission::Hunt));
+        let advanced = (0..24).any(|_| {
+            session.step(8, &[]);
+            let b = session.battle.as_ref().unwrap();
+            unit_by_sorted_id(b.units(), 5).is_some_and(|u| u.x < 20)
+        });
+        assert!(
+            advanced,
+            "{profile} {:?}",
+            session.battle.as_ref().unwrap().units()
+        );
+    }
+}
+
+#[test]
+fn campaign_house_hunt_releases_the_armed_miner_from_harvest() {
+    use rera21_sim::battle::RecruitMission;
+    for profile in ["ra2", "yuri"] {
+        for event in ["1,8,0,0", "1,13,0,2"] {
+            let mut req = base_operations_setup();
+            req["profileId"] = json!(profile);
+            req["rules"]["VehicleTypes"] = json!([["0", "Hauler"], ["1", "Truck"]]);
+            req["rules"]["Hauler"] = json!([
+                ["Strength", "100"],
+                ["Harvester", "yes"],
+                ["Speed", "4"],
+                ["Locomotor", "Drive"],
+                ["Primary", "Rifle"],
+                ["OpportunityFire", "yes"]
+            ]);
+            req["rules"]["Truck"] = json!([
+                ["Strength", "100"],
+                ["Harvester", "yes"],
+                ["Speed", "4"],
+                ["Locomotor", "Drive"]
+            ]);
+            req["units"][1]["kind"] = json!(1);
+            req["types"]["2"] = json!("Hauler");
+            req["units"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":5,"side":1,"kind":1,"x":24,"y":10,"hp":100}));
+            req["owners"]["5"] = json!("Blue");
+            req["types"]["5"] = json!("Truck");
+            req["guarding"] = json!([2, 5]);
+            req["scenario"]["Tags"] = json!([["tag", "0,Hunt,go"]]);
+            req["scenario"]["Triggers"] = json!([["go", "Blue,<none>,Hunt,0,1,1,1,0"]]);
+            req["scenario"]["Events"] = json!([["go", event]]);
+            req["scenario"]["Actions"] = json!([["go", "1,6,0,1,0,0,0,0,A"]]);
+            let mut session = BattleSession::new();
+            let result = handle(&mut session, &req);
+            assert!(matches!(result, BattleResponse::State { .. }), "{result:?}");
+            for _ in 0..24 {
+                session.step(8, &[]);
+            }
+            let b = session.battle.as_ref().unwrap();
+            assert!(
+                b.inventory_mission(2) == Some(RecruitMission::Hunt),
+                "{profile} {event}"
+            );
+            assert!(unit_by_sorted_id(b.units(), 2).unwrap().x < 20);
+            assert!(b.inventory_mission(5) != Some(RecruitMission::Hunt));
+            assert_eq!(unit_by_sorted_id(b.units(), 5).unwrap().x, 24);
+        }
+    }
+}
+
+#[test]
 fn vehicle_crew_has_its_house_before_the_first_object_turn() {
     let mut req = base_operations_setup();
     req["rules"]["General"].as_array_mut().unwrap().extend([
@@ -12508,4 +12627,101 @@ fn campaign_uniform_respects_the_current_controller_on_a_shared_side() {
     assert_eq!(s.infantry_uniform(1, 2).unwrap().type_id, "Scout");
     s.battle.as_mut().unwrap().assign_mission_house(1, 8);
     assert_eq!(s.infantry_uniform(1, 2).unwrap().type_id, "E1");
+}
+
+#[test]
+fn outpost_weapon_waits_for_commissioning_and_tracks_the_new_enemy() {
+    for profile in ["ra2", "yuri"] {
+        for needs_engineer in [false, true] {
+            let mut req = base_operations_setup();
+            req["profileId"] = json!(profile);
+            req["rules"]["General"] = json!([["NormalTargetingDelay", "27"]]);
+            req["rules"]["Guard"] = json!([["Strength", "125"], ["Speed", "4"]]);
+            req["rules"]["Post"] = json!([
+                ["Strength", "800"],
+                ["Sight", "5"],
+                ["Capturable", "yes"],
+                ["NeedsEngineer", if needs_engineer { "yes" } else { "no" }],
+                ["Primary", "Rifle"]
+            ]);
+            req["units"][0]["x"] = json!(20);
+            req["units"][0]["y"] = json!(7);
+            req["units"][1]["x"] = json!(22);
+            req["units"][1]["y"] = json!(5);
+            let mut session = BattleSession::new();
+            let result = handle(&mut session, &req);
+            assert!(matches!(result, BattleResponse::State { .. }), "{result:?}");
+            let b = session.battle.as_mut().unwrap();
+            let shoots = |b: &mut Battle, target| {
+                (0..160).any(|_| {
+                    b.tick();
+                    b.shots().iter().any(|s| s.from == 3 && s.to == target)
+                })
+            };
+            assert_eq!(shoots(b, 1), !needs_engineer, "{profile}");
+            assert_eq!(b.scenario_transfer(&[3], SIDE_PLAYER), [3]);
+            assert!(shoots(b, 2), "{profile} {needs_engineer}");
+        }
+    }
+}
+
+#[test]
+fn armed_civilian_guard_and_retaliation_follow_the_mission_target_flag() {
+    for (insignificant, distance, expected) in [
+        ("yes", 4, &[][..]),
+        ("yes", 1, &[(2, 1), (1, 2)][..]),
+        ("no", 4, &[(1, 2)][..]),
+    ] {
+        let mut req = base_operations_setup();
+        req["profileId"] = json!("ra2");
+        req["rules"]["General"] = json!([["NormalTargetingDelay", "27"]]);
+        req["rules"]["InfantryTypes"] = json!([["0", "Sentry"], ["1", "Civilian"]]);
+        req["rules"]["Guard"] = json!([["Rate", ".03"]]);
+        req["rules"]["Sentry"] = json!([
+            ["Strength", "125"],
+            ["Sight", "5"],
+            ["Speed", "4"],
+            ["Primary", "Rifle"]
+        ]);
+        req["rules"]["Civilian"] = json!([
+            ["Strength", "50"],
+            ["Sight", "2"],
+            ["Speed", "4"],
+            ["Primary", "Pistol"],
+            ["Civilian", "yes"],
+            ["Fraidycat", "yes"],
+            ["ThreatPosed", "0"],
+            ["Insignificant", insignificant]
+        ]);
+        req["rules"]["Pistol"] = json!([
+            ["Damage", "2"],
+            ["Range", "3"],
+            ["ROF", "20"],
+            ["Warhead", "Rounds"]
+        ]);
+        req["rules"]["Rifle"][1][1] = json!("5");
+        req["types"]["1"] = json!("Sentry");
+        req["units"][1]["x"] = json!(2 + distance);
+        req["units"][1]["y"] = json!(2);
+        req["types"]["2"] = json!("Civilian");
+        req["guarding"] = json!([1, 2]);
+        let mut session = BattleSession::new();
+        let result = handle(&mut session, &req);
+        assert!(matches!(result, BattleResponse::State { .. }), "{result:?}");
+        let b = session.battle.as_mut().unwrap();
+        let mut fired = Vec::new();
+        for _ in 0..150 {
+            b.tick();
+            fired.extend(b.shots().iter().map(|s| (s.from, s.to)));
+            if !expected.is_empty() && fired.len() >= expected.len() {
+                break;
+            }
+        }
+        assert_eq!(
+            fired,
+            expected,
+            "{insignificant} {distance} {:?}",
+            b.units()
+        );
+    }
 }

@@ -399,3 +399,19 @@ fn non_campaign_finish_sale_and_transfer_stay_silent() {
     // scenario_sell / scenario_transfer no-op off campaign → no Sold / OwnerChanged.
     assert!(battle.campaign_events().is_empty());
 }
+
+#[test]
+fn house_attack_cannot_steal_an_order_from_another_controller() {
+    let mut mission = house_mission();
+    let mut battle = Battle::new(4, 4, vec![unit(1, 0, KIND_INFANTRY, 1, 1)], vec![false; 16]);
+    battle.set_campaign(true);
+    mission.register_owner(1, "Greece");
+    mission.seed_battle_houses(&mut battle);
+    assert_eq!(super::hunt_targets(&battle, &mission, "Greece"), [1]);
+    battle.assign_mission_house(1, mission.house_slot("Soviets").unwrap());
+    assert!(super::hunt_targets(&battle, &mission, "Greece").is_empty());
+    assert_eq!(super::hunt_targets(&battle, &mission, "Soviets"), [1]);
+    assert!(mission.owns(1, "Greece"));
+    battle.assign_mission_house(1, mission.house_slot("Greece").unwrap());
+    assert_eq!(super::hunt_targets(&battle, &mission, "Greece"), [1]);
+}

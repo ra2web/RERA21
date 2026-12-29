@@ -60,6 +60,7 @@ fn has_attack_order(order: Order) -> bool {
 /// keeps the remaining descent independent of the deleted unit and render rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InfantryFall {
+    pub house: Option<u32>,
     pub offset: (i16, i16),
     pub yaw32: u16,
     pub moving: bool,
@@ -247,6 +248,7 @@ impl Battle {
             .flight_infantry_pose(self.units[ui].id)
             .unwrap_or_default();
         Some(InfantryFall {
+            house: self.controlling_house(ui),
             offset: self.jumpjet_samples(ui).map_or((0, 0), |pair| pair[0]),
             yaw32,
             moving,

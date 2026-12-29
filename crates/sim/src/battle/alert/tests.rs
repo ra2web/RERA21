@@ -417,3 +417,38 @@ fn hunt_ignored_outside_campaign() {
     assert!(!b.agents[b.index_of(1).unwrap()].hunting);
     assert!(b.order_idle(1));
 }
+
+#[test]
+fn house_hunt_reports_only_the_workers_leaving_their_jobs() {
+    use crate::battle::KIND_TANK;
+    let mut b = Battle::new(
+        10,
+        4,
+        vec![
+            u(1, SIDE_ENEMY, KIND_INFANTRY, 1, 1),
+            u(2, SIDE_ENEMY, KIND_TANK, 2, 1),
+            u(3, SIDE_ENEMY, KIND_TANK, 3, 1),
+            u(4, SIDE_PLAYER, KIND_INFANTRY, 8, 1),
+        ],
+        open_map(10, 4),
+    );
+    b.set_campaign(true);
+    for i in [1, 2, 4] {
+        assert!(b.configure(i, gun(3, 5)));
+    }
+    assert!(b.configure(
+        3,
+        UnitSpec {
+            targets: 0,
+            ..gun(0, 0)
+        }
+    ));
+    b.set_worker(2, true);
+    b.set_worker(3, true);
+    assert_eq!(b.scenario_hunt(&[3, 1, 2, 2]), &[2]);
+    assert!(b.agents[0].hunting && b.agents[1].hunting);
+    let hunting = b.sync_stamp();
+    b.agents[1].hunting = false;
+    assert_ne!(b.sync_stamp(), hunting);
+    assert!(!b.agents[2].hunting);
+}

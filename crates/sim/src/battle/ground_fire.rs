@@ -147,6 +147,26 @@ impl Battle {
         })
     }
 
+    /// A normal click may target only hostile segments that the selected
+    /// ground weapon can damage. Forced cell fire remains unrestricted.
+    pub fn wall_attack_reach(&self, ids: &[u32], x: i32, y: i32) -> Option<bool> {
+        let wall = self.field_wall(x, y)?;
+        let (side, house) = self.wall_house(x, y)?;
+        let material = self.wall_type(wall.overlay_id)?;
+        let actor = self.cell_pointer_member(ids, x, y)?;
+        let ui = self.index_of(actor)?;
+        if self.considers_friendly(self.units[ui].side, self.controlling_house(ui), side, house) {
+            return None;
+        }
+        let (slot, _) = self.ground_weapon(ui, x, y)?;
+        let gun = &self.agents[ui].ballistics[usize::from(slot)];
+        if !(gun.wall || (material.wood && gun.wood)) {
+            return None;
+        }
+        self.ground_attack_reach(&[actor], x, y)
+            .map(|near| near && ids.len() == 1)
+    }
+
     pub(super) fn in_ground_range(&self, ui: usize, x: i32, y: i32) -> bool {
         let Some((slot, w)) = self.ground_weapon(ui, x, y) else {
             return false;
@@ -190,7 +210,7 @@ impl Battle {
     pub(super) fn has_scenery(&self, x: i32, y: i32) -> bool {
         self.terrain_grid()
             .and_then(|g| g.get(x, y))
-            .is_some_and(|c| c.terrain_object)
+            .is_some_and(|c| c.terrain_object || (c.wall && c.wall_hp > 0))
     }
 
     pub(super) fn order_ground_one(&mut self, id: u32, x: i32, y: i32) -> bool {

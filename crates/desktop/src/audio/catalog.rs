@@ -39,14 +39,14 @@ pub(super) struct Spec {
     pub interrupt: bool,
     pub ambient: bool,
     pub predelay: bool,
-    pub attack: bool,
-    pub decay: bool,
+    pub attack: usize,
+    pub decay: usize,
     pub pitch: [i32; 2],
     pub variation: i32,
     pub delay: [i32; 2],
 }
 impl Spec {
-    fn read(
+    pub(super) fn read(
         name: &str,
         entries: &[(String, String)],
         defaults: &[(String, String)],
@@ -68,6 +68,17 @@ impl Spec {
         };
         let ctl = |flag: &str| tokens(val("Control")).any(|v| v.eq_ignore_ascii_case(flag));
         let kind = |flag: &str| tokens(val("Type")).any(|v| v.eq_ignore_ascii_case(flag));
+        // Attack and decay are banks of alternatives, not durations. Even a
+        // truncated sample list must leave a playable body between the banks.
+        let bank = |key, available| {
+            if ctl(key) {
+                (number(key, 1).max(1) as usize).min(available)
+            } else {
+                0
+            }
+        };
+        let attack = bank("Attack", clips.len().saturating_sub(1));
+        let decay = bank("Decay", clips.len().saturating_sub(attack + 1));
         let priority = match val("Priority").to_ascii_lowercase().as_str() {
             "lowest" => 0,
             "low" => 1,
@@ -103,8 +114,8 @@ impl Spec {
             interrupt: ctl("interrupt"),
             ambient: ctl("ambient"),
             predelay: ctl("predelay"),
-            attack: ctl("attack"),
-            decay: ctl("decay"),
+            attack,
+            decay,
             pitch: pair("FShift"),
             variation: number("VShift", 0).clamp(0, 100),
             delay: pair("Delay"),

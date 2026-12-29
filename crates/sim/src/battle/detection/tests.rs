@@ -858,3 +858,100 @@ fn a_sensor_disk_and_a_personal_detector_are_independent() {
         assert_eq!(b.is_cloaked(2), !personal);
     }
 }
+
+#[test]
+fn submerged_entry_checks_personal_detectors_including_diagonals() {
+    for (x, y, sensors, expose) in [
+        (1, 1, true, false),
+        (2, 1, true, false),
+        (4, 2, false, false),
+        (4, 2, true, true),
+    ] {
+        let mut b = submerged_veteran();
+        assert!(b.power_relocate(1, x, y));
+        assert!(b.configure_sensors(
+            1,
+            SensorBind {
+                sensors,
+                sensor_range: 4,
+                ..Default::default()
+            }
+        ));
+        b.tick_detection();
+        check_sub_view(&b, SIDE_PLAYER, x != 1);
+        let ui = b.index_of(2).unwrap();
+        b.on_cell_entered(ui, (5, 2), (5, 1));
+        assert_eq!(b.is_cloaked(2), !expose);
+        assert_eq!(b.cloak_detected_by(5, ui), expose);
+    }
+}
+
+#[test]
+fn hostile_contact_surfaces_a_diver_and_restarts_its_dive_clock() {
+    let mut b = submerged_veteran();
+    b.set_campaign(true);
+    b.script_stop(SIDE_ENEMY, &[2]);
+    assert!(b.order_idle(2));
+    use crate::battle::{LocomotorKind, MOBILITY_WATER, ShipRules, UnitSpec};
+    assert!(b.configure(
+        2,
+        UnitSpec {
+            max_hp: 100,
+            targets: 0,
+            range_256: 0,
+            damage: 0,
+            rof: 0,
+            speed: 6,
+            armor: 0,
+            verses: [1000; 11],
+            secondary: None,
+        }
+    ));
+    assert!(b.set_mobility(2, MOBILITY_WATER));
+    assert!(b.configure_naval(
+        2,
+        NavalProfile {
+            ship: Some(ShipRules::new(true, 30_000, 2_000, 500)),
+            naval: true,
+            underwater: true,
+            ..Default::default()
+        }
+    ));
+    assert!(b.configure_locomotor(2, LocomotorKind::Drive));
+    assert!(b.configure_motion(2, 65));
+    assert!(b.configure_dive(2, 1, 9, 18));
+    assert!(b.configure_sensors(
+        1,
+        SensorBind {
+            sensors: true,
+            sensor_range: 4,
+            ..Default::default()
+        }
+    ));
+    assert!(b.power_relocate(1, 4, 2));
+    b.tick_detection();
+    let i = b.index_of(2).unwrap();
+    b.agents[i].motion.from_x = 5;
+    b.agents[i].motion.from_y = 2;
+    assert!(b.start_ship(i) > 0);
+    b.on_cell_entered(i, (5, 2), (5, 1));
+    assert!(b.is_cloaked(2) && b.is_submerged(2));
+    for _ in 0..200 {
+        if !b.advance_ship(i) {
+            break;
+        }
+        assert!(b.is_cloaked(2) && b.is_submerged(2));
+    }
+    assert!(!b.is_cloaked(2) && !b.is_submerged(2));
+    assert_eq!(b.mobile_opacity(2), 255);
+    for _ in 0..17 {
+        b.tick_dives();
+        b.tick_abilities();
+        assert!(!b.is_submerged(2));
+    }
+    for _ in 0..20 {
+        b.tick_dives();
+        b.tick_abilities();
+    }
+    assert!(b.is_submerged(2) && b.is_cloaked(2));
+}

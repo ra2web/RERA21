@@ -70,8 +70,8 @@ impl Hud {
                 self.viewport.sidebar_x,
                 line,
                 color,
-                now,
-                Duration::from_millis(u64::from(duration) * 16),
+                now + Duration::from_millis(u64::from(duration) * 16),
+                super::notices::Reveal::Typed,
             );
         });
         if running {

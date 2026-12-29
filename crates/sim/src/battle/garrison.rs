@@ -7,8 +7,8 @@
 //! [`Battle::garrison_display_cell`] exposes the shelter interior for UI order lines.
 //! Reuses engineer footprint BFS and transport cargo; no transport-internal access.
 //!
-//! Normal unload reserves walkable infantry slots around a shared threshold.
-//! All available occupants start a stride together. Urgent exits use the perimeter.
+//! Both voluntary and emergency exits reserve infantry slots around one
+//! threshold. All available occupants start a stride together.
 
 mod door;
 
@@ -687,7 +687,6 @@ impl Battle {
         }
 
         // TechLevel=-1 only: urgent auto-evac at/below ConditionRed.
-        self.order_ids.clear();
         for i in 0..self.units.len() {
             if !self.is_shelter_unit(i) {
                 continue;
@@ -710,15 +709,11 @@ impl Battle {
                 self.set_auto_repair(id, false);
                 self.record_campaign_event(super::CampaignEvent::OwnerChanged { id });
             } else if self.at_or_below_red(i) && self.shelter_cargo_count(id) > 0 {
-                self.order_ids.push(id);
+                self.arm_door_evacuate(i);
             }
         }
-        for n in 0..self.order_ids.len() {
-            let id = self.order_ids[n];
-            self.evacuate_shelter_burst(id);
-        }
 
-        // Normal door exits (player / script arm).
+        // Processes a damaged shelter and any outstanding order just once.
         self.tick_door_evacuations();
     }
 
@@ -1352,7 +1347,7 @@ impl Battle {
             };
             let id = self.units[i].id;
             if self.shelter_cargo_count(id) == 0 {
-                // Armed but empty (raced with burst) — clear latch + restore owner.
+                // Clear the latch and restore the owner even if cargo vanished.
                 self.order_ids.push(id);
                 continue;
             }
@@ -1370,19 +1365,40 @@ impl Battle {
                 self.finish_empty_shelter(ti);
                 continue;
             }
-            self.release_garrison(id, self.garrison_sale_pending(ti));
+            self.release_garrison(
+                id,
+                self.garrison_sale_pending(ti) || self.at_or_below_red(ti),
+            );
         }
         self.order_ids = batch;
         self.order_ids.clear();
     }
 
-    fn release_garrison(&mut self, carrier: u32, selling: bool) {
+    fn release_garrison(&mut self, carrier: u32, urgent: bool) {
         let Some(ti) = self.index_of(carrier) else {
             return;
         };
-        let (bx, by, w, h) = self.shelter_footprint(ti);
+        self.walk_out_garrison(carrier, self.shelter_footprint(ti), urgent);
+        // Restoring a passenger inserts it in id order, invalidating ti.
+        if let Some(ti) = self.index_of(carrier) {
+            if self.shelter_cargo_count(carrier) == 0 {
+                self.finish_empty_shelter(ti);
+            } else if let Some(q) = self.agents[ti].quarters.as_mut() {
+                q.evac_at = Some(self.tick.saturating_add(1));
+            }
+        }
+    }
+
+    /// Destruction can remove the building before the cargo pass. The same
+    /// threshold and walk apply, without restoring a destroyed site's owner.
+    pub(super) fn walk_out_garrison(
+        &mut self,
+        carrier: u32,
+        (bx, by, w, h): (i32, i32, i32, i32),
+        urgent: bool,
+    ) {
         self.ensure_occupancy();
-        let exit = if selling {
+        let exit = if urgent {
             door::first_free_ring(self, bx, by, w, h, MOBILITY_LAND)
         } else {
             door::shelter_door(self, bx, by, w, h)
@@ -1392,7 +1408,7 @@ impl Battle {
         let cargo = self.shelter_cargo_count(carrier);
         // Even one walking soldier starts at the threshold and clears it.
         // Unbound single-passenger scripts use the door as their final cell.
-        let stride = selling
+        let stride = urgent
             || cargo > 1
             || self
                 .transport
@@ -1433,13 +1449,21 @@ impl Battle {
                 }
             }
             let (x, y) = landing.unwrap_or((dx, dy));
-            if landing.is_none() && !self.infantry_sub_free_at(x, y) {
+            let crowded = landing.is_none() && !self.infantry_sub_free_at(x, y);
+            if crowded && !urgent {
                 break;
             }
             if !self.exit_passenger(carrier, x, y) {
                 break;
             }
-            let origin = if landing.is_some() {
+            // A surrounded threshold can hold the entire emergency party.
+            // Keep the five normal reservations exclusive. Additional men
+            // stand at centre until a spot opens or they move away.
+            if crowded {
+                self.set_unit_sub_cell(pid, 0);
+                self.door_crowds.entry(from).or_default().push(pid);
+            }
+            let origin = if landing.is_some() || urgent {
                 (dx, dy)
             } else {
                 (dx.clamp(bx, bx + w - 1), dy.clamp(by, by + h - 1))
@@ -1456,67 +1480,37 @@ impl Battle {
                 };
             }
         }
-        // Restoring a passenger inserts it in id order, invalidating ti.
-        if let Some(ti) = self.index_of(carrier) {
-            if self.shelter_cargo_count(carrier) == 0 {
-                self.finish_empty_shelter(ti);
-            } else if let Some(q) = self.agents[ti].quarters.as_mut() {
-                q.evac_at = Some(self.tick.saturating_add(1));
-            }
-        }
     }
 
-    /// Urgent: dump every free ring cell then scatter. Clears any paced latch.
-    fn evacuate_shelter_burst(&mut self, carrier: u32) {
-        if let Some(ti) = self.index_of(carrier)
-            && let Some(q) = self.agents[ti].quarters.as_mut()
-        {
-            q.evac_at = None;
-        }
-        self.ensure_occupancy();
-        let mut exited = Vec::new();
-        while self.shelter_cargo_count(carrier) > 0 {
-            let Some(ti) = self.index_of(carrier) else {
-                break;
-            };
-            let (bx, by, w, h) = self.shelter_footprint(ti);
-            let center = (
-                bx.saturating_add(w.saturating_sub(1) / 2),
-                by.saturating_add(h.saturating_sub(1) / 2),
-            );
-            let Some((x, y)) = door::first_free_ring(self, bx, by, w, h, MOBILITY_LAND) else {
-                break;
-            };
-            let Some(pid) = self.peek_passenger_id(carrier) else {
-                break;
-            };
-            if !self.exit_passenger(carrier, x, y) {
-                break;
-            }
-            // The occupant looks away from the middle of the shelter.
-            self.face_exiting_infantry(pid, x.saturating_sub(center.0), y.saturating_sub(center.1));
-            exited.push(pid);
-        }
-        if !exited.is_empty() {
-            // Urgent only: disperse stacked exits (player-gated; no-op for other sides).
-            self.scatter(&exited);
-        }
-        if self.shelter_cargo_count(carrier) == 0
-            && let Some(ti) = self.index_of(carrier)
-        {
-            self.finish_empty_shelter(ti);
-        }
-    }
-
-    /// Last living passenger id for `carrier` (matches [`Self::exit_passenger`] pop order).
-    fn peek_passenger_id(&self, carrier: u32) -> Option<u32> {
-        let mut last = None;
-        for (c, u) in self.passengers() {
-            if c == carrier && u.hp > 0 {
-                last = Some(u.id);
+    /// A mover or casualty frees only its own claim. Each released spot goes
+    /// to one survivor already at the same door, never to a remote walker.
+    pub(super) fn leave_crowded_door(&mut self, id: u32, x: i32, y: i32) {
+        let Some(cell) = self.cell_index(x, y) else {
+            return;
+        };
+        let Some(waiting) = self.door_crowds.get_mut(&cell) else {
+            return;
+        };
+        if let Some(at) = waiting.iter().position(|&other| other == id) {
+            waiting.remove(at);
+        } else if self.infantry_sub_free_at(x, y) {
+            while let Some(&next) = self.door_crowds[&cell].last() {
+                let living = self.index_of(next).is_some_and(|i| {
+                    let u = self.units[i];
+                    u.hp > 0 && (u.x, u.y) == (x, y)
+                });
+                if living && self.infantry_claim_at(next, x, y, None).is_none() {
+                    break;
+                }
+                self.door_crowds.get_mut(&cell).unwrap().pop();
+                if living {
+                    break;
+                }
             }
         }
-        last
+        if self.door_crowds[&cell].is_empty() {
+            self.door_crowds.remove(&cell);
+        }
     }
 
     fn finish_empty_shelter(&mut self, ti: usize) {
@@ -1614,31 +1608,38 @@ impl Battle {
     }
 
     pub(super) fn bind_firing_port(&mut self, ti: usize, port: u8) {
-        let Some((mut weapon, ballistics)) = self.occupant_weapon(ti, port) else {
+        let Some((slot, mut weapon, ballistics)) = self.occupant_weapon(ti, port) else {
             self.clear_occupy_fire(ti);
             return;
         };
-        let (_, _, fw, fh) = self.shelter_footprint(ti);
-        let bonus = fw.min(fh) / 2;
-        weapon.range_256 = weapon.range_256.saturating_add(bonus.saturating_mul(256));
+        if !self.agents[ti]
+            .quarters
+            .as_deref()
+            .is_some_and(|q| q.building_reports)
+        {
+            let (_, _, fw, fh) = self.shelter_footprint(ti);
+            let bonus = fw.min(fh) / 2;
+            weapon.range_256 = weapon.range_256.saturating_add(bonus.saturating_mul(256));
+        }
         let max_hp = self.unit_max_hp(ti);
         let (armor, speed) = match self.agents[ti].spec {
             Some(s) => (s.armor, s.speed),
             None => (0, 0),
         };
-        // Keep building hp pool / armor; replace primary with occupant occupy weapon.
+        // Keep the live range available to guard queries. Enable only the
+        // selected slot so its projectile and sound retain their identity.
         self.agents[ti].spec = Some(UnitSpec {
             max_hp,
-            targets: weapon.targets,
+            targets: if slot == 0 { weapon.targets } else { 0 },
             range_256: weapon.range_256,
             damage: weapon.damage,
             rof: weapon.rof,
             speed,
             armor,
             verses: weapon.verses,
-            secondary: None,
+            secondary: (slot == 1).then_some(weapon),
         });
-        self.agents[ti].ballistics[0] = ballistics;
+        self.agents[ti].ballistics[usize::from(slot)] = ballistics;
     }
 
     fn clear_occupy_fire(&mut self, ti: usize) {
@@ -1653,7 +1654,7 @@ impl Battle {
             spec.rof = 0;
             spec.secondary = None;
         }
-        self.agents[ti].ballistics[0] = Ballistics::default();
+        self.agents[ti].ballistics = [Ballistics::default(); 2];
         self.agents[ti].scan.ordered();
         self.agents[ti].order = Order::Idle;
         self.agents[ti].retaliate = false;

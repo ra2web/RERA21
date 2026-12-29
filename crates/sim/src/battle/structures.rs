@@ -76,13 +76,21 @@ impl Battle {
             && (side != u.side || self.controlling_house(ui) != self.owner_slot(side, house));
         if transfer {
             self.dirty_grid(ui);
+            // Initial placement only binds a house. Later changes of owner can
+            // activate or vacate a site even within the same tactical side.
+            let bound = self.agents[ui].house.is_some() || self.agents[ui].commissioned;
+            if side != u.side || bound {
+                self.agents[ui].commissioned = self.is_combatant(side)
+                    && !self
+                        .owner_slot(side, house)
+                        .is_some_and(|slot| self.passive_house(slot));
+            }
         }
         if u.kind == KIND_BASE {
             // The owner decides which units may break through a structure.
             self.flow.invalidate();
         }
         if u.kind == KIND_BASE && side != u.side {
-            self.agents[ui].commissioned = self.is_combatant(side);
             self.note_base_refresh(side, Some(u.id));
             self.note_base_refresh(u.side, None);
         }

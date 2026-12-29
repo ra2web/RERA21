@@ -9,7 +9,7 @@ use super::super::{
     Battle, CombatVisualKind, KIND_BASE, KIND_INFANTRY, KIND_TANK, MOBILITY_FLY, MOBILITY_LAND,
     MOBILITY_WATER, Order,
 };
-use crate::map::terrain::SpeedClass;
+use crate::map::terrain::{LandKind, SpeedClass};
 use crate::movement::Facing;
 
 /// Motion.flags bit: ordinary crusher.
@@ -635,7 +635,9 @@ impl Battle {
         {
             return;
         }
-        if from != to {
+        // A rolling hull owns the reservation before reaching the cell.
+        // Its crossing reports detector contact at the physical handoff.
+        if from != to && !self.agents[ui].motion.sail.underway() {
             self.check_cloaked_entry(ui);
         }
         let id = self.units[ui].id;
@@ -670,7 +672,21 @@ impl Battle {
         let infantry = u.kind == KIND_INFANTRY;
         let on_bridge = self.agents[ui].motion.flags & FLAG_ON_BRIDGE != 0;
         let crush = self.path_wall_pass(Some(ui));
-        grid.passable_speed(u.x, u.y, speed, infantry, on_bridge, crush)
+        let surface = grid.passable_speed(u.x, u.y, speed, infantry, on_bridge, crush);
+        // Ground traffic keeps its route as ore grows or disappears.
+        // Overlay rates cannot open blocked cells or affect bridge decks.
+        if surface == 0 || infantry || on_bridge || speed == SpeedClass::Winged {
+            return surface;
+        }
+        if self
+            .cell_index(u.x, u.y)
+            .is_some_and(|i| self.mineral_present_at(i))
+        {
+            return grid.surface_speed(LandKind::Tiberium, speed);
+        }
+        grid.get(u.x, u.y)
+            .and_then(|cell| cell.travel_land)
+            .map_or(surface, |kind| grid.surface_speed(kind, speed))
     }
 
     /// Budget for an admitted ground drive segment. Combine land, grade
@@ -951,7 +967,13 @@ impl Battle {
     /// The solid mark and infantry slots belong to one physical layer.
     /// Check *all* occupants before admitting a vehicle. A protected or
     /// friendly infantryman must never disappear under a replaced mark.
-    fn crush_occupants(&self, ui: usize, cell: usize, upper: bool) -> Option<[usize; 6]> {
+    fn crush_occupants<'a>(
+        &self,
+        ui: usize,
+        cell: usize,
+        upper: bool,
+        local: &'a mut [usize; 7],
+    ) -> Option<alloc::borrow::Cow<'a, [usize]>> {
         let source = self.unit_crush_profile(ui);
         if (!source.crusher && !source.omni_crusher) || self.agents[ui].mobility == MOBILITY_FLY {
             return None;
@@ -965,13 +987,6 @@ impl Battle {
             return None;
         }
         let (x, y) = self.cell_xy(cell);
-        let slots = if upper {
-            self.deck_traffic.get(&cell).map(|d| &d.slots)
-        } else {
-            self.occ_subs.sub_slots(x, y)
-        };
-        let mut occupants = [usize::MAX; 6];
-        let mut count = 0;
         let mark = self.deck_mark(cell, upper);
         let mark = if mark == ui as u32 + 1 {
             self.covered_crush_target(cell, upper)
@@ -981,21 +996,9 @@ impl Battle {
         if mark.is_some_and(|i| self.agents[i].motion.crush_layer.is_some()) {
             return None;
         }
-        for index in core::iter::once(mark)
-            .chain((0..5).map(|slot| {
-                slots
-                    .and_then(|s| s.get(slot))
-                    .and_then(|id| self.index_of(id))
-            }))
-            .flatten()
-        {
-            if index == ui || occupants[..count].contains(&index) {
-                continue;
-            }
+        let occupants = self.crush_targets(cell, upper, [mark, None], self.units[ui].id, local);
+        for &index in occupants.iter() {
             let victim = self.units.get(index)?;
-            if victim.hp <= 0 {
-                continue;
-            }
             if (victim.x, victim.y) != (x, y)
                 || !(self.hostile(self.units[ui].side, victim.side)
                     || self.civilian_contact(ui, index))
@@ -1005,18 +1008,12 @@ impl Battle {
             {
                 return None;
             }
-            occupants[count] = index;
-            count += 1;
         }
-        if count == 0 {
-            return None;
-        }
-        occupants[..count].sort_unstable();
-        Some(occupants)
+        (!occupants.is_empty()).then_some(occupants)
     }
 
     pub(in crate::battle) fn can_crush_cell(&self, ui: usize, cell: usize, upper: bool) -> bool {
-        self.crush_occupants(ui, cell, upper).is_some()
+        self.crush_occupants(ui, cell, upper, &mut [0; 7]).is_some()
     }
 
     pub(in crate::battle) fn covered_crush_target(
@@ -1109,14 +1106,12 @@ impl Battle {
     }
 
     fn crush_at_contact(&mut self, ui: usize, cell: usize, upper: bool) -> bool {
-        let Some(occupants) = self.crush_occupants(ui, cell, upper) else {
+        let mut local = [0; 7];
+        let Some(occupants) = self.crush_occupants(ui, cell, upper, &mut local) else {
             return false;
         };
         let attacker = self.units[ui];
-        for ti in occupants {
-            if ti == usize::MAX {
-                break;
-            }
+        for &ti in occupants.iter() {
             // Crossing the reserved cell is legal. Contact only applies
             // after touchdown, even below the anti-air height threshold.
             if self.parachuting_at(ti) {

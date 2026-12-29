@@ -197,7 +197,7 @@ pub(super) fn configure(
         marks.animation(name, e);
     }
     for code in 3..=10 {
-        if let Some(name) = crate::art::death_name(rules, code) {
+        if let Some(name) = crate::art::death_name(rules, lib.profile().animation_section(), code) {
             marks.infantry(code, name.trim());
         }
     }

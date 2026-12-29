@@ -41,7 +41,7 @@ use rera21_sim::battle::{
     PowerupKind, PowerupWeight, Quarters, RadiationRules, SparkProfile, Special, WallMaterial,
     WeaponSpec,
 };
-use rera21_sim::map::terrain::LandKind;
+use rera21_sim::map::terrain::OverlayLand;
 
 /// Ordered INI sections: section name → `(key, value)` entries.
 pub type Sections = BTreeMap<String, Vec<(String, String)>>;
@@ -129,7 +129,7 @@ pub(crate) struct CrateOverlay {
 struct OverlayTypes {
     /// One entry for each map overlay slot. Overlays that are not walls have strength 0.
     walls: Vec<WallMaterial>,
-    land: Vec<Option<LandKind>>,
+    land: Vec<Option<OverlayLand>>,
     wall_names: BTreeMap<u16, String>,
     /// Wall building index → overlay slot.
     wall_links: BTreeMap<u16, u16>,
@@ -153,7 +153,7 @@ pub struct Rules {
     miners: BTreeMap<String, MinerDefinition>,
     /// Zero-based map overlay slots. Non-wall overlays carry no blocking HP.
     pub(crate) overlay_walls: Vec<WallMaterial>,
-    pub(crate) overlay_land: Vec<Option<LandKind>>,
+    pub(crate) overlay_land: Vec<Option<OverlayLand>>,
     /// The overlay section can differ from the building that placed it.
     pub(crate) wall_names: BTreeMap<u16, String>,
     pub(crate) crate_overlays: BTreeMap<u16, CrateOverlay>,
@@ -1593,18 +1593,20 @@ fn parse_techno(lookup: &SectionIndex<'_>, id: String, kind: u8, from_aircraft: 
         from_aircraft,
     );
     let motor = lookup.value(section, "Locomotor").unwrap_or("").trim();
-    let (movement_scale, locomotor) = parse_locomotor(motor);
-    // A miner's teleport is a refinery recall. Its normal travel uses
-    // vehicle tracks, steering, terrain speed and occupancy.
-    let recall_drive = harvester
-        && kind == 1
-        && locomotor == Some(LocomotorKind::Chrono)
-        && is_explicit_yes(lookup.value(section, "Teleporter"));
-    let locomotor = if recall_drive {
-        Some(LocomotorKind::Drive)
-    } else {
-        locomotor
-    };
+    let (movement_scale, locomotor) = travel_locomotor(
+        motor,
+        harvester && kind == 1 && is_explicit_yes(lookup.value(section, "Teleporter")),
+    );
+    let speed_class = speed_class.or_else(|| {
+        if kind != 1 || from_aircraft {
+            return None;
+        }
+        drive_gear(
+            mobility,
+            locomotor,
+            parse_bool(lookup.value(section, "Crusher").unwrap_or(""), false),
+        )
+    });
     let throttle = || {
         let rate = |key, default| {
             let factor = lookup
@@ -2034,6 +2036,16 @@ fn parse_quarters(
     if kind == 2 {
         quarters.resists_demolition =
             !parse_bool(lookup.value(section, "CanC4").unwrap_or(""), true);
+        quarters.hospital = parse_bool(lookup.value(section, "Hospital").unwrap_or(""), false);
+        if quarters.hospital {
+            // A hospital waits one Repair mission interval before polling
+            // treatment progress on successive steps.
+            quarters.course_ticks = lookup
+                .value("Repair", "Rate")
+                .and_then(mission_rate_ticks)
+                .unwrap_or(1)
+                .max(1);
+        }
         if parse_bool(lookup.value(section, "Armory").unwrap_or(""), false) {
             // A negative initial magazine permits one admission before the
             // decrement clamps it to zero. Training does not reload like a weapon.
@@ -2897,17 +2909,23 @@ fn parse_overlays(lookup: &SectionIndex<'_>, by_id: &BTreeMap<String, Techno>) -
             slots.insert(name.to_ascii_lowercase(), overlay);
             wall_names.insert(overlay, name.to_owned());
         }
-        // Bridges and live walls have their own movement layers. For other
-        // overlays only an explicit land override replaces the underlying tile.
-        let surface = if hp == 0 && is_explicit_yes(lookup.value(name, "NoUseTileLandType")) {
-            lookup.value(name, "Land").and_then(|value| {
-                LAND_SECTIONS
+        // Land supplies a travel speed. Only an explicit override
+        // replaces the tile for routing and construction as well.
+        let surface = lookup
+            .value(name, "Land")
+            .filter(|_| hp == 0)
+            .and_then(|value| {
+                let kind = LAND_SECTIONS
                     .iter()
-                    .find_map(|(section, kind)| eq_key(value.trim(), section).then_some(*kind))
-            })
-        } else {
-            None
-        };
+                    .find_map(|(section, kind)| eq_key(value.trim(), section).then_some(*kind))?;
+                Some(
+                    if is_explicit_yes(lookup.value(name, "NoUseTileLandType")) {
+                        OverlayLand::Replace(kind)
+                    } else {
+                        OverlayLand::Travel(kind)
+                    },
+                )
+            });
         land.push(surface);
         walls.push(WallMaterial {
             overlay,
@@ -3176,11 +3194,67 @@ fn jumpjet_profile(
 /// Mobility: 0 land, 1 water, 2 fly, 3 amphibious.
 /// Flight wins, followed by amphibious and hover movement. A vessel that
 /// can use beaches still belongs to the water layer.
+fn travel_locomotor(motor: &str, recall: bool) -> (u8, Option<LocomotorKind>) {
+    let (scale, kind) = parse_locomotor(motor);
+    // Teleporting harvesters still drive between ordinary destinations.
+    if recall && kind == Some(LocomotorKind::Chrono) {
+        (scale, Some(LocomotorKind::Drive))
+    } else {
+        (scale, kind)
+    }
+}
+
+fn drive_gear(
+    mobility: u8,
+    motor: Option<LocomotorKind>,
+    crusher: bool,
+) -> Option<rera21_sim::map::terrain::SpeedClass> {
+    use rera21_sim::map::terrain::SpeedClass;
+    if mobility == rera21_sim::battle::MOBILITY_LAND
+        && matches!(motor, Some(LocomotorKind::Drive) | None)
+    {
+        Some(if crusher {
+            SpeedClass::Track
+        } else {
+            SpeedClass::Wheel
+        })
+    } else {
+        None
+    }
+}
+
+/// Re-reading a vehicle definition preserves its initial speed class unless
+/// the new layer supplies SpeedType. Only ground vehicles infer running gear.
+pub fn inherited_drive_speed(entries: &[(String, String)]) -> Option<&'static str> {
+    use rera21_sim::map::terrain::SpeedClass;
+    let get = |key: &str| {
+        entries
+            .iter()
+            .rev()
+            .find(|(k, _)| eq_key(k, key))
+            .map_or("", |(_, value)| value.trim())
+    };
+    let flag = |key| parse_bool(get(key), false);
+    let mobility = mobility_for(get("MovementZone"), get("SpeedType"), flag("Naval"), false);
+    let recall =
+        (flag("Harvester") || flag("ResourceGatherer")) && is_explicit_yes(Some(get("Teleporter")));
+    let (_, motor) = travel_locomotor(get("Locomotor"), recall);
+    match drive_gear(mobility, motor, flag("Crusher"))? {
+        SpeedClass::Track => Some("Track"),
+        SpeedClass::Wheel => Some("Wheel"),
+        _ => None,
+    }
+}
+
 fn parse_mobility(lookup: &SectionIndex<'_>, section: &str, from_aircraft: bool) -> u8 {
     let zone = lookup.value(section, "MovementZone").unwrap_or("").trim();
     let speed_type = lookup.value(section, "SpeedType").unwrap_or("").trim();
     let naval = parse_bool(lookup.value(section, "Naval").unwrap_or(""), false);
 
+    mobility_for(zone, speed_type, naval, from_aircraft)
+}
+
+fn mobility_for(zone: &str, speed_type: &str, naval: bool, from_aircraft: bool) -> u8 {
     if from_aircraft || eq_key(zone, "Fly") {
         return 2;
     }
@@ -3297,7 +3371,13 @@ fn parse_dock_allows(
     out
 }
 
-/// These General vectors use a 128-byte INI field including the terminator.
+/// Global animation identifiers moved sections in the expansion. Other
+/// settings, including lightning damage and sounds, keep their own sections.
+pub const fn animation_section(base_game: bool) -> &'static str {
+    if base_game { "AudioVisual" } else { "General" }
+}
+
+/// These animation vectors use a 128-byte INI field including the terminator.
 /// Decode the field *before* splitting. A partial last identifier retains its
 /// random slot, including when there is no corresponding art. Per-object
 /// animation lists and the underlying INI reader keep their own semantics.

@@ -286,10 +286,11 @@ pub fn load(lib: &mut Library, cfg: &mut Config) -> Result<LoadedScenario, Strin
     }
     if let (Some(art), Some(ini)) = (&art_sections, &art_ini) {
         crate::art::Art::bind_damage_fires(&mut session, lib, &hud_rules, ini);
+        let animation_section = lib.profile().animation_section();
         let animations = |field: &'static str| {
             rera21_match::rules::general_animations(
                 field,
-                hud_rules.get("General", field).unwrap_or_default(),
+                hud_rules.get(animation_section, field).unwrap_or_default(),
             )
         };
         let clouds: Vec<_> = animations("WeatherConClouds")
@@ -335,7 +336,7 @@ pub fn load(lib: &mut Library, cfg: &mut Config) -> Result<LoadedScenario, Strin
         // Mutations have their own replacement clock. Other named deaths
         // keep their place in the same animation order as weapon impacts.
         for code in [3, 4, 5, 6, 7, 8, 10] {
-            if let Some(name) = crate::art::death_name(&hud_rules, code) {
+            if let Some(name) = crate::art::death_name(&hud_rules, animation_section, code) {
                 let (frames, step, _) = smudges::power_art(lib, ini, name.trim());
                 if frames != 0 {
                     session.configure_death_sequence(
@@ -345,7 +346,7 @@ pub fn load(lib: &mut Library, cfg: &mut Config) -> Result<LoadedScenario, Strin
                 }
             }
         }
-        let mutation = crate::art::death_name(&hud_rules, 9).and_then(|name| {
+        let mutation = crate::art::death_name(&hud_rules, animation_section, 9).and_then(|name| {
             let slot = ini
                 .get(name, "MakeInfantry")?
                 .trim()
@@ -369,10 +370,10 @@ pub fn load(lib: &mut Library, cfg: &mut Config) -> Result<LoadedScenario, Strin
                 smudges::animation_clock(lib, ini, name)
             }
         });
-        if let Some(name) = hud_rules.get("General", "InfantryExplode") {
+        if let Some(name) = hud_rules.get(animation_section, "InfantryExplode") {
             session.set_infantry_blast_ticks(smudges::animation_ticks(lib, ini, name));
         }
-        if let Some(name) = hud_rules.get("General", "MoveFlash") {
+        if let Some(name) = hud_rules.get(animation_section, "MoveFlash") {
             session.set_local_move_flash_ticks(smudges::animation_ticks(lib, ini, name));
         }
         let bindings = crate::art::LossArt::new(&cfg.profile, &hud_rules, ini);
@@ -1322,6 +1323,11 @@ fn apply_map_rules_overlay(base: Sections, map: &Sections) -> Sections {
     }
 
     preserve_threat_defaults(&mut out, map, &base_index);
+    let vehicles = base_index
+        .get("vehicletypes")
+        .and_then(|id| out.get(id))
+        .map(|entries| type_names_from_entries(entries))
+        .unwrap_or_default();
     let particle_systems = base_index
         .get("particlesystems")
         .and_then(|id| out.get(id))
@@ -1374,6 +1380,20 @@ fn apply_map_rules_overlay(base: Sections, map: &Sections) -> Sections {
                     .map(|(_, id)| id.to_ascii_lowercase()),
             );
         } else {
+            // A second rules pass inherits the vehicle's resolved SpeedType.
+            // Changing Crusher alone must not recompute its running gear.
+            if vehicles.contains(&lower)
+                && map_entries
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("Crusher"))
+                && !target
+                    .iter()
+                    .chain(map_entries)
+                    .any(|(k, _)| k.eq_ignore_ascii_case("SpeedType"))
+                && let Some(speed) = rera21_match::rules::inherited_drive_speed(target)
+            {
+                target.push(("SpeedType".into(), speed.into()));
+            }
             // A reloaded system reads its two identifiers from this layer.
             // Numeric parameters still default to the previous values.
             if particle_systems.contains(&lower) {

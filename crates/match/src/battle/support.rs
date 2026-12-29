@@ -382,11 +382,16 @@ impl Support {
         }
     }
 
-    pub(super) fn discharge_clouds(&mut self, battle: &mut Battle, rules: &Rules) {
-        if self.powers.storm_owner().is_some() {
+    pub(super) fn lightning_at(&mut self, battle: &mut Battle, x: i32, y: i32) {
+        if battle.power_in_bounds(x, y) {
             self.powers
-                .discharge_clouds(battle, rules, &self.globals.weather);
+                .lightning_at(battle, x, y, &self.globals.weather);
         }
+    }
+
+    pub(super) fn discharge_clouds(&mut self, battle: &mut Battle, rules: &Rules) {
+        self.powers
+            .discharge_clouds(battle, rules, &self.globals.weather);
     }
 
     pub(super) fn bind_power_art(
@@ -805,10 +810,12 @@ impl Support {
         self.powers.drain_sight()
     }
 
-    pub(super) fn reconnaissance(&self, key: &str) -> bool {
+    pub(super) fn allows_unexplored(&self, key: &str) -> bool {
         self.catalog.iter().any(|w| {
-            matches!(w.kind, PowerKind::PsychicReveal | PowerKind::SpyPlane)
-                && w.key.eq_ignore_ascii_case(key)
+            matches!(
+                w.kind,
+                PowerKind::PsychicReveal | PowerKind::SpyPlane | PowerKind::MultiMissile
+            ) && w.key.eq_ignore_ascii_case(key)
         })
     }
 
@@ -1099,12 +1106,14 @@ impl Support {
     /// Does not reset timers. Works for every combatant side — not player-only.
     pub(super) fn force_activate(
         &mut self,
-        side: u8,
+        owner: impl Into<PowerOwner>,
         key: &str,
         x: i32,
         y: i32,
         live: &mut LiveBattle<'_>,
     ) -> bool {
+        let owner = owner.into();
+        let side = owner.side;
         let lower = key.to_ascii_lowercase();
         let idx = if let Some(&i) = self.by_id.get(&lower) {
             i
@@ -1129,14 +1138,14 @@ impl Support {
             return true;
         }
         if kind.is_paradrop() {
-            return self.launch_paradrop(side.into(), idx, x, y, live, true);
+            return self.launch_paradrop(owner, idx, x, y, live, true);
         }
         if (kind == PowerKind::PsychicDominator && self.powers.dominator_busy())
             || (kind == PowerKind::LightningStorm && self.powers.storm_owner().is_some())
         {
             return false;
         }
-        self.launch_effect(side.into(), idx, x, y, live, true)
+        self.launch_effect(owner, idx, x, y, live, true)
     }
 
     pub(super) fn sabotage(&mut self, owner: impl Into<PowerOwner>, rule: u32) {
@@ -1223,7 +1232,7 @@ impl Support {
                 };
                 let intro = self.warhead_intro_ticks;
                 let Some(effect) =
-                    NukeEffect::new(live.battle, rules, side, (x, y), missile, silo, intro)
+                    NukeEffect::new(live.battle, rules, owner, (x, y), missile, silo, intro)
                 else {
                     return false;
                 };
@@ -1257,7 +1266,7 @@ impl Support {
                 true
             }
             PowerKind::GeneticConverter => {
-                self.powers.add_mutate(GeneticEffect::new(side, x, y));
+                self.powers.add_mutate(GeneticEffect::new(owner, x, y));
                 true
             }
             PowerKind::PsychicReveal => {

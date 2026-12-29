@@ -503,7 +503,13 @@ impl Battle {
 
     /// Current campaign owner, including control transfers since placement.
     pub fn mission_house(&self, id: u32) -> Option<u32> {
-        self.controlling_house(self.index_of(id)?)
+        self.mission_house_at(self.index_of(id)?)
+    }
+
+    /// Current controller for a unit index from the same population pass.
+    pub fn mission_house_at(&self, index: usize) -> Option<u32> {
+        self.units.get(index)?;
+        self.controlling_house(index)
     }
 
     pub(super) fn controlling_house(&self, i: usize) -> Option<u32> {

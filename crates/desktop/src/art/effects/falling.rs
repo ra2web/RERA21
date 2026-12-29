@@ -177,7 +177,7 @@ impl Art {
             return None;
         }
         // All three strips and the pose at the lethal hit use one lazy sheet.
-        let team = self.paint(event.side);
+        let team = self.owner_for_slot(event.side, flight.house).paint(self);
         let key = format!("{tid}:AirDeath:{}", team.0);
         let clip = if let Some(cached) = self.effects.clips.get(&key) {
             cached.clone()?
