@@ -58,11 +58,18 @@ impl Inspection {
                 | "thememd"
                 | "soundmd"
                 | "evamd"
+                | "ra2mo"
+                | "rulesmo"
+                | "artmo"
+                | "aimo"
+                | "battlemo"
         ) || name.ends_with(".yrm")
             || (ext == "mix"
-                && ["expandmd", "ecachemd", "elocalmd"]
-                    .iter()
-                    .any(|prefix| stem.starts_with(prefix)))
+                && [
+                    "expandmd", "ecachemd", "elocalmd", "expandmo", "ecachemo", "elocalmo",
+                ]
+                .iter()
+                .any(|prefix| stem.starts_with(prefix)))
         {
             self.expansion = true;
         }
@@ -81,12 +88,13 @@ impl Inspection {
                 | "maps01"
                 | "maps02"
                 | "mapsmd03"
+                | "mapsmo03"
         ) {
             self.content.insert("Campaign");
         }
         if matches!(
             stem,
-            "art" | "artmd" | "cameo" | "cameomd" | "conquer" | "conquermd"
+            "art" | "artmd" | "artmo" | "cameo" | "cameomd" | "conquer" | "conquermd"
         ) || stem.starts_with("ecache")
         {
             self.content.insert("Art");
@@ -214,5 +222,25 @@ impl Inspection {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod mental_omega_tests {
+    use super::Inspection;
+    #[test]
+    fn mental_omega_expansion_archives_select_yuri_profile() {
+        let mut inspection = Inspection::default();
+        for name in [
+            "expandmo94.mix",
+            "expandmo99.mix",
+            "mapsmo03.mix",
+            "Ares.dll",
+        ] {
+            inspection.classify(&name.to_ascii_lowercase());
+        }
+        assert_eq!(inspection.profile(), Some(crate::library::ProfileId::Yuri));
+        assert!(inspection.extensions.contains("Ares"));
+        assert!(inspection.content.contains("Maps"));
     }
 }
