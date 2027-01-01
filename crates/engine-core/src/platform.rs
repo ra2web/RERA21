@@ -112,6 +112,14 @@ pub fn run(
         visibility: Visibility::default(),
         surface_needs_resize: false,
         dragging: false,
+        #[cfg(target_os = "ios")]
+        scroll_accum: tactum::ScrollAccumulator::default(),
+        #[cfg(target_os = "ios")]
+        pointer_lock: tactum::PointerLockPolicy::default(),
+        #[cfg(target_os = "ios")]
+        canvas_touch: tactum::CanvasTouch::default(),
+        #[cfg(target_os = "ios")]
+        canvas_touch_epoch: Instant::now(),
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
         cursor_physical: None,
@@ -148,6 +156,8 @@ pub fn run(
             builder.with_android_app(android_app);
         }
         let event_loop = builder.build().map_err(|e| format!("event loop: {e}"))?;
+        #[cfg(target_os = "ios")]
+        crate::host_hooks::set_event_loop_proxy(event_loop.create_proxy());
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop
             .run_app(app.as_mut())
@@ -251,6 +261,14 @@ struct App {
     visibility: Visibility,
     surface_needs_resize: bool,
     dragging: bool,
+    #[cfg(target_os = "ios")]
+    scroll_accum: tactum::ScrollAccumulator,
+    #[cfg(target_os = "ios")]
+    pointer_lock: tactum::PointerLockPolicy,
+    #[cfg(target_os = "ios")]
+    canvas_touch: tactum::CanvasTouch,
+    #[cfg(target_os = "ios")]
+    canvas_touch_epoch: Instant,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
     cursor_physical: Option<(f64, f64)>,
@@ -313,10 +331,22 @@ fn fixed_capture(offscreen: bool, script: &[ScriptEvent]) -> Result<bool, String
 }
 
 impl App {
+    fn exit_event_loop(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "ios")]
+        {
+            self.game.set_audio_active(false);
+            self.set_cursor_hidden(false);
+            self.pointer_lock.reset();
+            crate::host_hooks::notify_pointer_lock(false);
+            crate::host_hooks::notify_app_exit();
+        }
+        event_loop.exit();
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: String) {
         self.fatal = Some(err);
         self.finished = true;
-        event_loop.exit();
+        self.exit_event_loop(event_loop);
     }
 
     fn finish_frames(&mut self) {
@@ -401,6 +431,8 @@ impl App {
                 self.clear_presses();
             }
         }
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
     }
 
     fn update_visibility(&mut self) {
@@ -439,6 +471,11 @@ impl App {
     }
 
     fn clear_presses(&mut self) {
+        #[cfg(target_os = "ios")]
+        {
+            self.scroll_accum.reset();
+            self.canvas_touch.reset();
+        }
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
         self.cursor_physical = None;
@@ -454,6 +491,8 @@ impl App {
     }
 
     fn leave_canvas(&mut self) {
+        #[cfg(target_os = "ios")]
+        self.canvas_touch.reset();
         self.game.cancel_contacts();
         self.dragging = false;
         self.pointer_logical = None;
@@ -489,6 +528,15 @@ impl App {
         #[cfg(target_os = "macos")]
         if self.mouse.locked() && (size.width, size.height) != (self.surface_w, self.surface_h) {
             self.mouse.release(None);
+            self.clear_presses();
+        }
+        #[cfg(target_os = "ios")]
+        if self.pointer_lock.locked()
+            && (size.width, size.height) != (self.surface_w, self.surface_h)
+        {
+            self.pointer_lock.on_pointer_left();
+            self.pointer_lock.on_lock_changed(false);
+            self.sync_ios_pointer_lock();
             self.clear_presses();
         }
         self.game.cancel_contacts();
@@ -800,6 +848,8 @@ impl App {
         };
         let painted = pos.is_some_and(|p| self.game.draw_pointer(&mut self.canvas, p, wall_ms));
         self.set_cursor_hidden(painted && self.live_input());
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
 
         let submitting = Instant::now();
         let submit = input_done.map(|_| submitting);
@@ -925,6 +975,8 @@ impl App {
             && let Some(window) = &self.window
         {
             window.set_cursor_visible(!hidden);
+            #[cfg(target_os = "ios")]
+            crate::host_hooks::notify_cursor_hidden(hidden);
             self.cursor_hidden = hidden;
         }
     }
@@ -1045,6 +1097,42 @@ impl App {
     }
 
     fn on_touch(&mut self, touch: winit::event::Touch) {
+        #[cfg(target_os = "ios")]
+        {
+            self.pointer_lock.on_touch();
+            self.sync_ios_pointer_lock();
+            self.game.set_input_source(tactum::InputSource::Touch);
+            if !self.game.is_mobile_hud() && crate::host_hooks::hardware_input_present() {
+                use tactum::TouchPhase;
+                use winit::event::TouchPhase as WinitPhase;
+                let phase = match touch.phase {
+                    WinitPhase::Started => TouchPhase::Started,
+                    WinitPhase::Moved => TouchPhase::Moved,
+                    WinitPhase::Ended => TouchPhase::Ended,
+                    WinitPhase::Cancelled => TouchPhase::Cancelled,
+                };
+                let pos = (touch.location.x, touch.location.y);
+                let (surface_w, surface_h, canvas_size) =
+                    (self.surface_w, self.surface_h, self.canvas_size());
+                let to_logical =
+                    |x, y| crate::present::logical_for(surface_w, surface_h, x, y, canvas_size);
+                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
+                let actions = {
+                    let game = &self.game;
+                    self.canvas_touch.handle(
+                        touch.id,
+                        phase,
+                        pos,
+                        now_ms,
+                        to_logical,
+                        |lx, ly| game.canvas_touch_zone(lx, ly),
+                        |lx, ly| game.canvas_has_radar_action(lx, ly),
+                    )
+                };
+                self.dispatch_canvas_touch_actions(actions, Some(pos));
+                return;
+            }
+        }
         use rera21_client::{surface::Contact, touch::Phase};
         use winit::event::TouchPhase;
         let phase = match touch.phase {
@@ -1063,6 +1151,380 @@ impl App {
         self.cursor_physical = None;
         self.pointer_logical = None;
         self.game.contact(contact.id, contact.phase, contact.pos);
+    }
+
+    fn on_physical_key(&mut self, code: KeyCode, down: bool, repeat: bool) {
+        if repeat {
+            return;
+        }
+        if self.game.in_shell() {
+            if down {
+                self.game.key(&format!("{code:?}"));
+            }
+        } else if let Some(chord) = Chord::physical(code, self.modifiers) {
+            self.game.key_event(chord, down);
+        }
+    }
+
+    fn sync_ime(&mut self, editing: Option<crate::menu::dialogs::Rect>) {
+        let edit_now = self.game.text_input_area();
+        if edit_now != editing
+            && let Some(window) = &self.window
+        {
+            window.set_ime_allowed(edit_now.is_some());
+            if let Some((left, top, width, height)) = edit_now
+                && let Some((x, y, w, h)) =
+                    crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+            {
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(
+                        (x + left as u32 * w / self.canvas.w as u32) as i32,
+                        (y + top as u32 * h / self.canvas.h as u32) as i32,
+                    ),
+                    PhysicalSize::new(
+                        width as u32 * w / self.canvas.w as u32,
+                        height as u32 * h / self.canvas.h as u32,
+                    ),
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn dispatch_canvas_touch_actions(
+        &mut self,
+        actions: Vec<tactum::TouchAction>,
+        pos: Option<(f64, f64)>,
+    ) {
+        use tactum::{TouchAction, TouchZone};
+        let (shift, ctrl, alt) = (self.shift(), self.ctrl(), self.modifiers.alt_key());
+        for action in actions {
+            match action {
+                TouchAction::Tap { lx, ly } => {
+                    self.dragging = false;
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Start { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.dragging = true;
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::Move { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::End { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Hover { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::SecondaryClick { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = None;
+                    self.game.leave_canvas();
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game
+                        .pointer_with_alt("rightdown", lx, ly, shift, ctrl, alt);
+                    self.game
+                        .pointer_with_alt("rightup", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Pan { from, to } => {
+                    self.dragging = false;
+                    self.game.leave_canvas();
+                    self.game.pointer_pan(from, to);
+                }
+                TouchAction::Zoom { ratio, lx, ly } => {
+                    self.dragging = false;
+                    self.game.pointer_zoom(ratio, (lx, ly));
+                }
+                TouchAction::Scroll { lines } => {
+                    self.dragging = false;
+                    self.game.canvas_scroll(lines);
+                }
+                TouchAction::MinimapPan { lx, ly } => {
+                    self.dragging = false;
+                    let _ = self.game.canvas_radar_pan(lx, ly);
+                }
+                TouchAction::AimEnd { lx, ly } => {
+                    self.dragging = false;
+                    if matches!(
+                        self.game.canvas_touch_zone(lx, ly),
+                        TouchZone::Canvas | TouchZone::Aim
+                    ) {
+                        self.pointer_logical = Some((lx, ly));
+                        self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                        self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                        self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    } else {
+                        self.game.leave_canvas();
+                    }
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Cancel => {
+                    self.dragging = false;
+                    self.leave_canvas();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn sync_ios_pointer_lock(&mut self) {
+        let inputs = tactum::PointerLockInputs {
+            live_input: self.live_input(),
+            measuring: self.measuring(),
+            finished: self.finished,
+            running: self.game.asset_page.is_none(),
+            cursor_painted: self.cursor_hidden,
+            has_pointer_pos: self.pointer_logical.is_some(),
+            super_held: self.modifiers.super_key(),
+        };
+        if let Some(want) = self.pointer_lock.sync(inputs) {
+            crate::host_hooks::notify_pointer_lock(want);
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn drain_host_inputs(&mut self) -> bool {
+        let events = crate::host_hooks::take_host_inputs();
+        if events.is_empty() {
+            return false;
+        }
+        let editing = self.game.text_input_area();
+        for event in events {
+            self.handle_host_input(event);
+        }
+        self.sync_ios_pointer_lock();
+        self.sync_ime(editing);
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    fn handle_host_input(&mut self, event: crate::host_hooks::HostInputEvent) {
+        use crate::host_hooks::HostInputEvent;
+        match event {
+            HostInputEvent::Modifiers { flags } => {
+                self.modifiers = modifiers_to_winit(tactum::Modifiers::from_bits(flags));
+                if self.live_input() {
+                    self.game.pointer_modifiers(
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+            }
+            HostInputEvent::CursorMoved { x, y, .. } => {
+                if self.pointer_lock.locked() {
+                    return;
+                }
+                if self.live_input() {
+                    self.game.set_input_source(tactum::InputSource::Pointer);
+                    self.game.use_mouse();
+                }
+                self.pointer_lock.on_pointer_activity();
+                self.game.discard_prepared_view();
+                self.on_cursor(x, y);
+            }
+            HostInputEvent::PointerDelta { dx, dy } => {
+                if !self.pointer_lock.locked() || !self.live_input() {
+                    return;
+                }
+                self.game.set_input_source(tactum::InputSource::Pointer);
+                self.game.use_mouse();
+                let at = self.cursor_physical.unwrap_or((
+                    f64::from(self.surface_w) * 0.5,
+                    f64::from(self.surface_h) * 0.5,
+                ));
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |window| window.scale_factor());
+                if let Some((x, y)) = crate::pointer::advance(
+                    (self.surface_w, self.surface_h),
+                    self.canvas_size(),
+                    scale,
+                    at,
+                    (dx, dy),
+                ) {
+                    self.pointer_lock.on_pointer_activity();
+                    self.game.discard_prepared_view();
+                    self.on_cursor(x, y);
+                }
+            }
+            HostInputEvent::PointerLockChanged { locked } => {
+                self.pointer_lock.on_lock_changed(locked);
+            }
+            HostInputEvent::CursorLeft => {
+                self.pointer_lock.on_pointer_left();
+                self.set_cursor_hidden(false);
+                self.cursor_physical = None;
+                if self.live_input() {
+                    self.leave_canvas();
+                }
+            }
+            HostInputEvent::MouseButton {
+                button, pressed, ..
+            } => {
+                let mouse_button = match button {
+                    tactum::MouseButton::Left => MouseButton::Left,
+                    tactum::MouseButton::Right => MouseButton::Right,
+                    tactum::MouseButton::Middle => MouseButton::Middle,
+                    tactum::MouseButton::Back => MouseButton::Back,
+                    tactum::MouseButton::Forward => MouseButton::Forward,
+                    _ => return,
+                };
+                if pressed && self.live_input() {
+                    self.game.set_input_source(tactum::InputSource::Pointer);
+                }
+                if self.showing_title()
+                    && self.visibility.accepts_input(self.focused)
+                    && button == tactum::MouseButton::Left
+                    && pressed
+                {
+                    let _ = self.title.handle_pointer_press(
+                        self.cursor_physical,
+                        (self.surface_w, self.surface_h),
+                    );
+                    return;
+                }
+                let state = if pressed {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                };
+                self.game.discard_prepared_view();
+                self.on_mouse(state, mouse_button);
+            }
+            HostInputEvent::Scroll { dx, dy, unit, .. } => {
+                let continuous = unit == tactum::ScrollUnit::ContinuousPixels;
+                if !self.live_input() {
+                    return;
+                }
+                self.game.discard_prepared_view();
+                let on_field = self
+                    .pointer_logical
+                    .is_some_and(|pt| self.game.pointer_on_field(pt));
+                if on_field
+                    && (self.ctrl()
+                        || self.game.display.applied().wheel == crate::display::WheelMode::Always)
+                {
+                    let lines = (dy / 30.0) as f32;
+                    if lines.is_finite() && lines != 0.0 {
+                        self.game.zoom_wheel(lines);
+                    }
+                } else if on_field && continuous {
+                    let scale = self
+                        .window
+                        .as_ref()
+                        .map_or(1.0, |window| window.scale_factor());
+                    if let Some((_, _, fit_w, fit_h)) =
+                        crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+                        && fit_w > 0
+                        && fit_h > 0
+                    {
+                        let (cw, ch) = self.canvas_size();
+                        let dx_logical = (dx * scale * f64::from(cw) / f64::from(fit_w)).round();
+                        let dy_logical = (dy * scale * f64::from(ch) / f64::from(fit_h)).round();
+                        if dx_logical.is_finite()
+                            && dy_logical.is_finite()
+                            && (dx_logical != 0.0 || dy_logical != 0.0)
+                        {
+                            self.game
+                                .pointer_pan((0, 0), (dx_logical as i32, dy_logical as i32));
+                        }
+                    }
+                } else if !continuous {
+                    self.scroll_accum.reset();
+                    let lines = (dy / 30.0) as f32;
+                    if lines.is_finite() && lines != 0.0 {
+                        self.game.wheel_lines(lines);
+                    }
+                } else {
+                    let steps = self.scroll_accum.push(dy);
+                    if steps != 0.0 {
+                        self.game.wheel_lines(steps);
+                    }
+                }
+            }
+            HostInputEvent::PinchZoom { ratio, x, y, .. } => {
+                if self.live_input()
+                    && let Some((lx, ly)) = self.logical_point(x, y)
+                {
+                    self.game.discard_prepared_view();
+                    self.game.pointer_zoom(ratio, (lx, ly));
+                }
+            }
+            HostInputEvent::Key {
+                hid_usage, pressed, ..
+            } => {
+                let Some(key) = tactum::PhysicalKey::from_hid_usage(hid_usage) else {
+                    return;
+                };
+                let Some(code) = physical_key_to_winit(key) else {
+                    return;
+                };
+                if self.showing_title() && self.visibility.accepts_input(self.focused) {
+                    if pressed {
+                        let _ = self.title.handle_key_press(code);
+                    }
+                    return;
+                }
+                if !self.live_input() {
+                    return;
+                }
+                if self.modifiers.super_key()
+                    && key == tactum::PhysicalKey::KeyG
+                    && self.game.asset_page.is_none()
+                {
+                    if pressed {
+                        self.pointer_lock.toggle_user_disabled();
+                        self.sync_ios_pointer_lock();
+                    }
+                    return;
+                }
+                self.game.discard_prepared_view();
+                if self.game.text_input_area().is_some() {
+                    if pressed && (self.modifiers.super_key() || self.modifiers.control_key()) {
+                        if key == tactum::PhysicalKey::KeyA {
+                            self.game.select_all_text();
+                        } else if key == tactum::PhysicalKey::KeyV {
+                            if let Some(page) = &mut self.game.asset_page {
+                                page.paste();
+                            } else if let Some(text) = crate::host_hooks::read_clipboard() {
+                                self.game.input_text(text.trim());
+                            }
+                        }
+                    } else if pressed && key.is_text_editing_passthrough() {
+                        self.on_physical_key(code, true, false);
+                    }
+                    return;
+                }
+                self.on_physical_key(code, pressed, false);
+            }
+            _ => {}
+        }
     }
 
     fn on_key(&mut self, event: KeyEvent) {
@@ -1128,13 +1590,7 @@ impl App {
             return;
         };
         let down = event.state == ElementState::Pressed;
-        if self.game.in_shell() {
-            if down {
-                self.game.key(&format!("{code:?}"));
-            }
-        } else if let Some(chord) = Chord::physical(code, self.modifiers) {
-            self.game.key_event(chord, down);
-        }
+        self.on_physical_key(code, down, false);
     }
 
     /// Preserve fractional vertical motion for camera input. A sidebar event
@@ -1204,7 +1660,11 @@ impl ApplicationHandler for App {
         #[cfg(target_os = "macos")]
         self.mouse.release(None);
         #[cfg(target_os = "ios")]
-        self.game.set_audio_active(false);
+        {
+            self.pointer_lock.on_lock_changed(false);
+            self.sync_ios_pointer_lock();
+            self.game.set_audio_active(false);
+        }
         self.visibility.suspended = true;
         self.update_visibility();
         // Android invalidates the native window when this callback returns.
@@ -1343,6 +1803,7 @@ impl ApplicationHandler for App {
             if let WindowEvent::ModifiersChanged(mods) = &event {
                 self.modifiers = mods.state();
             }
+            #[cfg(not(target_os = "ios"))]
             if let WindowEvent::KeyboardInput {
                 event: key,
                 is_synthetic: false,
@@ -1381,7 +1842,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.finished = true;
-                event_loop.exit();
+                self.exit_event_loop(event_loop);
             }
             WindowEvent::ScaleFactorChanged {
                 mut inner_size_writer,
@@ -1461,32 +1922,31 @@ impl ApplicationHandler for App {
                 if let Err(err) = self.render_frame() {
                     self.fail(event_loop, err);
                 } else if self.finished {
-                    event_loop.exit();
+                    self.exit_event_loop(event_loop);
                 }
             }
             _ => {}
         }
         #[cfg(target_os = "macos")]
         self.sync_mouse();
-        let edit_now = self.game.text_input_area();
-        if edit_now != editing
-            && let Some(window) = &self.window
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
+        self.sync_ime(editing);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        #[cfg(target_os = "ios")]
         {
-            window.set_ime_allowed(edit_now.is_some());
-            if let Some((left, top, width, height)) = edit_now
-                && let Some((x, y, w, h)) =
-                    crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+            if self.finished {
+                return;
+            }
+            let picked = self.poll_picked_path();
+            let input = self.drain_host_inputs();
+            if (picked || input)
+                && self.visibility.drawable()
+                && let Some(window) = self.window.as_ref()
             {
-                window.set_ime_cursor_area(
-                    winit::dpi::PhysicalPosition::new(
-                        (x + left as u32 * w / self.canvas.w as u32) as i32,
-                        (y + top as u32 * h / self.canvas.h as u32) as i32,
-                    ),
-                    PhysicalSize::new(
-                        width as u32 * w / self.canvas.w as u32,
-                        height as u32 * h / self.canvas.h as u32,
-                    ),
-                );
+                window.request_redraw();
             }
         }
     }
@@ -1508,7 +1968,42 @@ impl ApplicationHandler for App {
         if self.finished {
             return;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "ios")]
+        {
+            if crate::host_hooks::hardware_input_present() && self.game.is_mobile_hud() {
+                self.game.use_mouse();
+                if self.visibility.drawable()
+                    && let Some(window) = self.window.as_ref()
+                {
+                    window.request_redraw();
+                }
+            }
+            let picked = self.poll_picked_path();
+            let input = self.drain_host_inputs();
+            let long_press = if self.live_input() {
+                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
+                let actions = self.canvas_touch.poll_long_press(now_ms);
+                let fired = !actions.is_empty();
+                if fired {
+                    self.dispatch_canvas_touch_actions(actions, None);
+                }
+                fired
+            } else {
+                false
+            };
+            if (picked || input || long_press)
+                && self.visibility.drawable()
+                && let Some(window) = self.window.as_ref()
+            {
+                window.request_redraw();
+            }
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "ios"
+        )))]
         if self.poll_picked_path()
             && self.visibility.drawable()
             && let Some(window) = self.window.as_ref()
@@ -1541,7 +2036,19 @@ impl ApplicationHandler for App {
             return;
         }
 
+        #[cfg(target_os = "ios")]
+        let (draw, mut flow) = self.dispatch(self.visibility.host_available());
+        #[cfg(not(target_os = "ios"))]
         let (draw, flow) = self.dispatch(self.visibility.host_available());
+        #[cfg(target_os = "ios")]
+        if let Some(deadline_ms) = self.canvas_touch.long_press_deadline_ms() {
+            let deadline = self.canvas_touch_epoch + Duration::from_millis(deadline_ms);
+            flow = match flow {
+                ControlFlow::WaitUntil(existing) => ControlFlow::WaitUntil(existing.min(deadline)),
+                ControlFlow::Wait => ControlFlow::WaitUntil(deadline),
+                ControlFlow::Poll => ControlFlow::Poll,
+            };
+        }
         if draw {
             if !self.visibility.drawable() {
                 // An occluded window may never receive RedrawRequested.
@@ -1666,6 +2173,7 @@ fn live_window_logical(max_w: f64, max_h: f64) -> LogicalSize<f64> {
     LogicalSize::new(TARGET_W * scale, TARGET_H * scale)
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn fullscreen_key(key: PhysicalKey, mods: ModifiersState) -> bool {
     (key == PhysicalKey::Code(KeyCode::F11) && mods.is_empty())
         || (mods == ModifiersState::ALT
@@ -1682,6 +2190,136 @@ fn wheel_lines(delta: MouseScrollDelta) -> Option<f32> {
         _ => return None,
     };
     (lines != 0. && lines.is_finite()).then_some(lines)
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn modifiers_to_winit(mods: tactum::Modifiers) -> ModifiersState {
+    let mut state = ModifiersState::empty();
+    if mods.shift() {
+        state |= ModifiersState::SHIFT;
+    }
+    if mods.ctrl() {
+        state |= ModifiersState::CONTROL;
+    }
+    if mods.alt() {
+        state |= ModifiersState::ALT;
+    }
+    if mods.super_key() {
+        state |= ModifiersState::SUPER;
+    }
+    state
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn physical_key_to_winit(key: tactum::PhysicalKey) -> Option<KeyCode> {
+    use tactum::PhysicalKey as P;
+    Some(match key {
+        P::KeyA => KeyCode::KeyA,
+        P::KeyB => KeyCode::KeyB,
+        P::KeyC => KeyCode::KeyC,
+        P::KeyD => KeyCode::KeyD,
+        P::KeyE => KeyCode::KeyE,
+        P::KeyF => KeyCode::KeyF,
+        P::KeyG => KeyCode::KeyG,
+        P::KeyH => KeyCode::KeyH,
+        P::KeyI => KeyCode::KeyI,
+        P::KeyJ => KeyCode::KeyJ,
+        P::KeyK => KeyCode::KeyK,
+        P::KeyL => KeyCode::KeyL,
+        P::KeyM => KeyCode::KeyM,
+        P::KeyN => KeyCode::KeyN,
+        P::KeyO => KeyCode::KeyO,
+        P::KeyP => KeyCode::KeyP,
+        P::KeyQ => KeyCode::KeyQ,
+        P::KeyR => KeyCode::KeyR,
+        P::KeyS => KeyCode::KeyS,
+        P::KeyT => KeyCode::KeyT,
+        P::KeyU => KeyCode::KeyU,
+        P::KeyV => KeyCode::KeyV,
+        P::KeyW => KeyCode::KeyW,
+        P::KeyX => KeyCode::KeyX,
+        P::KeyY => KeyCode::KeyY,
+        P::KeyZ => KeyCode::KeyZ,
+        P::Digit0 => KeyCode::Digit0,
+        P::Digit1 => KeyCode::Digit1,
+        P::Digit2 => KeyCode::Digit2,
+        P::Digit3 => KeyCode::Digit3,
+        P::Digit4 => KeyCode::Digit4,
+        P::Digit5 => KeyCode::Digit5,
+        P::Digit6 => KeyCode::Digit6,
+        P::Digit7 => KeyCode::Digit7,
+        P::Digit8 => KeyCode::Digit8,
+        P::Digit9 => KeyCode::Digit9,
+        P::Enter => KeyCode::Enter,
+        P::Escape => KeyCode::Escape,
+        P::Backspace => KeyCode::Backspace,
+        P::Tab => KeyCode::Tab,
+        P::Space => KeyCode::Space,
+        P::Minus => KeyCode::Minus,
+        P::Equal => KeyCode::Equal,
+        P::BracketLeft => KeyCode::BracketLeft,
+        P::BracketRight => KeyCode::BracketRight,
+        P::Backslash => KeyCode::Backslash,
+        P::Semicolon => KeyCode::Semicolon,
+        P::Quote => KeyCode::Quote,
+        P::Backquote => KeyCode::Backquote,
+        P::Comma => KeyCode::Comma,
+        P::Period => KeyCode::Period,
+        P::Slash => KeyCode::Slash,
+        P::CapsLock => KeyCode::CapsLock,
+        P::F1 => KeyCode::F1,
+        P::F2 => KeyCode::F2,
+        P::F3 => KeyCode::F3,
+        P::F4 => KeyCode::F4,
+        P::F5 => KeyCode::F5,
+        P::F6 => KeyCode::F6,
+        P::F7 => KeyCode::F7,
+        P::F8 => KeyCode::F8,
+        P::F9 => KeyCode::F9,
+        P::F10 => KeyCode::F10,
+        P::F11 => KeyCode::F11,
+        P::F12 => KeyCode::F12,
+        P::F13 => KeyCode::F13,
+        P::F14 => KeyCode::F14,
+        P::F15 => KeyCode::F15,
+        P::F16 => KeyCode::F16,
+        P::F17 => KeyCode::F17,
+        P::F18 => KeyCode::F18,
+        P::F19 => KeyCode::F19,
+        P::F20 => KeyCode::F20,
+        P::PrintScreen => KeyCode::PrintScreen,
+        P::ScrollLock => KeyCode::ScrollLock,
+        P::Pause => KeyCode::Pause,
+        P::Insert => KeyCode::Insert,
+        P::Home => KeyCode::Home,
+        P::PageUp => KeyCode::PageUp,
+        P::Delete => KeyCode::Delete,
+        P::End => KeyCode::End,
+        P::PageDown => KeyCode::PageDown,
+        P::ArrowRight => KeyCode::ArrowRight,
+        P::ArrowLeft => KeyCode::ArrowLeft,
+        P::ArrowDown => KeyCode::ArrowDown,
+        P::ArrowUp => KeyCode::ArrowUp,
+        P::NumLock => KeyCode::NumLock,
+        P::NumpadDivide => KeyCode::NumpadDivide,
+        P::NumpadMultiply => KeyCode::NumpadMultiply,
+        P::NumpadSubtract => KeyCode::NumpadSubtract,
+        P::NumpadAdd => KeyCode::NumpadAdd,
+        P::NumpadEnter => KeyCode::NumpadEnter,
+        P::Numpad0 => KeyCode::Numpad0,
+        P::Numpad1 => KeyCode::Numpad1,
+        P::Numpad2 => KeyCode::Numpad2,
+        P::Numpad3 => KeyCode::Numpad3,
+        P::Numpad4 => KeyCode::Numpad4,
+        P::Numpad5 => KeyCode::Numpad5,
+        P::Numpad6 => KeyCode::Numpad6,
+        P::Numpad7 => KeyCode::Numpad7,
+        P::Numpad8 => KeyCode::Numpad8,
+        P::Numpad9 => KeyCode::Numpad9,
+        P::NumpadDecimal => KeyCode::NumpadDecimal,
+        P::NumpadEqual => KeyCode::NumpadEqual,
+        _ => return None,
+    })
 }
 
 pub(crate) fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {

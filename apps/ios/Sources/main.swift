@@ -135,5 +135,6 @@ FontResolver.configureEnvironment()
 if ProcessInfo.processInfo.environment["RERA21_AUDIO"] != "silent" {
     AudioSessionManager.shared.configure()
 }
+IPadInputController.shared.detectInitialHardwareInput()
 
 rera21_ios_main()

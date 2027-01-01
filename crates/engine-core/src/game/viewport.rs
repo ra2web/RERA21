@@ -467,6 +467,11 @@ impl Game {
         let next = (previous * ratio).clamp(f64::from(MIN_ZOOM) / 100., f64::from(MAX_ZOOM) / 100.);
         self.reframe(next, Some(anchor));
     }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_zoom(&mut self, ratio: f64, anchor: (i32, i32)) {
+        self.touch_zoom(ratio, anchor);
+    }
 }
 
 #[cfg(test)]

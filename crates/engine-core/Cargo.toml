@@ -14,6 +14,7 @@ name = "rera21_engine_core"
 
 [dependencies]
 rera21-client = { path = "../client" }
+tactum = "0.1"
 web-time = "1.1"
 rera21-assets = { path = "../assets" }
 rera21-media = { path = "../media" }

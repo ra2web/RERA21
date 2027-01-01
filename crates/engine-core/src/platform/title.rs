@@ -71,27 +71,15 @@ impl Title {
         None
     }
 
-    pub(super) fn handle(
+    pub(super) fn handle_pointer_press(
         &mut self,
-        event: &WindowEvent,
         cursor: Option<(f64, f64)>,
         surface: (u32, u32),
     ) -> bool {
-        let point = match event {
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => cursor,
-            WindowEvent::Touch(touch) if touch.phase == winit::event::TouchPhase::Ended => {
-                Some((touch.location.x, touch.location.y))
-            }
-            _ => None,
-        };
         if let Self::Visible {
             notice, end, dirty, ..
         } = self
-            && let Some((x, y)) = point
+            && let Some((x, y)) = cursor
             && let Some(at) = super::logical(surface.0, surface.1, x, y)
             && let Some(link) = crate::menu::title::contact_at(at)
         {
@@ -100,37 +88,52 @@ impl Title {
             *dirty = true;
             return true;
         }
-        let skip = match event {
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } => {
-                event.state == ElementState::Pressed
-                    && !event.repeat
-                    && matches!(
-                        event.physical_key,
-                        PhysicalKey::Code(
-                            KeyCode::Escape
-                                | KeyCode::Space
-                                | KeyCode::Enter
-                                | KeyCode::NumpadEnter
-                        )
-                    )
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => true,
-            WindowEvent::Touch(touch) => touch.phase == winit::event::TouchPhase::Ended,
-            _ => false,
-        };
-        if skip && let Self::Visible { start, end, .. } = self {
+        if let Self::Visible { start, end, .. } = self {
             *end = *start;
             return true;
         }
         false
+    }
+
+    pub(super) fn handle_key_press(&mut self, code: KeyCode) -> bool {
+        if matches!(
+            code,
+            KeyCode::Escape | KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter
+        ) && let Self::Visible { start, end, .. } = self
+        {
+            *end = *start;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn handle(
+        &mut self,
+        event: &WindowEvent,
+        cursor: Option<(f64, f64)>,
+        surface: (u32, u32),
+    ) -> bool {
+        match event {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => self.handle_pointer_press(cursor, surface),
+            WindowEvent::Touch(touch) if touch.phase == winit::event::TouchPhase::Ended => {
+                self.handle_pointer_press(Some((touch.location.x, touch.location.y)), surface)
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed && !event.repeat => {
+                match event.physical_key {
+                    PhysicalKey::Code(code) => self.handle_key_press(code),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 }
 

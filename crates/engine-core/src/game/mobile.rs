@@ -332,10 +332,29 @@ impl Game {
     }
 
     pub(crate) fn use_mouse(&mut self) {
-        if !cfg!(any(target_os = "ios", target_os = "android")) && self.mobile.is_some() {
+        if !cfg!(target_os = "android") && self.mobile.is_some() {
             self.cancel_contacts();
             self.mobile = None;
         }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_on_field(&self, pt: (i32, i32)) -> bool {
+        self.battle_surface()
+            && !self.hud.paused
+            && !self.mission_locked()
+            && self.viewport.field.contains(pt)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_pan(&mut self, from: (i32, i32), to: (i32, i32)) {
+        if self.hud.paused || self.mission_locked() {
+            return;
+        }
+        let field = self.viewport.field;
+        let (x, y) = field.point(from);
+        let (x1, y1) = field.point(to);
+        self.pan_cam(x - x1, y - y1);
     }
 
     pub(super) fn reset_controls(&mut self) {

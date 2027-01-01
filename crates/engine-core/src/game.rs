@@ -106,6 +106,8 @@ pub struct Game {
     pub(crate) display: crate::display::DisplayState,
     viewport: viewport::Viewport,
     mobile: Option<Box<mobile::Controls>>,
+    #[cfg(target_os = "ios")]
+    input_source: tactum::InputSource,
     pub quit: bool,
     pub(crate) asset_page: Option<Box<Page>>,
     audio: crate::audio::Audio,
@@ -380,7 +382,18 @@ impl Game {
             lan_panel: Default::default(),
             display: crate::display::DisplayState::load(),
             viewport: viewport::Viewport::default(),
-            mobile: cfg!(any(target_os = "ios", target_os = "android")).then(Box::default),
+            #[cfg(target_os = "ios")]
+            mobile: (!crate::host_hooks::hardware_input_present()).then(Box::default),
+            #[cfg(target_os = "android")]
+            mobile: Some(Box::default()),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            mobile: None,
+            #[cfg(target_os = "ios")]
+            input_source: if crate::host_hooks::hardware_input_present() {
+                tactum::InputSource::Pointer
+            } else {
+                tactum::InputSource::Touch
+            },
             quit: false,
             asset_page,
             intro_pending: menu.is_some(),
@@ -565,6 +578,76 @@ impl Game {
         self.pointer_modifiers(false, false, false);
         self.input.hover = (-1, -1);
         self.body_hit = None;
+    }
+
+    /// Clear hover after a touch lift so releasing near a screen edge does not
+    /// trigger persistent desktop edge scrolling.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn is_mobile_hud(&self) -> bool {
+        self.mobile.is_some()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn set_input_source(&mut self, source: tactum::InputSource) {
+        self.input_source = source;
+        if source == tactum::InputSource::Touch {
+            self.mouse_scroll.stop();
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn clear_canvas_touch_hover(&mut self) {
+        self.hover = None;
+        self.mouse_scroll.stop();
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn canvas_touch_zone(&self, x: i32, y: i32) -> tactum::TouchZone {
+        use tactum::TouchZone;
+        if self.results.is_some() || self.in_shell() || self.hud.menu {
+            return TouchZone::ScrollableUi;
+        }
+        match self.viewport.field.zone(x, y, self.hud.menu) {
+            PressOrigin::Field => {
+                if self.input.mode != crate::input::Mode::Normal {
+                    TouchZone::Aim
+                } else {
+                    TouchZone::Canvas
+                }
+            }
+            PressOrigin::Hud => {
+                if self.radar_spot(x, y).is_some() {
+                    TouchZone::Minimap
+                } else {
+                    TouchZone::VerticalScroll
+                }
+            }
+            PressOrigin::Bar => TouchZone::Static,
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn canvas_has_radar_action(&self, x: i32, y: i32) -> bool {
+        let Some(spot) = self.radar_spot(x, y) else {
+            return false;
+        };
+        self.radar_power(spot).is_some() || self.radar_order(spot).is_some()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn canvas_radar_pan(&mut self, x: i32, y: i32) -> bool {
+        let Some(spot) = self.radar_spot(x, y) else {
+            return false;
+        };
+        self.center_radar_spot(spot);
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn canvas_scroll(&mut self, lines: f32) {
+        if lines.is_finite() && lines != 0. {
+            self.wheel(lines);
+        }
     }
 
     /// A scripted right click is a complete down/up pair. Live input sends
@@ -2026,9 +2109,13 @@ impl Game {
         let (dx, dy) = match self.press_origin.as_mut() {
             Some(Capture::Right(drag)) => drag.step((x, y), &self.mouse_scroll),
             Some(_) => return,
-            // Touch hover previews a gesture. Only a mouse can pan by hovering.
+            // Touch hover previews a gesture. Only a mouse/trackpad can pan by hovering.
             None if self.mobile.is_some() => return,
             None => {
+                #[cfg(target_os = "ios")]
+                if self.input_source == tactum::InputSource::Touch {
+                    return;
+                }
                 let (limits, camera) = (self.cam_lim, self.cam);
                 self.mouse_scroll.step((x, y), dt_ms, |(dx, dy)| {
                     clamp_cam(limits, (camera.0 + dx, camera.1 + dy)) != camera

@@ -61,6 +61,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         updateTouchInsets(for: windowScene)
         if !postedResumedForScene {
             postedResumedForScene = true
+            IPadInputController.shared.setAppActive(true)
+            IPadInputController.shared.updateSystemGesturePreferences()
             NotificationCenter.default.post(
                 name: UIApplication.didBecomeActiveNotification,
                 object: UIApplication.shared
@@ -70,10 +72,30 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillResignActive(_ scene: UIScene) {
         postedResumedForScene = false
+        IPadInputController.shared.setAppActive(false)
+        IPadInputController.shared.resetTransientState()
         NotificationCenter.default.post(
             name: UIApplication.willResignActiveNotification,
             object: UIApplication.shared
         )
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !IPadInputController.shared.handlePressesBegan(presses, with: event) {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !IPadInputController.shared.handlePressesEnded(presses, with: event) {
+            super.pressesEnded(presses, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !IPadInputController.shared.handlePressesCancelled(presses, with: event) {
+            super.pressesCancelled(presses, with: event)
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
@@ -129,8 +151,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let rootView = winitWindow.rootViewController?.view {
             rootView.frame = bounds
             rootView.contentScaleFactor = windowScene.screen.scale
+            IPadInputController.shared.install(
+                on: rootView,
+                viewController: winitWindow.rootViewController,
+                windowScene: windowScene
+            )
         }
+        IPadInputController.shared.startKeyboardMonitoring()
+        IPadInputController.shared.startMouseMonitoring()
         winitWindow.makeKeyAndVisible()
+        IPadInputController.shared.updateSystemGesturePreferences()
         self.window = winitWindow
         updateTouchInsets(for: windowScene)
         NSLog(
@@ -144,6 +174,7 @@ public func rera21_ios_attach_view(_ uiViewPtr: UnsafeMutableRawPointer?) {
     guard let uiViewPtr else { return }
     let view = Unmanaged<UIView>.fromOpaque(uiViewPtr).takeUnretainedValue()
     view.isMultipleTouchEnabled = true
+    IPadInputController.shared.installIndirectTouchFilter(on: view)
     if let delegate = SceneDelegate.shared {
         delegate.attach(view: view)
     } else if let winitWindow = view.window {
