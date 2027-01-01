@@ -243,12 +243,15 @@ impl Layer {
         // Numbered expansions register from 99 down to 00. Cache and local
         // archives follow the masters. Wildcard groups use stable name order.
         self.mount_names(&["langmd.mix", "language.mix"])?;
-        let prefix = match self.profile {
-            ProfileId::Ra2 => "expand",
-            ProfileId::Yuri => "expandmd",
+        let prefixes: &[&str] = match self.profile {
+            ProfileId::Ra2 => &["expand"],
+            // Mental Omega keeps Yuri's profile but uses its own expansion family.
+            ProfileId::Yuri => &["expandmd", "expandmo"],
         };
-        for number in (0..=99).rev() {
-            self.mount_named(&format!("{prefix}{number:02}.mix"))?;
+        for prefix in prefixes {
+            for number in (0..=99).rev() {
+                self.mount_named(&format!("{prefix}{number:02}.mix"))?;
+            }
         }
         let names: BTreeSet<_> = self
             .by_name
@@ -267,7 +270,7 @@ impl Layer {
             "audiomd.mix",
             "audio.mix",
         ])?;
-        for family in ["ecache", "elocal"] {
+        for family in ["ecache", "elocal", "ecachemo", "elocalmo"] {
             for name in names.iter().filter(|n| n.starts_with(family)) {
                 self.mount_named(name)?;
             }
