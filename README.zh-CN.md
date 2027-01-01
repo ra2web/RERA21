@@ -135,6 +135,12 @@ cargo fetch --locked
 
 红警 2 和尤里资料片可使用独立的 ZIP。若尤里包已包含红警 2 基础文件，请在签名清单的 `yuri` 项设置 `includes_ra2` 为 `true`，默认值为 `false`。首次安装只需下载一次整合包，即可分别管理两个版本。已选定的本地红警 2 文件会优先使用。客户端检查清单签名、频道和有效期，再显示下载选项。玩家可使用预填地址，也可输入或粘贴自己的 HTTPS ZIP 直链，随时恢复默认。确认后才开始下载，不接受重定向。清单内的地址会按签名清单校验文件大小和 SHA-256。自定义地址会单独标明，客户端会检查大小上限和游戏文件是否匹配。请只使用可信来源。未配置清单时仍可手动从网址导入。
 
+### Mental Omega / 心灵终结资源
+
+Yuri profile 的 MOD 管理器也能识别心灵终结常用的 `expandmoXX.mix`、`ecachemoXX.mix`、`elocalmoXX.mix` 和 `mapsmo03.mix` 文件，并把它们按 Yuri 资料片资源处理。导入时请选择心灵终结的 MOD 目录或 ZIP，确认检测到 `Yuri` 后再启用它。
+
+该识别与资源挂载改动不等于完整移植 Windows 版 Ares/Mental Omega 客户端；依赖原生 DLL 注入或未实现扩展的功能仍可能不可用。
+
 详见[清单字段和签名格式](README.md#optional-download-catalog)。在已安装 Node.js 和 OpenSSL 的环境中，运行 `python3 tools/test-resource-catalog.py` 可使用临时密钥和合成 ZIP 做本机 HTTPS 测试。
 
 ## 可以用 RERA21 做商业游戏吗？
