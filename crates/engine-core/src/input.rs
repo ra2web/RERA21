@@ -679,6 +679,15 @@ impl Input {
         }
     }
 
+    fn is_emplacement_group(&self, session: &BattleSession) -> bool {
+        // Armed buildings share the fixed-gun cursor, not braced or bunkered vehicles.
+        self.selected.len() > 1
+            && self.selected.iter().all(|&id| {
+                session.fixed_fire(id) == Some(FixedFire::Emplacement)
+                    && session.structure_size(id).is_some()
+            })
+    }
+
     pub(crate) fn target_action(
         &self,
         t: &UnitDto,
@@ -885,11 +894,15 @@ impl Input {
                 crate::cursor::Icon::Select
             })
         } else if !civilian || session.inspectable(t.id) {
-            TargetAction::Inspect(if self.inspected == Some(t.id) {
-                crate::cursor::Icon::Arrow
-            } else {
-                crate::cursor::Icon::Select
-            })
+            TargetAction::Inspect(
+                if self.inspected == Some(t.id)
+                    || self.is_hostile(t.side) && self.is_emplacement_group(session)
+                {
+                    crate::cursor::Icon::Arrow
+                } else {
+                    crate::cursor::Icon::Select
+                },
+            )
         } else if session.mobile_selection(ids) {
             TargetAction::Beside
         } else {
@@ -973,6 +986,9 @@ impl Input {
                         _ => {}
                     }
                 }
+                if self.is_hostile(t.side) && self.is_emplacement_group(session) {
+                    return Some(NoAction);
+                }
                 return Some(Blocked);
             }
             let Some((x, y)) = cell else {
@@ -991,6 +1007,7 @@ impl Input {
             return Some(match session.ground_attack_reach(ids, x, y) {
                 Some(near) => Ground(x, y, near),
                 None if session.can_gather(ids, x, y) => Gather(x, y),
+                None if self.is_emplacement_group(session) => NoAction,
                 None => match ids.as_slice() {
                     [id] if matches!(
                         session.fixed_fire(*id),
