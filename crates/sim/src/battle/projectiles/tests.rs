@@ -2534,9 +2534,9 @@ fn check_underpass_fire(sentry: bool) {
     assert!(b.has_clear_shot(0, 1, gun));
     assert!(b.set_unit_on_bridge(2, true));
     assert!(!b.has_clear_shot(0, 1, gun));
-    assert!(!b.clear_from(4, 4, false, 1, gun));
-    assert!(!b.clear_to_cell(4, 5, false, (4, 4), gun));
-    assert!(b.clear_from(4, 5, true, 1, gun));
+    assert!(!b.clear_from(0, [4 * 256, 4 * 256, 0], false, 1, gun));
+    assert!(!b.clear_to_cell([4 * 256, 5 * 256, 0], false, (4, 4), gun));
+    assert!(b.clear_from(0, [4 * 256, 5 * 256, 0], true, 1, gun));
     assert!(b.has_clear_shot(0, 1, Ballistics::default()));
     let before = hp(&b, 2);
     if sentry {
@@ -6212,6 +6212,138 @@ fn fire_stream_blocks_other_slot_without_consuming_it_or_erasing_live_drops() {
     assert!(!b.stream_blocks_weapon(0, 1));
 }
 
+/// A shooter and a target with 500 hit points, both at a spot of their cell,
+/// and walls. The shooter has the order to attack.
+fn attack_past_wall(
+    shooter: (Unit, u8),
+    target: (Unit, u8),
+    walls: &[(i32, i32)],
+    gun: Ballistics,
+) -> Battle {
+    let foe = Unit {
+        hp: 500,
+        ..target.0
+    };
+    let mut b = Battle::new(12, 12, vec![shooter.0, foe], open_map(12, 12));
+    let mut grid = crate::map::terrain::Grid::default();
+    grid.resize(12, 12);
+    for &(x, y) in walls {
+        assert!(grid.set_wall(x, y, 1000));
+    }
+    assert!(b.bind_terrain(grid));
+    let idle = UnitSpec {
+        speed: 4,
+        ..unarmed()
+    };
+    assert!(b.configure(1, gunner(10, 30)));
+    assert!(b.configure(2, idle));
+    assert!(b.configure_ballistics(1, gun, Ballistics::default()));
+    for (unit, spot) in [shooter, target] {
+        if unit.kind == KIND_INFANTRY {
+            assert!(b.configure_locomotor(unit.id, crate::battle::LocomotorKind::Foot));
+            assert!(b.configure_motion(unit.id, 65));
+            assert!(b.set_unit_sub_cell(unit.id, spot));
+        }
+    }
+    b.attack(&[1], 2);
+    b
+}
+
+fn wall_hp(b: &Battle, (x, y): (i32, i32)) -> u16 {
+    b.terrain_grid().unwrap().get(x, y).unwrap().wall_hp
+}
+
+/// Steps until the target or the wall is hit.
+fn first_contact(b: &mut Battle, wall: (i32, i32)) {
+    for _ in 0..300 {
+        b.tick();
+        if hp(b, 2) < 500 || wall_hp(b, wall) < 1000 {
+            return;
+        }
+    }
+    panic!("no hit");
+}
+
+fn rifle() -> Ballistics {
+    Ballistics {
+        inviso: true,
+        subject_to_walls: true,
+        ..instant_burst(1, [0; 7], [0; 16])
+    }
+}
+
+/// The wall runs east from the cell next to the shooter. The target stands
+/// behind it, three cells east and two cells south. From the northern corner
+/// of the cell the end of the wall is in the way. From a southern corner it is not.
+#[test]
+fn a_soldier_at_the_end_of_a_wall_walks_only_if_his_corner_has_no_clear_shot() {
+    let walls: Vec<_> = (3..8).map(|x| (x, 2)).collect();
+    for (spot, in_place) in [(2, false), (3, true), (4, true)] {
+        let mut b = attack_past_wall(
+            (u(1, SIDE_PLAYER, KIND_INFANTRY, 2, 2), spot),
+            (u(2, SIDE_ENEMY, KIND_INFANTRY, 5, 4), 2),
+            &walls,
+            rifle(),
+        );
+        first_contact(&mut b, walls[0]);
+        assert!(hp(&b, 2) < 500);
+        let place = (b.units()[0].x, b.units()[0].y);
+        assert_eq!(place == (2, 2), in_place, "spot {spot} fires at {place:?}");
+    }
+}
+
+/// A warhead that breaks walls may fire at a target behind one. A bolt is
+/// invisible and reaches the target, a shell hits the wall.
+#[test]
+fn a_bolt_passes_the_wall_that_stops_a_shell() {
+    let shell = Ballistics {
+        subject_to_walls: true,
+        gravity: 6,
+        speed_256: 40,
+        ..arc_burst(1, [0; 7])
+    };
+    for (gun, passes) in [(rifle(), true), (shell, false)] {
+        let mut b = attack_past_wall(
+            (u(1, SIDE_PLAYER, KIND_TANK, 2, 2), 0),
+            (u(2, SIDE_ENEMY, KIND_INFANTRY, 6, 2), 2),
+            &[(4, 1), (4, 2), (4, 3)],
+            Ballistics { wall: true, ..gun },
+        );
+        first_contact(&mut b, (4, 2));
+        assert_eq!(
+            (hp(&b, 2) < 500, wall_hp(&b, (4, 2)) < 1000),
+            (passes, !passes)
+        );
+    }
+}
+
+/// The check before the shot looks at one point for each cell and misses the
+/// corner of the wall at 2,3. The shell flies through it. The wall at 1,3 is
+/// next to the line.
+#[test]
+fn a_shell_hits_the_corner_of_a_wall_on_its_line() {
+    let shell = Ballistics {
+        subject_to_walls: true,
+        wall: true,
+        gravity: 6,
+        speed_256: 40,
+        ..arc_burst(1, [0; 7])
+    };
+    for (wall, passes) in [((2, 3), false), ((1, 3), true)] {
+        let mut b = attack_past_wall(
+            (u(1, SIDE_PLAYER, KIND_TANK, 2, 2), 0),
+            (u(2, SIDE_ENEMY, KIND_INFANTRY, 3, 4), 2),
+            &[wall],
+            shell,
+        );
+        first_contact(&mut b, wall);
+        assert_eq!(
+            (hp(&b, 2) < 500, wall_hp(&b, wall) < 1000),
+            (passes, !passes)
+        );
+    }
+}
+
 #[test]
 fn downhill_shot_clears_the_same_wall_during_aim_and_impact() {
     use crate::map::terrain::Grid;
@@ -6242,10 +6374,13 @@ fn downhill_shot_clears_the_same_wall_during_aim_and_impact() {
         assert!(b.configure_ballistics(1, gun, Ballistics::default()));
         assert_eq!(b.has_clear_shot(0, 1, gun), can_hit);
         assert_eq!(
-            b.first_wall_on_path(4, 1, 0, 0),
-            (!can_hit).then_some((1, 0))
+            b.wall_contact([4 * 256, 256, 0], [0; 3], Some(40)),
+            (!can_hit).then_some([1, 0])
         );
-        assert_eq!(b.first_wall_on_path(4, 1, 1, 0), Some((1, 0)));
+        assert_eq!(
+            b.wall_contact([4 * 256, 256, 0], [256, 0, 0], None),
+            Some([1, 0])
+        );
         if can_hit {
             let hp = b.units[1].hp;
             b.attack(&[1], 2);

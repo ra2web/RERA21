@@ -254,14 +254,14 @@ impl Battle {
         if !gun.subject_to_cliffs && !gun.subject_to_walls {
             return true;
         }
-        let u = self.units[ui];
         let m = &a.motion;
-        let from = if a.move_cooldown != 0 && self.is_ground_drive(ui) {
-            (i32::from(m.from_x), i32::from(m.from_y), m.from_bridge)
+        let (from, deck) = if a.move_cooldown != 0 && self.is_ground_drive(ui) {
+            let cell = [m.from_x, m.from_y].map(|n| i32::from(n) * 256);
+            ([cell[0], cell[1], 0], m.from_bridge)
         } else {
-            (u.x, u.y, self.unit_on_bridge(u.id))
+            (origin, self.unit_on_bridge(self.units[ui].id))
         };
-        self.clear_to_cell(from.0, from.1, from.2, (x, y), gun)
+        self.clear_to_cell(from, deck, (x, y), gun)
     }
 
     pub(super) fn has_scenery(&self, x: i32, y: i32) -> bool {

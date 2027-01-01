@@ -1623,7 +1623,7 @@ impl Battle {
             [tracer.tx, tracer.ty] = start;
         }
 
-        // SubjectToWalls: clip path onto the first living wall; detonate there.
+        // SubjectToWalls: a wall on the way ends the flight and takes the hit.
         let deck = if ti.is_none() && area_deck.is_none() && drop_ceiling.is_none() {
             self.terrain_grid()
                 .and_then(|grid| grid.get(aim_x, aim_y))
@@ -1642,7 +1642,16 @@ impl Battle {
         let mut flight_aim_y = aim_y;
         if drop_ceiling.is_none()
             && impact.subject_to_walls
-            && let Some((wx, wy)) = self.first_wall_on_path(from_x, from_y, aim_x, aim_y)
+            && let Some([wx, wy]) = self.wall_contact(
+                self.weapon_origin(ai, ballistics.cell_rangefinding),
+                match ti {
+                    Some(i) if !impact.inaccurate && impact.flak_scatter_256 == 0 => {
+                        self.shot_target(ai, i)
+                    }
+                    _ => scattered.unwrap_or([aim_x * 256, aim_y * 256, 0]),
+                },
+                (!ballistics.inviso).then_some(ballistics.speed_256),
+            )
         {
             flight_aim_x = wx;
             flight_aim_y = wy;

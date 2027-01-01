@@ -103,7 +103,11 @@ impl Battle {
             ImpactCollision::None
         };
         if split.subject_to_walls
-            && let Some((wx, wy)) = self.first_wall_on_path(x, y, tx, ty)
+            && let Some([wx, wy]) = self.wall_contact(
+                [x * 256, y * 256, 0],
+                [tx * 256, ty * 256, 0],
+                (!split.inviso).then_some(256),
+            )
         {
             (to, tx, ty) = (0, wx, wy);
             collision = ImpactCollision::Wall;
