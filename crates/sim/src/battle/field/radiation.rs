@@ -162,6 +162,8 @@ pub(super) struct Radiation {
     site_verses: [i32; 11],
     /// Warhead `Radiation=yes` — when set, techno ImmuneToRadiation skips the dose.
     site_radiation: bool,
+    /// Warhead `PenetratesBunker=yes`: the dose reaches a vehicle in a bunker.
+    site_penetrates_bunker: bool,
 }
 
 impl Default for Radiation {
@@ -179,6 +181,7 @@ impl Default for Radiation {
             merge_buf: Vec::new(),
             site_verses: [1000; 11],
             site_radiation: true,
+            site_penetrates_bunker: false,
         };
         rad.sites.reserve(SITE_RESERVE);
         rad.levels.reserve(LEVEL_RESERVE);
@@ -194,10 +197,16 @@ impl Radiation {
         self.rules = rules;
     }
 
-    /// Bind map `RadSiteWarhead` verses / Radiation flag for periodic cell damage.
-    pub(super) fn set_site_warhead(&mut self, verses: [i32; 11], radiation: bool) {
+    /// Bind map `RadSiteWarhead` verses and flags for periodic cell damage.
+    pub(super) fn set_site_warhead(
+        &mut self,
+        verses: [i32; 11],
+        radiation: bool,
+        penetrates_bunker: bool,
+    ) {
         self.site_verses = verses;
         self.site_radiation = radiation;
+        self.site_penetrates_bunker = penetrates_bunker;
     }
 
     pub(super) fn set_immune(&mut self, id: u32, immune: bool) {
@@ -550,14 +559,20 @@ impl Battle {
         self.field.radiation.set_rules(rules);
     }
 
-    /// Bind map `RadSiteWarhead` verses (millipercent) and `Radiation` flag.
-    ///
-    /// Bind site-warhead verses (millipercent) and `Radiation` flag for cell doses.
+    /// Bind map `RadSiteWarhead` verses (millipercent), `Radiation` and
+    /// `PenetratesBunker` for cell doses.
     ///
     /// Each dose scales by armor index, then veteran STRONGER and crate armor,
     /// truncating once. ImmuneToRadiation skips when `radiation` is set.
-    pub fn set_rad_site_warhead(&mut self, verses: [i32; 11], radiation: bool) {
-        self.field.radiation.set_site_warhead(verses, radiation);
+    pub fn set_rad_site_warhead(
+        &mut self,
+        verses: [i32; 11],
+        radiation: bool,
+        penetrates_bunker: bool,
+    ) {
+        self.field
+            .radiation
+            .set_site_warhead(verses, radiation, penetrates_bunker);
     }
 
     /// Mark a living unit as immune / susceptible to radiation.
@@ -845,6 +860,7 @@ impl Battle {
         let rules = self.field.radiation.rules;
         let site_radiation = self.field.radiation.site_radiation;
         let site_verses = self.field.radiation.site_verses;
+        let penetrates = self.field.radiation.site_penetrates_bunker;
         for ui in 0..self.units.len() {
             let u = self.units[ui];
             if u.hp <= 0
@@ -856,7 +872,10 @@ impl Battle {
             }
             let [x, y, _] = self.object_center_256(ui);
             let level = self.rad_level_at((x + 128).div_euclid(256), (y + 128).div_euclid(256));
-            if level == 0 || (site_radiation && self.field.radiation.is_immune(u.id)) {
+            if level == 0
+                || (site_radiation && self.field.radiation.is_immune(u.id))
+                || self.bunker_spares(ui, penetrates)
+            {
                 continue;
             }
             let armor = self.agents[ui]

@@ -387,7 +387,7 @@ fn map_bearings_pick_clockwise_flash_and_counterclockwise_missile() {
 
 fn flight(gravity: f64) -> Round {
     Round {
-        side: 0,
+        owner: 0.into(),
         slot: 0,
         sampled: false,
         pending_launch: false,
@@ -736,4 +736,91 @@ fn trailers_require_authored_art_and_expire_on_sim_ticks() {
     assert_eq!(seg.alpha(90_000), 239);
     assert_eq!(seg.alpha(90_014), 15);
     assert_eq!(seg.alpha(90_015), 0);
+}
+
+/// The colours of all rounds in a mission in which two computer houses share
+/// side 1, and the number of shots from cells that the player has not explored.
+fn mission_round_inks(shroud: bool) -> (std::collections::BTreeMap<u32, [u8; 3]>, usize) {
+    use rera21_match::battle::{BattleResponse, BattleSession};
+    use serde_json::json;
+    let rules = Ini::parse(
+        b"[Countries]\n0=West\n1=East\n\
+          [Colors]\nLightGold=25,255,255\nGreen=104,241,195\nPurple=201,201,189\n\
+          [General]\nV3RocketType=ROCKET\nV3RocketDamage=1\nV3RocketAltitude=768\n\
+          V3RocketTurnRate=0.05\nV3RocketAcceleration=0.4\nV3RocketBodyLength=256\n\
+          [CombatDamage]\nV3Warhead=Heat\n\
+          [VehicleTypes]\n0=RACK\n1=GUN\n2=PLATE\n[AircraftTypes]\n0=ROCKET\n\
+          [PLATE]\nStrength=9000\nSight=3\n\
+          [RACK]\nStrength=300\nSight=8\nPrimary=Launch\nSpawns=ROCKET\nSpawnsNumber=1\n\
+          SpawnRegenRate=20\n\
+          [ROCKET]\nMissileSpawn=yes\nStrength=50\nSpeed=20\nROT=4\n\
+          [Launch]\nRevealOnFire=no\nDamage=1\nRange=10\nROF=60\nSpawner=yes\nWarhead=Heat\nProjectile=Hidden\n\
+          [Hidden]\nInviso=yes\n\
+          [GUN]\nStrength=300\nSight=8\nPrimary=Mortar\n\
+          [Mortar]\nRevealOnFire=no\nDamage=1\nRange=10\nROF=60\nSpeed=20\nWarhead=Heat\nProjectile=Shell\n\
+          [Shell]\nArcing=yes\nImage=BOMB\n\
+          [Heat]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+    )
+    .unwrap();
+    let map = Ini::parse(
+        b"[Basic]\nPlayer=Local\n[Houses]\n0=Local\n1=First\n2=Second\n\
+          [Local]\nCountry=West\nPlayerControl=yes\n\
+          [First]\nCountry=East\nColor=Green\nAllies=First,Second\n\
+          [Second]\nCountry=East\nColor=Purple\nAllies=First,Second\n",
+    )
+    .unwrap();
+    let sections = |ini: &Ini| -> serde_json::Value {
+        ini.sections()
+            .map(|(name, entries)| (name.to_owned(), json!(entries)))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let unit = |id: u32, side: u8, x: i32, y: i32| json!({"id": id, "side": side, "kind": 1, "x": x, "y": y, "hp": 300});
+    let mut session = BattleSession::new();
+    let mut handle = |request: serde_json::Value| {
+        let state = session.handle(&serde_json::to_vec(&request).unwrap());
+        assert!(matches!(state, BattleResponse::State { .. }), "{state:?}");
+        state
+    };
+    let mut state = handle(json!({
+        "op": "start", "profileId": "yuri", "width": 20, "height": 20, "blocked": [],
+        "campaign": true, "shroud": shroud, "scenario": sections(&map), "rules": sections(&rules),
+        "types": {"1": "PLATE", "2": "RACK", "3": "RACK", "4": "GUN"},
+        "owners": {"1": "Local", "2": "First", "3": "Second", "4": "First"},
+        "units": [unit(1, 0, 10, 10), unit(2, 1, 4, 10), unit(3, 1, 16, 10), unit(4, 1, 10, 4)]
+    }));
+    let (_root, lib) = crate::art::building::tests::bib_fixture_lib(&[]);
+    let cells = (0..400).map(|i| (i % 20, i / 20, 0, 0)).collect();
+    let land = crate::terrain::test_terrain_with_map(20, 20, [0, 0, 20, 20], cells);
+    let mut art = Art::bare_beams_with_art_ini(Ini::parse(b"[BOMB]\nVoxel=yes\n").unwrap());
+    art.rules = rules;
+    art.palette = Some(Palette {
+        colors: [[0; 3]; 256],
+    });
+    art.bind_campaign_colors(&map, &session);
+    let (mut seen, mut covered) = (std::collections::BTreeMap::new(), 0);
+    for _ in 0..200 {
+        let next = session.handle(br#"{"op":"step","ticks":1}"#);
+        let batch = session.round_batch();
+        covered += batch.masked_launches().count();
+        crate::scene::accept_effects(&mut art, &lib, &land, &next, Some(&state), batch);
+        state = next;
+        for round in &art.effects.rounds.flying {
+            let paint = round.owner.paint(&art);
+            seen.insert(round.id, art.house_palettes[paint.0].colors[16]);
+        }
+    }
+    (seen, covered)
+}
+
+#[test]
+fn rockets_have_the_color_of_their_house_and_shells_have_their_own() {
+    let ink = |hsv| crate::art::house_ramp::ramp(hsv).unwrap()[0];
+    let expected = [(2, "104,241,195"), (3, "201,201,189"), (4, "25,255,255")];
+    let expected = expected.map(|(id, hsv)| (id, ink(hsv))).into();
+    let (open, covered) = mission_round_inks(false);
+    assert_eq!((&open, covered), (&expected, 0));
+    let (shrouded, covered) = mission_round_inks(true);
+    assert_eq!(shrouded, expected);
+    assert!(covered > 0);
 }

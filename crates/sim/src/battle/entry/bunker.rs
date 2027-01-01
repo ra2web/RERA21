@@ -2,9 +2,14 @@
 //! The structure supplies the apron, wall animation and firing modifiers.
 use super::{Battle, Order, TICKS_PER_SECOND};
 use crate::battle::{
-    CombatVisualKind, MOBILITY_LAND,
+    Agent, CombatVisualKind, KIND_BASE, MOBILITY_LAND,
+    abilities::UnitAbility,
     turret::{YAW_CIRCLE, turn_toward, yaw32_from_delta},
 };
+
+/// Shortest authored range that reaches a vehicle behind the walls. Weapons
+/// for close combat cannot be aimed at it.
+const SHELTER_REACH: i32 = 384;
 
 /// A vehicle drawn between the walls of a tank bunker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +59,75 @@ pub(super) struct Departure {
 }
 
 impl Battle {
+    /// The other half of an occupied bunker: the vehicle of a structure, or
+    /// the structure around a vehicle.
+    pub(in crate::battle) fn berth_peer(&self, ui: usize) -> Option<usize> {
+        if !self.has_berth_tracks() {
+            return None;
+        }
+        let peer = self.agents[ui].quarters.as_ref()?.berth_partner?;
+        self.index_of(peer).filter(|&i| self.units[i].hp > 0)
+    }
+
+    /// The structure in the way of a shell aimed at `ui`: the target itself or
+    /// the bunker around it. Such a target never moves away from its centre.
+    pub(in crate::battle) fn struck_foundation(&self, ui: usize) -> Option<usize> {
+        if self.units[ui].kind == KIND_BASE {
+            Some(ui)
+        } else {
+            self.berth_peer(ui)
+        }
+    }
+
+    /// A bunker and the vehicle inside stand on the same spot, and a warhead
+    /// damages only one of them. The walls stop all warheads except those that
+    /// penetrate a bunker. Either half takes full damage once the other is lost.
+    pub(in crate::battle) fn bunker_spares(&self, ui: usize, penetrates: bool) -> bool {
+        self.berth_peer(ui).is_some() && penetrates == (self.units[ui].kind == KIND_BASE)
+    }
+
+    /// Close combat, gas and explosives planted by hand do not work against a
+    /// vehicle in a bunker.
+    pub(in crate::battle) fn bunker_bars_weapon(
+        &self,
+        ti: usize,
+        (traits, attacker): (&UnitAbility, &Agent),
+        slot: u8,
+        range_256: i32,
+    ) -> bool {
+        self.bunker_vehicle_link(ti).is_some()
+            && (range_256 < SHELTER_REACH
+                || attacker.ballistics[usize::from(slot)].sabotage_cursor
+                || traits.psychedelic_slots & (1 << slot) != 0)
+    }
+
+    /// The infantryman would plant explosives on this vehicle if it stood in
+    /// the open. A click inspects the vehicle instead of being refused.
+    pub(in crate::battle) fn bunker_stops_planter(&self, ui: usize, ti: usize) -> bool {
+        self.bunker_vehicle_link(ti).is_some()
+            && self.candidate_weapon(ui, ti).is_some_and(|(slot, _, _)| {
+                self.agents[ui].ballistics[usize::from(slot)].sabotage_cursor
+            })
+    }
+
+    /// Temporal and lifting beams and airstrike markers work on the bunker
+    /// when they are aimed at the vehicle inside.
+    pub(in crate::battle) fn claims_bunker(&self, ui: usize) -> bool {
+        let id = self.units[ui].id;
+        let [primary, secondary] = [0, 1].map(|slot| self.warhead_effects(id, slot));
+        primary.temporal
+            || secondary.temporal
+            || primary.is_locomotor
+            || self.agents[ui].ballistics.iter().any(|gun| gun.designate)
+    }
+
+    /// The object that an attack on `target` is directed at.
+    pub(in crate::battle) fn attack_subject(&self, ui: usize, target: u32) -> u32 {
+        self.bunker_host(target)
+            .filter(|_| self.claims_bunker(ui))
+            .unwrap_or(target)
+    }
+
     pub(super) fn bunker_goal(&self, ui: usize, ti: usize) -> (i32, i32) {
         let (u, b) = (self.units[ui], self.units[ti]);
         let (w, h) = self.footprint(b.id).map_or((1, 1), |f| (f.w, f.h));
@@ -106,6 +180,7 @@ impl Battle {
             Ok(i) => tracks[i] = track,
             Err(i) => tracks.insert(i, track),
         }
+        self.agents[ui].motion.berthed = true;
         track.start.saturating_add(track.duration)
     }
 
@@ -113,7 +188,14 @@ impl Battle {
         let tracks = &mut self.entries.tracks;
         if let Ok(i) = tracks.binary_search_by_key(&unit, |t| t.unit) {
             let track = tracks.remove(i);
+            self.leave_track(unit);
             self.cancel_lift(track.building, unit);
+        }
+    }
+
+    fn leave_track(&mut self, unit: u32) {
+        if let Some(i) = self.index_of(unit) {
+            self.agents[i].motion.berthed = false;
         }
     }
 
@@ -351,6 +433,7 @@ impl Battle {
             self.cancel_lift(t.building, t.unit);
             self.unlink_berth(t.building, t.unit);
             self.entries.tracks.remove(n);
+            self.leave_track(t.unit);
         }
 
         let mut i = 0;

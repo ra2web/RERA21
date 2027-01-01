@@ -107,6 +107,9 @@ pub(super) struct Motion {
     pub(super) jet_leg: super::jumpjet::FlightLeg,
     /// Map-placed sentries can begin parked, even if they hover after flight.
     pub(super) parked_guard: bool,
+    /// The vehicle has a berth track in a tank bunker. This spares every other
+    /// unit the lookup in the list of tracks.
+    pub(super) berthed: bool,
     /// Selected by the Guard mission before the first step off the ground.
     pub(super) guard_station: Option<super::jumpjet::HoverStation>,
     /// The movement pass for which a worker is approaching a resource cell.
@@ -378,6 +381,7 @@ impl Battle {
             jet_target_height: self.agents[i].motion.jet_target_height,
             jet_leg: Default::default(),
             parked_guard: false,
+            berthed: self.agents[i].motion.berthed,
             guard_station: None,
             mining_approach: 0,
             scale,

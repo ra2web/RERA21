@@ -10,7 +10,7 @@
 //! | Open | [`FieldHost::bind`] → [`FieldHost::seed_map`] → [`FieldHost::bind_unit_flags`] |
 //! | CreateCrate | [`spawn_crate_action`] |
 //! | Warhead rad | `battle.create_rad_site` |
-//! | RadSiteWarhead | [`FieldHost::bind`] → `set_rad_site_warhead` (verses / Radiation) |
+//! | RadSiteWarhead | [`FieldHost::bind`] → `set_rad_site_warhead` (verses / flags) |
 //! | Area-fire rad deploy | [`FieldHost::bind_unit_flags`] → `configure_rad_deploy`;
 //!   deploy/undeploy via existing `toggle_stance` / `leave_stance` / `tick_field` |
 //! | Cab hut | `battle.field_repair_bridge` |
@@ -710,7 +710,7 @@ fn bind_rad_site_warhead(battle: &mut Battle, rules: Option<&Rules>) {
     for (i, &v) in wh.verses.iter().take(11).enumerate() {
         verses[i] = v;
     }
-    battle.set_rad_site_warhead(verses, wh.radiation);
+    battle.set_rad_site_warhead(verses, wh.radiation, wh.penetrates_bunker);
     battle.set_site_death(wh.infantry_death);
 }
 

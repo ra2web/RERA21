@@ -91,8 +91,9 @@ impl Battle {
         let Some(profile) = self.laser_profile(split.child) else {
             return;
         };
-        let mut trace = profile.trace(parent.firer_side);
+        let mut trace = profile.trace(parent.firer_side, self.mission_house(parent.from_id));
         trace.reflected = true;
+        trace.width = 1;
         let color = profile.color;
         let (x, y) = origin;
         let (mut to, mut tx, mut ty) = target;

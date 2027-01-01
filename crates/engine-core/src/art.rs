@@ -541,7 +541,7 @@ impl Art {
         art
     }
 
-    pub(crate) fn beam_house_rgb(&mut self, side: u8) -> [u8; 3] {
+    fn side_light(&mut self, side: u8) -> [u8; 3] {
         if side == 0
             && self.seat_colors[0].is_none()
             && let Some(house) = self.local_house

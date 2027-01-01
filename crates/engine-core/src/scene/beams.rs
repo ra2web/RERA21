@@ -72,8 +72,8 @@ pub(super) fn retain(art: &mut Art, land: &Terrain, snap: &Snapshot<'_>) {
         } else {
             push_beam(&mut art.beams, shot, ox, oy, oz);
         }
-        if let Some(side) = shot.laser.and_then(|laser| laser.house) {
-            let color = art.beam_house_rgb(side);
+        if let Some((side, house)) = shot.laser.and_then(|laser| laser.owner) {
+            let color = art.owner_light(side, house);
             if let Some(entry) = art.beams.entries.last_mut() {
                 entry.color = color;
             }
@@ -303,7 +303,7 @@ pub(super) fn draw_control_arcs(
             c,
             (origin.0 + dx, origin.1 + dy),
             end,
-            art.beam_house_rgb(arc.side),
+            art.owner_light(arc.owner.0, arc.owner.1),
             tick,
         );
     }

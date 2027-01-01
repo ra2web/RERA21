@@ -169,7 +169,7 @@ pub(super) fn draw(
     let Mode::Place(ty) = &input.mode else {
         for &id in &input.selected {
             if let Some(unit) = unit_by_id(snap.units, id).filter(|u| own(u)) {
-                draw_existing(c, unit, art.beam_house_rgb(SIDE_PLAYER), true);
+                draw_existing(c, unit, art.owner_light(SIDE_PLAYER, None), true);
             }
         }
         return;
@@ -188,7 +188,7 @@ pub(super) fn draw(
     let origin = spec.origin(cell);
     let (cx, cy) = (origin.0 + spec.w / 2, origin.1 + spec.h / 2);
     let center = world_to_screen(cam, land.world(cx, cy));
-    let rgb = art.beam_house_rgb(SIDE_PLAYER);
+    let rgb = art.owner_light(SIDE_PLAYER, None);
     ring(
         c,
         center,

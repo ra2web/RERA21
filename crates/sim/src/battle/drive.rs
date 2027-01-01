@@ -908,7 +908,7 @@ impl Battle {
         if m.sail.underway() {
             return self.ship_samples(i).map(|pair| pair.map(TravelSample::at));
         }
-        if u.kind == super::KIND_TANK
+        if m.berthed
             && let Some(pair) = self.berth_samples(id)
         {
             return Some(pair.map(TravelSample::at));

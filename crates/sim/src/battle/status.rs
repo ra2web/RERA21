@@ -549,6 +549,7 @@ impl Battle {
 
     pub(in crate::battle) fn parasite_target_ok(&self, ti: usize) -> bool {
         self.valid_parasite_host(ti)
+            && self.bunker_vehicle_link(ti).is_none()
             && self
                 .control
                 .status
@@ -1107,7 +1108,9 @@ impl Battle {
         if self.units[ti].kind == KIND_BASE || self.units[ti].kind == KIND_INFANTRY {
             return false;
         }
-        if self.agents[ti].mobility == MOBILITY_FLY {
+        // A beam that was aimed before the vehicle parked cannot pull it out
+        // of its bunker.
+        if self.agents[ti].mobility == MOBILITY_FLY || self.bunker_vehicle_link(ti).is_some() {
             return false;
         }
         if let Some(p) = profile_of(&self.control.status.profiles, victim)
@@ -1783,7 +1786,9 @@ impl Battle {
                 dmg = hp;
             }
         }
-        if dmg > 0 {
+        // The walls protect the host from the parasite it brought along.
+        let penetrates = self.warhead_effects(row.parasite, 0).penetrates_bunker;
+        if dmg > 0 && !self.bunker_spares(hi, penetrates) {
             let before = self.units[hi].hp;
             let after = (before - dmg).max(0);
             self.units[hi].hp = after;

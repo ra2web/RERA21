@@ -143,7 +143,7 @@ impl Battle {
         let Some(profile) = self.laser_profile(charge.profile).copied() else {
             return false;
         };
-        let mut ray = profile.trace(unit.side);
+        let mut ray = profile.trace(unit.side, self.controlling_house(source));
         let complete = charge.phase == HALF;
         if !complete {
             ray.duration = u16::from(HALF - charge.phase);

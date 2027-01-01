@@ -2615,6 +2615,7 @@ impl Battle {
     // Normal, forced and scripted attacks enter the same mission. An
     // autonomous response may instead retain a guard's pending deadline.
     fn assign_explicit_attack(&mut self, i: usize, target: u32) {
+        let target = self.attack_subject(i, target);
         self.assign_attack_order(i, Order::Attack { target });
     }
 
@@ -5106,7 +5107,6 @@ impl Battle {
         if self.units[target].in_parasite_limbo()
             || !self.contact_layer_allowed(attacker, target)
             || self.parachuting_at(attacker)
-            || self.bunker_vehicle_link(target).is_some()
             || self.grip_blocks_tracking(attacker)
             || self.agents[attacker].motion.bridge_fall != 0
             || self.carried_by_magnet(self.units[attacker].id)
@@ -5179,6 +5179,10 @@ impl Battle {
         if self.abilities.rows[ai].psychedelic_slots & (1 << slot) != 0
             && self.status_immune_psionics(self.units[ti].id)
         {
+            return None;
+        }
+        let combat = (&self.abilities.rows[ai], agent);
+        if self.bunker_bars_weapon(ti, combat, slot, weapon.range_256) {
             return None;
         }
         weapon.range_256 = self.agents[ai].target_range(weapon.range_256, air);

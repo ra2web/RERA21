@@ -16,6 +16,7 @@ pub struct GasProfile {
     pub period: u16,
     pub verses: [i32; 11],
     pub poison: bool,
+    pub penetrates_bunker: bool,
     pub prone_damage_1000: Option<u16>,
     pub infantry_death: u8,
     pub next: Option<u16>,
@@ -381,6 +382,7 @@ impl Battle {
                 || self.gas_receiver_cell(ui) != (x, y)
                 || self.agents[ui].mobility == crate::battle::MOBILITY_FLY
                 || (config.is_some_and(|v| v.poison) && self.status_immune_poison(id))
+                || self.bunker_spares(ui, config.is_some_and(|v| v.penetrates_bunker))
             {
                 continue;
             }

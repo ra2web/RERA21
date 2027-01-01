@@ -2,6 +2,7 @@
 use super::{
     Art, Canvas, Clip, Library, Terrain, flag_yes, paint, resolve_art_section, resolve_rules_image,
 };
+use crate::art::{Owner, Paint};
 use crate::canvas::{as_pixels, as_pixels_mut};
 use crate::motion::{height_pixels, project_leptons};
 use crate::scene::View;
@@ -57,6 +58,8 @@ struct FlightModel {
     model: String,
     kind: FlightKind,
     shadow: bool,
+    /// The same colour for every owner. A rocket has the colour of its owner.
+    paint: Option<Paint>,
 }
 
 impl FlightModel {
@@ -73,6 +76,7 @@ impl FlightModel {
             model: image.to_owned(),
             kind,
             shadow,
+            paint: None,
         })
     }
 
@@ -97,6 +101,7 @@ impl FlightModel {
             model: model.to_owned(),
             shadow: !flag_yes(rules.get(model, "NoShadow")),
             kind: FlightKind::Rocket,
+            paint: None,
         })
     }
 }
@@ -127,7 +132,7 @@ impl Rounds {
 }
 
 struct Round {
-    side: u8,
+    owner: Owner,
     slot: u8,
     sampled: bool,
     pending_launch: bool,
@@ -448,6 +453,11 @@ impl Art {
         let name = weapon.name(&self.rules, tid);
         let (anim, image, casts_shadow) = weapon_parts(&self.rules, name, rider);
         let image = image.map(str::to_owned);
+        let color = name
+            .and_then(|gun| self.rules.get(gun, "Projectile"))
+            .and_then(stem)
+            .and_then(|projectile| self.rules.get(projectile, "Color"))
+            .map(str::to_owned);
         let names = if weapon.occupied {
             name.and_then(|w| self.rules.get(w, "OccupantAnim"))
                 .and_then(rera21_match::rules::occupant_anim)
@@ -478,6 +488,9 @@ impl Art {
         if let Some(name) = image {
             if plan.voxel.is_none() {
                 plan.voxel = FlightModel::projectile(&self.art_ini, &name, casts_shadow);
+                if let Some(model) = &mut plan.voxel {
+                    model.paint = self.named_paint(color.as_deref());
+                }
             }
             if plan.voxel.is_none() {
                 plan.body = match paint {
@@ -566,9 +579,16 @@ impl Art {
         };
         let house = || batch.source_house(shot.from);
         let plan = self.round_plan(lib, tid.trim(), rider, weapon, side, house);
+        let owner = match &plan.voxel {
+            Some(model) => match model.paint {
+                Some(paint) => Owner::fixed(side, paint),
+                None => self.owner_for_slot(side, house()),
+            },
+            None => side.into(),
+        };
         let at = Self::release_point(land, shot, delta);
         if masked.is_some_and(|r| !r.muzzle) {
-            self.start_flight(land, shot, side, at, plan);
+            self.start_flight(land, shot, owner, at, plan);
             return;
         }
         let index = flash_index(shot.yaw32, plan.flashes.len());
@@ -607,7 +627,7 @@ impl Art {
                 .bolts
                 .push(Discharge::new(shot.tick, shot.from, at, target, alternate));
         }
-        self.start_flight(land, shot, side, at, plan);
+        self.start_flight(land, shot, owner, at, plan);
     }
 
     fn release_point(land: &Terrain, shot: &ShotDto, delta: (i32, i32, i32)) -> World {
@@ -633,7 +653,7 @@ impl Art {
         &mut self,
         land: &Terrain,
         shot: &ShotDto,
-        side: u8,
+        owner: Owner,
         at: World,
         plan: Rc<Plan>,
     ) {
@@ -658,7 +678,7 @@ impl Art {
             .is_some_and(|v| matches!(v.kind, FlightKind::Rocket));
         let guided = (shot.style == 2 || launched) && shot.projectile_position.is_some();
         self.effects.rounds.flying.push(Round {
-            side,
+            owner,
             slot: shot.slot,
             sampled: guided,
             pending_launch: !guided,
@@ -812,7 +832,7 @@ impl Art {
             let pitch = (-dz.atan2(dx.hypot(dy)) * 1000.0).round() as i16;
             let pose = super::super::SpritePose {
                 kind: super::super::KIND_VEHICLE,
-                owner: round.side.into(),
+                owner: round.owner,
                 facing: 0,
                 frame: 0,
                 turret_yaw32: None,

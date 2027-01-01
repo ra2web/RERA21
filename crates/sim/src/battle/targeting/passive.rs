@@ -680,6 +680,7 @@ impl Battle {
     /// A direct reply changes the mission immediately without rescheduling
     /// its first visit. Hold and passive contacts stay on Guard instead.
     pub(in crate::battle) fn begin_counterattack(&mut self, ui: usize, target: u32) {
+        let target = self.attack_subject(ui, target);
         self.watch_new_contact(ui, target);
         let drive = self.is_ground_drive(ui);
         let a = &mut self.agents[ui];

@@ -417,7 +417,7 @@ pub(crate) fn draw(
                 center,
                 range,
                 lines,
-                art.beam_house_rgb(SIDE_PLAYER),
+                art.owner_light(SIDE_PLAYER, None),
                 snap.tick,
             );
         }

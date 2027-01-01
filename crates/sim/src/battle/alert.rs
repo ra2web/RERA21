@@ -515,7 +515,7 @@ impl Battle {
                 best = Some(key);
             }
         }
-        best.map(|(_, id)| id)
+        best.map(|(_, id)| self.attack_subject(ui, id))
     }
 }
 

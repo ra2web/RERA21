@@ -1255,3 +1255,61 @@ fn interrupted_reverse_construction_does_not_restore_repair_contact() {
     b.scenario_destroy(&[1]);
     assert!(b.index_of(2).is_some());
 }
+
+/// Unit 2 stands in bunker 1 after an ordinary entry.
+fn sheltered_tank() -> Battle {
+    let mut b = tank_starting_lift();
+    for _ in 0..TICKS_PER_SECOND {
+        b.tick();
+    }
+    assert_eq!(b.bunker_host(2), Some(1));
+    b
+}
+
+#[test]
+fn radiation_reaches_a_vehicle_only_outside_its_bunker() {
+    let health = |b: &Battle| b.index_of(2).map_or(0, |i| b.units[i].hp);
+    for (penetrates, leave) in [(false, false), (true, false), (false, true)] {
+        let mut b = sheltered_tank();
+        let full = health(&b);
+        b.set_rad_site_warhead([1000; 11], true, penetrates);
+        if leave {
+            assert!(b.exit_building(1));
+        }
+        assert!(b.create_rad_site(3, 1, 200, 3));
+        for _ in 0..2 * TICKS_PER_SECOND {
+            b.tick();
+        }
+        assert_eq!(health(&b) < full, penetrates || leave);
+    }
+}
+
+#[test]
+fn a_power_hurts_one_half_of_an_occupied_bunker() {
+    let health = |b: &Battle| [1, 2].map(|id| b.units[b.index_of(id).unwrap()].hp);
+    for penetrates in [false, true] {
+        let mut b = sheltered_tank();
+        let full = health(&b);
+        b.detonate_power(
+            SIDE_ENEMY,
+            0,
+            (3, 1),
+            crate::combat::debris::Blast {
+                damage: 50,
+                verses: [1000; 11],
+                spread_256: 512,
+                edge_1000: 1000,
+                ..Default::default()
+            },
+            crate::battle::WarheadEffects {
+                penetrates_bunker: penetrates,
+                ..Default::default()
+            },
+        );
+        let left = health(&b);
+        assert_eq!(
+            [left[0] < full[0], left[1] < full[1]],
+            [!penetrates, penetrates]
+        );
+    }
+}

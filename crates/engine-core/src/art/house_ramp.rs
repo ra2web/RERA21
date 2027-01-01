@@ -24,6 +24,14 @@ impl From<u8> for Owner {
 }
 
 impl Owner {
+    /// An object that has the same palette for every owner.
+    pub(super) fn fixed(side: u8, paint: Paint) -> Self {
+        Self {
+            side,
+            campaign: Some(paint),
+        }
+    }
+
     pub(super) fn paint(self, art: &Art) -> Paint {
         self.campaign.unwrap_or_else(|| art.paint(self.side))
     }
@@ -45,6 +53,8 @@ impl Owner {
 #[derive(Clone, Copy)]
 pub(super) struct HousePaint {
     paint: Paint,
+    /// Colour of beams and links, if the rules give a valid one.
+    light: Option<[u8; 3]>,
     /// Unshaded colour for text, if the rules give a valid one.
     text: Option<[u8; 3]>,
 }
@@ -141,9 +151,9 @@ impl Art {
     pub(super) fn bind_house_palettes(&mut self, map: &Ini, slot: impl Fn(&str) -> Option<u32>) {
         self.campaign_paints.clear();
         self.local_house = None;
-        let Some(base) = self.palette.as_ref() else {
+        if self.palette.is_none() {
             return;
-        };
+        }
         let player = map
             .get("Basic", "Player")
             .map(str::trim)
@@ -171,33 +181,45 @@ impl Art {
             let Some((hsv, shades)) = campaign_color(map, &self.rules, name) else {
                 continue;
             };
-            let idx = self
-                .house_palettes
-                .iter()
-                .position(|p| p.colors[16..32] == shades)
-                .unwrap_or_else(|| {
-                    let mut pal = base.clone();
-                    pal.colors[16..32].copy_from_slice(&shades);
-                    self.house_palettes.push(pal);
-                    self.house_palettes.len() - 1
-                });
-            if local && let (Some(light), Some(text)) = (super::house_light(hsv), message_rgb(hsv))
-            {
-                self.local_house = Some(LocalHouse {
-                    paint: Paint(idx),
-                    light,
-                    text,
-                });
+            let (light, text) = (super::house_light(hsv), message_rgb(hsv));
+            let Some(paint) = self.shades_paint(&shades) else {
+                continue;
+            };
+            if local && let (Some(light), Some(text)) = (light, text) {
+                self.local_house = Some(LocalHouse { paint, light, text });
             }
             let Some(slot) = slot else { continue };
             if self.campaign_paints.len() <= slot {
                 self.campaign_paints.resize(slot + 1, None);
             }
-            self.campaign_paints[slot] = Some(HousePaint {
-                paint: Paint(idx),
-                text: message_rgb(hsv),
-            });
+            self.campaign_paints[slot] = Some(HousePaint { paint, light, text });
         }
+    }
+
+    /// The palette with these owner entries. Equal colours share one.
+    fn shades_paint(&mut self, shades: &[[u8; 3]; 16]) -> Option<Paint> {
+        let known = self
+            .house_palettes
+            .iter()
+            .position(|p| p.colors[16..32] == *shades);
+        if let Some(index) = known {
+            return Some(Paint(index));
+        }
+        let mut palette = self.palette.clone()?;
+        palette.colors[16..32].copy_from_slice(shades);
+        self.house_palettes.push(palette);
+        Some(Paint(self.house_palettes.len() - 1))
+    }
+
+    /// The palette for a colour that the rules name for an object. Without a
+    /// valid name it is the first one in the list.
+    pub(super) fn named_paint(&mut self, name: Option<&str>) -> Option<Paint> {
+        let list = self.rules.section("Colors")?;
+        let hsv = name
+            .and_then(|name| self.rules.get("Colors", name.trim()))
+            .or_else(|| list.first().map(|(_, hsv)| hsv.as_str()))?;
+        let shades = ramp(hsv)?;
+        self.shades_paint(&shades)
     }
 
     pub(crate) fn owner_for_slot(&self, side: u8, slot: Option<u32>) -> Owner {
@@ -209,6 +231,13 @@ impl Art {
 
     fn house_paint(&self, slot: u32) -> Option<HousePaint> {
         self.campaign_paints.get(slot as usize).copied().flatten()
+    }
+
+    /// Light of a beam or link in the colour of its owner. Several campaign
+    /// houses can share a side, so the side alone does not decide it.
+    pub(crate) fn owner_light(&mut self, side: u8, slot: Option<u32>) -> [u8; 3] {
+        slot.and_then(|slot| self.house_paint(slot)?.light)
+            .unwrap_or_else(|| self.side_light(side))
     }
 
     /// Text in the colour of one campaign house, whatever side it is on.
@@ -556,12 +585,46 @@ mod tests {
         assert_eq!(art.paint(0), house);
         assert_eq!(art.house_palettes[house.0].colors[16], [53, 191, 115]);
         assert_eq!(
-            art.beam_house_rgb(0),
+            art.owner_light(0, None),
             super::super::house_light("104,241,195").unwrap()
         );
         assert_eq!(art.house_palettes[0].colors[16], blue);
         art.bind_house_palettes(&Ini::default(), |_| None);
         assert_eq!(art.paint(0), Paint(0));
+    }
+
+    #[test]
+    fn houses_on_one_side_keep_their_own_light_and_named_colors_have_no_owner() {
+        let mut art = Art::bare_beams_host();
+        art.rules = Ini::parse(
+            b"[Colors]\nLightGold=25,255,255\nDarkGreen=104,241,195\nPurple=201,201,189\n",
+        )
+        .unwrap();
+        art.palette = Some(Palette {
+            colors: [[0; 3]; 256],
+        });
+        art.house_palettes = palettes(art.palette.as_ref(), &art.rules, [0; 3]);
+        let map = Ini::parse(b"[Houses]\n0=A\n1=B\n[A]\nColor=DarkGreen\n[B]\nColor=Purple\n");
+        art.bind_house_palettes(&map.unwrap(), |name| Some(if name == "A" { 1 } else { 2 }));
+        let light = |hsv| super::super::house_light(hsv).unwrap();
+        assert_eq!(art.owner_light(1, Some(1)), light("104,241,195"));
+        assert_eq!(art.owner_light(1, Some(2)), light("201,201,189"));
+        // An unknown house falls back to the colour of the side.
+        assert_eq!(art.owner_light(1, Some(9)), art.owner_light(1, None));
+
+        let shades = |art: &Art, paint: Paint| art.house_palettes[paint.0].colors[16];
+        for (name, hsv) in [
+            (Some("Purple"), "201,201,189"),
+            (Some("Missing"), "25,255,255"),
+            (None, "25,255,255"),
+        ] {
+            let paint = art.named_paint(name).unwrap();
+            assert_eq!(shades(&art, paint), ramp(hsv).unwrap()[0], "{name:?}");
+            assert_eq!(Owner::fixed(0, paint).paint(&art), paint);
+        }
+        let count = art.house_palettes.len();
+        art.named_paint(None);
+        assert_eq!(art.house_palettes.len(), count);
     }
 
     #[test]

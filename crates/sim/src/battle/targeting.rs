@@ -287,11 +287,33 @@ impl Battle {
             let [x, y, _] = self.object_center_256(i);
             return ((x + 128).div_euclid(256), (y + 128).div_euclid(256));
         }
-        if self.agents[i].move_cooldown == 0 {
+        // A vehicle in a bunker stands in the middle of the foundation, away
+        // from the cell through which it enters and leaves.
+        if self.agents[i].move_cooldown == 0 && !self.agents[i].motion.berthed {
             return (u.x, u.y);
         }
         let ([x, y, _], _) = self.surface_position_at(i);
         ((x + 128).div_euclid(256), (y + 128).div_euclid(256))
+    }
+
+    /// A cell offers one contact. The vehicle in a bunker takes the place of
+    /// the structure in its own cell, but not in the rest of the foundation.
+    fn uncovered_foundation_cell(
+        &self,
+        structure: usize,
+        area: super::structures::StructureFootprint,
+        near: (i32, i32),
+        (ax, ay): (i32, i32),
+    ) -> (i32, i32) {
+        let u = self.units[structure];
+        match self.berth_peer(structure).map(|i| self.guard_cell(i)) {
+            Some(taken) if taken == near => (u.y..u.y + area.h)
+                .flat_map(|y| (u.x..u.x + area.w).map(move |x| (x, y)))
+                .filter(|&cell| cell != taken)
+                .min_by_key(|&(x, y)| chebyshev(ax, ay, x, y))
+                .unwrap_or(near),
+            _ => near,
+        }
     }
 
     fn area_contact_position(&self, attacker: usize, i: usize) -> Option<[i32; 3]> {
@@ -390,10 +412,11 @@ impl Battle {
                 && u.kind == super::KIND_BASE
                 && let Some(fp) = self.footprint(u.id)
             {
-                (
+                let near = (
                     ax.clamp(u.x, u.x + fp.w.max(1) - 1),
                     ay.clamp(u.y, u.y + fp.h.max(1) - 1),
-                )
+                );
+                self.uncovered_foundation_cell(i, fp, near, (ax, ay))
             } else if area.is_some()
                 && let Some([x, y, _]) = self.area_contact_position(attacker, i)
             {
@@ -674,7 +697,7 @@ impl Battle {
                 best = Some((score, u.id));
             }
         }
-        best.map(|(_, id)| id)
+        best.map(|(_, id)| self.attack_subject(attacker, id))
     }
 
     fn script_leader(

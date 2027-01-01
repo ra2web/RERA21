@@ -128,6 +128,7 @@ pub(super) fn power_blast(
         rera21_sim::battle::WarheadEffects {
             psychic_damage: warhead.psychic_damage,
             psychedelic: warhead.psychedelic,
+            penetrates_bunker: warhead.penetrates_bunker,
             ..Default::default()
         },
     );

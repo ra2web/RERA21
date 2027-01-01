@@ -620,7 +620,7 @@ impl Battle {
                 u.kind == KIND_TANK
                     && self.same_owner(ui, ti)
                     && uq.is_some_and(|q| q.bunkerable)
-                    && !self.parasite_attached(u.id)
+                    && (!self.parasite_attached(u.id) || self.on_berth(u.id))
             }
             BuildingUse::BioReactor => {
                 let absorb_inf = bq.is_some_and(|q| q.infantry_absorb);
@@ -677,6 +677,15 @@ impl Battle {
     /// Any active entry, including a team reservation that has no player order line.
     pub fn entry_pending_unit(&self, id: u32) -> bool {
         self.entries.pending.iter().any(|p| p.unit == id)
+    }
+
+    /// The vehicle has arrived at the bunker, which now raises its walls. A
+    /// parasite that attacks this late does not interrupt the entry.
+    fn on_berth(&self, unit: u32) -> bool {
+        self.entries
+            .pending
+            .iter()
+            .any(|p| p.unit == unit && p.landed.is_some())
     }
 
     // A bunker has one vehicle berth and a hospital has one treatment bed.

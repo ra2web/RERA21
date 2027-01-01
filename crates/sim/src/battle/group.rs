@@ -193,6 +193,9 @@ impl Battle {
             if self.accepts_player_attack(ui, ti) {
                 return Some(self.attack_action(ui, ti, false));
             }
+            if self.bunker_stops_planter(ui, ti) {
+                return None;
+            }
             let mobile = can_approach();
             // An armed unit that cannot fire on the structure still gets a
             // move order, including when its warhead cannot affect this armor.

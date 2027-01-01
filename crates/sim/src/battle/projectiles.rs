@@ -1565,13 +1565,10 @@ impl Battle {
             && ballistics.launch_ticks == 0
             && ballistics.gravity > 0;
         let foundation = ti
-            .filter(|&i| {
-                ballistic
-                    && ballistics.turn == 0
-                    && scattered.is_none()
-                    && !impact.inaccurate
-                    && self.units[i].kind == super::KIND_BASE
+            .filter(|_| {
+                ballistic && ballistics.turn == 0 && scattered.is_none() && !impact.inaccurate
             })
+            .and_then(|i| self.struck_foundation(i))
             .map(|i| self.object_center_256(i));
         let mut at_rest = false;
         if let Some(point) = foundation {
@@ -2862,11 +2859,22 @@ impl Battle {
             if let Some((victim_id, dist)) =
                 self.direct_victim(flight, impact_x, impact_y, homing_alive)
             {
-                self.projectiles.candidates.push(BlastReceiver {
-                    id: victim_id,
+                let hit = |id| BlastReceiver {
+                    id,
                     distance: dist,
                     ..Default::default()
-                });
+                };
+                self.projectiles.candidates.push(hit(victim_id));
+                // Both halves of an occupied bunker stand on this point. The
+                // vehicle receives the shot first.
+                if let Some(vi) = self.index_of(victim_id)
+                    && let Some(peer) = self.berth_peer(vi)
+                {
+                    self.projectiles.candidates.push(hit(self.units[peer].id));
+                    if self.units[vi].kind == super::KIND_BASE {
+                        self.projectiles.candidates[base..].reverse();
+                    }
+                }
             }
         } else {
             self.area_receivers(flight, (impact_x, impact_y), homing_alive);
@@ -2909,7 +2917,10 @@ impl Battle {
             let Some(vi) = self.index_of(id) else {
                 continue;
             };
-            if !self.splash_eligible(&flight, vi, false) || self.status_invulnerable(id) {
+            if !self.splash_eligible(&flight, vi, false)
+                || self.bunker_spares(vi, effects.penetrates_bunker)
+                || self.status_invulnerable(id)
+            {
                 continue;
             }
             let armor = self.agents[vi].spec.map_or(0, |s| s.armor.min(10));
@@ -2971,13 +2982,12 @@ impl Battle {
     ) {
         let base = self.projectiles.candidates.len();
         self.collect_spread_candidates(flight, impact_x, impact_y);
+        let target = self.index_of(flight.to_id);
         // During a stride the reserved cell can be one cell ahead of the
         // target. A confirmed physical contact still receives full damage.
         if (flight.rest_contact
             || (homing_alive && (flight.missile.is_some() || flight.live_shell())))
-            && self
-                .index_of(flight.to_id)
-                .is_some_and(|i| self.units[i].kind != super::KIND_BASE)
+            && target.is_some_and(|i| self.units[i].kind != super::KIND_BASE)
         {
             if let Some(hit) = self.projectiles.candidates[base..]
                 .iter_mut()
@@ -2989,6 +2999,26 @@ impl Battle {
                     id: flight.to_id,
                     ..Default::default()
                 });
+            }
+        }
+        // A shot at an occupied bunker strikes the centre of its foundation.
+        // The vehicle stands there and receives the shot first.
+        if let Some(ti) = target
+            && self.units[ti].kind == super::KIND_BASE
+            && let Some(peer) = self.berth_peer(ti)
+            && self
+                .direct_victim(flight, impact_x, impact_y, homing_alive)
+                .is_some()
+        {
+            let id = self.units[peer].id;
+            let hit = BlastReceiver {
+                id,
+                ..Default::default()
+            };
+            let rows = &mut self.projectiles.candidates;
+            match rows[base..].iter().position(|r| r.id == id) {
+                Some(row) => rows[base + row] = hit,
+                None => rows.push(hit),
             }
         }
         // Preserve spread order for casualties, follow-up animations
@@ -3057,7 +3087,9 @@ impl Battle {
             if self.units[vi].hp <= 0 {
                 continue;
             }
-            if !self.splash_eligible(flight, vi, effects.psychedelic) {
+            if !self.splash_eligible(flight, vi, effects.psychedelic)
+                || self.bunker_spares(vi, effects.penetrates_bunker)
+            {
                 continue;
             }
             // Iron curtain / temporal warp: no ordinary HP from this detonation.
@@ -3206,8 +3238,9 @@ impl Battle {
                     && !self.units[i].in_parasite_limbo()
                     && (self.missile_target(Some(i), x, y) == position
                         || (flight.live_shell()
-                            && self.units[i].kind == super::KIND_BASE
-                            && self.unit_covers_cell(i, x, y)))
+                            && self
+                                .struck_foundation(i)
+                                .is_some_and(|f| self.unit_covers_cell(f, x, y))))
             });
             return (x, y, hit);
         }

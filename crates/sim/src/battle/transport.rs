@@ -309,11 +309,11 @@ impl Battle {
     }
 
     pub(super) fn bunker_vehicle_link(&self, ui: usize) -> Option<u32> {
-        if !self.has_berth_tracks() {
+        let agent = &self.agents[ui];
+        if !agent.motion.berthed {
             return None;
         }
-        let q = self.agents[ui].quarters.as_ref()?;
-        if q.bunker { None } else { q.berth_partner }
+        agent.quarters.as_ref()?.berth_partner
     }
 
     pub fn bunker_host(&self, unit: u32) -> Option<u32> {
@@ -2266,7 +2266,9 @@ impl Battle {
                 ) {
                     return None;
                 }
-            } else if !super::weapon_can_hit(w, air, armor) {
+            } else if !super::weapon_can_hit(w, air, armor)
+                || self.bunker_bars_weapon(vi, (&entry.ability, &entry.agent), slot, w.range_256)
+            {
                 continue;
             }
             let mut gun = *ballistics;

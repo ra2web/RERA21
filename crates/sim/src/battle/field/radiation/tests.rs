@@ -56,7 +56,7 @@ fn detonation_sites_sample_global_frames_and_use_the_impact_cell() {
             level_factor: 200,
             ..RadiationRules::default()
         });
-        b.set_rad_site_warhead([100; 11], true);
+        b.set_rad_site_warhead([100; 11], true, false);
         b.tick_radiation(birth);
         let radius = crate::combat::rad_site_radius_256(spread * 256);
         assert!(b.create_rad_site_256(center.0, center.1, level, radius));
@@ -447,7 +447,7 @@ fn site_warhead_verses_scale_and_zero_skips_without_negative_hp() {
     verses[3] = 500;
     verses[5] = 100;
     verses[6] = 0;
-    b.set_rad_site_warhead(verses, true);
+    b.set_rad_site_warhead(verses, true, false);
     b.set_radiation_rules(RadiationRules {
         application_delay: 0,
         level_factor: 1000,
@@ -771,7 +771,7 @@ fn live_dose_applies_armor_veteran_crate_once_after_decay() {
     b.set_ability_globals(abilities);
     let mut verses = [1000i32; 11];
     verses[0] = 1500;
-    b.set_rad_site_warhead(verses, true);
+    b.set_rad_site_warhead(verses, true, false);
     b.set_radiation_rules(RadiationRules {
         application_delay: 0,
         level_factor: 200,
@@ -869,7 +869,7 @@ fn modifiers_are_not_double_applied_through_power_pipeline() {
     );
     let mut verses = [1000i32; 11];
     verses[0] = 500;
-    b.set_rad_site_warhead(verses, true);
+    b.set_rad_site_warhead(verses, true, false);
     b.set_radiation_rules(RadiationRules {
         application_delay: 0,
         level_factor: 1000,

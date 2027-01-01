@@ -1,5 +1,6 @@
 mod recycle;
 mod site_blast;
+mod tank_bunker;
 
 use super::*;
 use rera21_sim::battle::NavalProfile;
@@ -9119,6 +9120,77 @@ fn body_turn_rules_seed_script_and_visibility_chain() {
         "cell cross clears scripted body for travel fallback"
     );
     assert!(session.scripted_body_yaw32(2).is_some());
+}
+
+#[test]
+fn a_house_colored_ray_names_the_mission_house_of_its_shooter() {
+    let mut session = BattleSession::new();
+    // Both computer houses are on one side. The two targets are 18 cells apart.
+    let body = json!({
+        "op": "start", "profileId": "ra2", "width": 30, "height": 8, "blocked": [],
+        "campaign": true,
+        "scenario": {
+            "Basic": [["Player", "Local"]],
+            "Houses": [["0", "Local"], ["1", "First"], ["2", "Second"]],
+            "Local": [["Country", "West"], ["PlayerControl", "yes"]],
+            "First": [["Country", "East"], ["Allies", "First,Second"]],
+            "Second": [["Country", "East"], ["Allies", "First,Second"]]
+        },
+        "rules": {
+            "Countries": [["0", "West"], ["1", "East"]],
+            "VehicleTypes": [["0", "GUN"], ["1", "PLATE"]],
+            "GUN": [["Strength", "300"], ["Sight", "8"], ["Primary", "Beam"]],
+            "PLATE": [["Strength", "9000"], ["Sight", "8"]],
+            "Beam": [["Damage", "10"], ["Range", "6"], ["ROF", "20"], ["Projectile", "Ray"],
+                     ["Warhead", "Heat"], ["IsLaser", "yes"], ["IsHouseColor", "yes"],
+                     ["LaserDuration", "15"]],
+            "Spark": [["Damage", "5"], ["Range", "3"], ["Projectile", "Splinter"],
+                      ["Warhead", "Heat"], ["IsLaser", "yes"], ["IsHouseColor", "yes"],
+                      ["LaserDuration", "15"]],
+            "Ray": [["Inviso", "yes"], ["ShrapnelWeapon", "Spark"], ["ShrapnelCount", "2"]],
+            "Splinter": [["Inviso", "yes"]],
+            "Heat": [["Verses", "100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%"]]
+        },
+        "types": {"1": "PLATE", "2": "PLATE", "3": "GUN", "4": "GUN", "5": "GUN", "6": "PLATE"},
+        "owners": {"1": "Local", "2": "Local", "3": "First", "4": "Second", "5": "Local",
+                   "6": "First"},
+        "units": [
+            {"id": 1, "side": 0, "kind": 1, "x": 6, "y": 3, "hp": 9000},
+            {"id": 2, "side": 0, "kind": 1, "x": 24, "y": 3, "hp": 9000},
+            {"id": 3, "side": 1, "kind": 1, "x": 2, "y": 3, "hp": 300},
+            {"id": 4, "side": 1, "kind": 1, "x": 28, "y": 3, "hp": 300},
+            {"id": 5, "side": 0, "kind": 1, "x": 12, "y": 3, "hp": 300},
+            {"id": 6, "side": 1, "kind": 1, "x": 16, "y": 3, "hp": 9000}
+        ]
+    });
+    assert!(matches!(
+        handle(&mut session, &body),
+        BattleResponse::State { .. }
+    ));
+    handle(
+        &mut session,
+        &json!({"op": "attack", "ids": [5], "target": 6}),
+    );
+    let mut rays = std::collections::BTreeSet::new();
+    for _ in 0..120 {
+        let state = handle(&mut session, &json!({"op": "step", "ticks": 1}));
+        let BattleResponse::State { shots, .. } = state else {
+            panic!()
+        };
+        for shot in shots.iter() {
+            let ray = shot.laser.unwrap();
+            // The splinters are thinner than the ray that they come from.
+            assert_eq!(ray.width, if ray.reflected { 1 } else { 2 });
+            rays.insert((shot.from, ray.reflected, ray.owner));
+        }
+    }
+    let owners = [(3, 1, "First"), (4, 1, "Second"), (5, 0, "Local")];
+    let expected = owners.into_iter().flat_map(|(id, side, name)| {
+        let house = session.campaign_house_slot(name);
+        assert!(house.is_some());
+        [false, true].map(|reflected| (id, reflected, Some((side, house))))
+    });
+    assert_eq!(rays, expected.collect());
 }
 
 #[test]

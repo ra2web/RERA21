@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaserTrace {
     pub duration: u16,
-    pub house: Option<u8>,
+    /// Side and mission house of the shooter, if the ray has its colour.
+    pub owner: Option<(u8, Option<u32>)>,
     pub width: u8,
     /// A tower-to-tower transfer uses elevated anchors on both ends.
     pub support_height: Option<u16>,
@@ -80,11 +81,11 @@ pub(super) struct Head {
 }
 
 impl LaserProfile {
-    pub(in crate::battle) fn trace(&self, side: u8) -> LaserTrace {
+    pub(in crate::battle) fn trace(&self, side: u8, house: Option<u32>) -> LaserTrace {
         LaserTrace {
             duration: self.duration,
             width: 2,
-            house: self.house_color.then_some(side),
+            owner: self.house_color.then_some((side, house)),
             ..LaserTrace::default()
         }
     }
@@ -372,7 +373,7 @@ impl Battle {
             let optics = self
                 .laser_profile(self.agents[i].ballistics[1].laser_id)
                 .unwrap();
-            let mut support = optics.trace(other.side);
+            let mut support = optics.trace(other.side, self.controlling_house(i));
             support.support_height = Some(rule.height);
             support.duration = rule.duration;
             support.width = 3;
@@ -425,7 +426,9 @@ impl Battle {
         } else {
             None
         };
-        let mut trace = self.laser_profile(laser_id)?.trace(gun.side);
+        let mut trace = self
+            .laser_profile(laser_id)?
+            .trace(gun.side, self.controlling_house(ai));
         let Some(rule) = self.abilities.prism_support.filter(|p| {
             gun.kind == KIND_BASE
                 && slot == 0

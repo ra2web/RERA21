@@ -310,7 +310,8 @@ pub struct LaserDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segment: Option<[[i32; 3]; 2]>,
     pub duration: u16,
-    pub house: Option<u8>,
+    /// Side and mission house of the shooter, if the ray has its colour.
+    pub owner: Option<(u8, Option<u32>)>,
     pub width: u8,
     pub support_height: Option<u16>,
     pub reflected: bool,
@@ -1073,7 +1074,8 @@ pub struct ControlEndpoint<'a> {
 pub struct ControlArc<'a> {
     pub start: ControlEndpoint<'a>,
     pub end: ControlEndpoint<'a>,
-    pub side: u8,
+    /// Side and mission house of the controller.
+    pub owner: (u8, Option<u32>),
     pub port: usize,
     pub hull: Option<u16>,
     pub turret: Option<u16>,
@@ -2156,7 +2158,10 @@ impl BattleSession {
                 Some(ControlArc {
                     start: point(source)?,
                     end: point(target)?,
-                    side: unit_by_sorted_id(battle.units(), source)?.side,
+                    owner: (
+                        unit_by_sorted_id(battle.units(), source)?.side,
+                        battle.mission_house(source),
+                    ),
                     port,
                     hull: battle
                         .airframe_yaw32(source)
@@ -8483,7 +8488,7 @@ fn scrub_origin(mut shot: ShotDto, battle: &Battle, vision: &VisionState) -> Sho
         shot.arc = None;
         shot.projectile_position = None;
         if let Some(laser) = shot.laser.as_mut() {
-            laser.house = None;
+            laser.owner = None;
         }
         shot.slot = 0;
         shot.yaw32 = 0;
@@ -8518,7 +8523,7 @@ fn scrub_impact(mut shot: ShotDto, battle: &Battle, vision: &VisionState) -> Sho
         shot.gunner_mode = None;
         shot.arc = None;
         if let Some(laser) = shot.laser.as_mut() {
-            laser.house = None;
+            laser.owner = None;
         }
         shot.slot = 0;
         shot.yaw32 = 0;
@@ -8640,7 +8645,7 @@ fn shot_dto(shot: &Shot, rules: Option<&Rules>) -> ShotDto {
         laser: shot.effect.laser.map(|s| LaserDto {
             segment: None,
             duration: s.duration,
-            house: s.house,
+            owner: s.owner,
             width: s.width,
             support_height: s.support_height,
             reflected: s.reflected,

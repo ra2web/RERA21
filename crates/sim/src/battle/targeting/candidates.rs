@@ -85,7 +85,8 @@ impl Battle {
         self.searchable(target)
             && (!self.agents[target].search.harmless
                 || !self.commanded_by_person(attacker)
-                || self.occupied(target))
+                || self.occupied(target)
+                || (self.berth_peer(target).is_some() && self.claims_bunker(attacker)))
     }
 
     /// The warhead that `attacker` would use does enough harm to start a

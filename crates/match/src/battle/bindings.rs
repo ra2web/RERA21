@@ -461,6 +461,7 @@ pub fn warhead_effects(profile: &WarheadProfile) -> WarheadEffects {
         causes_delay_kill: profile.causes_delay_kill,
         culling: profile.culling,
         rocker: profile.rocker,
+        penetrates_bunker: profile.penetrates_bunker,
         paralyzes: profile.paralyzes,
         delay_kill_frames: profile.delay_kill_frames,
         delay_kill_at_max_1000: profile.delay_kill_at_max_1000,

@@ -74,6 +74,7 @@ fn profiles(
             damage: number("Damage").unwrap_or_default(),
             period: number("MaxDC").unwrap_or(1),
             poison: warhead.is_some_and(|w| w.poison),
+            penetrates_bunker: warhead.is_some_and(|w| w.penetrates_bunker),
             prone_damage_1000: warhead.map(|w| w.prone_damage_1000),
             infantry_death: warhead.map_or(0, |w| w.infantry_death),
             next: get("NextParticle").and_then(index),

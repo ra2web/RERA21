@@ -47,6 +47,9 @@ pub struct WarheadEffects {
     pub causes_delay_kill: bool,
     pub culling: bool,
     pub rocker: bool,
+    /// `PenetratesBunker=`: in an occupied tank bunker the vehicle takes the
+    /// damage. Every other warhead damages the bunker instead.
+    pub penetrates_bunker: bool,
     /// `Paralyzes=` frames; `0` = not a paralyzing parasite warhead.
     pub paralyzes: u16,
     /// `DelayKillFrames=` when [`Self::causes_delay_kill`].
@@ -438,7 +441,7 @@ impl Battle {
             return result;
         }
 
-        if effects.poison {
+        if effects.poison && !self.bunker_spares(ti, effects.penetrates_bunker) {
             result.applied_special = true;
             if !self.status_immune_poison(self.units[ti].id) {
                 let _ = self.status_poison(ti, damage.max(0) as u16, firer_id);

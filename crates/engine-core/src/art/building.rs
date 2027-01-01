@@ -2730,4 +2730,4 @@ fn timing(start: usize, count: usize, rate: u32, reverse: bool, loop_count: i32)
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

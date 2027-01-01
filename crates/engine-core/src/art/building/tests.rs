@@ -2790,7 +2790,7 @@ fn write_bytes(path: &Path, bytes: &[u8]) {
 }
 
 /// Owns one exclusively created fixture directory; Drop removes only that path.
-pub(super) struct BibFixtureRoot {
+pub(in crate::art) struct BibFixtureRoot {
     path: PathBuf,
 }
 
@@ -2800,7 +2800,7 @@ impl Drop for BibFixtureRoot {
     }
 }
 
-pub(super) fn bib_fixture_lib(extra: &[(&str, &[u8])]) -> (BibFixtureRoot, Library) {
+pub(in crate::art) fn bib_fixture_lib(extra: &[(&str, &[u8])]) -> (BibFixtureRoot, Library) {
     use std::io::ErrorKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SEQ: AtomicUsize = AtomicUsize::new(0);
