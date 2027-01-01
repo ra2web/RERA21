@@ -256,6 +256,7 @@ pub fn is_md_pack(name: &str) -> bool {
         .is_some_and(|stem| {
             stem.trim_end_matches(|c: char| c.is_ascii_digit())
                 .ends_with("md")
+                || stem.ends_with("mo")
         })
 }
 
