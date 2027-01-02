@@ -55,6 +55,7 @@ pub struct Client {
     hidden: Option<Instant>,
     shown: u32,
     point: Option<(f64, f64)>,
+    battle_cursor: bool,
     painted: bool,
 }
 #[wasm_bindgen]
@@ -81,6 +82,7 @@ impl Client {
             hidden: None,
             shown: 0,
             point: None,
+            battle_cursor: false,
             painted: false,
         })
     }
@@ -120,7 +122,7 @@ impl Client {
         self.painted
     }
     pub fn eligible(&self) -> bool {
-        pointer::available(self.game.running(), self.game.has_pointer())
+        self.battle_cursor
     }
 
     /// The view is valid until the next call into Wasm. Read the current
@@ -134,11 +136,16 @@ impl Client {
             g.pump_clock(now, now, self.shown);
             g.set_surface(WIDTH, HEIGHT, &mut self.surface);
             self.surface.labels.begin();
-            let _ = g.frame(dt, &mut self.surface);
-            self.painted = self
-                .point
-                .and_then(|(x, y)| present::logical(WIDTH, HEIGHT, x, y))
-                .is_some_and(|p| g.draw_pointer(&mut self.surface, p, dt));
+            // Loading can finish during a paint. Use the scene actually drawn,
+            // not just the state prepared for the next frame. Menus still
+            // receive absolute input for hover but use the system pointer.
+            self.battle_cursor = g.frame(dt, &mut self.surface).is_some()
+                && pointer::available(g.running(), g.has_pointer());
+            self.painted = self.battle_cursor
+                && self
+                    .point
+                    .and_then(|(x, y)| present::logical(WIDTH, HEIGHT, x, y))
+                    .is_some_and(|p| g.draw_pointer(&mut self.surface, p, dt));
             self.overlay.update(&self.surface.labels);
             self.rgba
                 .pixels
@@ -273,6 +280,7 @@ impl Client {
             }
         } else {
             self.hidden = Some(self.last);
+            self.battle_cursor = false;
             self.reset_input();
         }
         self.game.discard_prepared_view();

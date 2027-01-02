@@ -66,7 +66,10 @@ and resume. Escape releases capture and cancels an active tool or opens the
 battle menu. Switching tabs and pausing also release capture. If the browser
 requires a fresh gesture, a normal battlefield click retries the request.
 Touch, pen and browsers without Pointer Lock retain absolute input.
-Sound is opt-in.
+Menus, loading screens and the pause panel use the system cursor. Only the
+active battlefield draws a game cursor. Audio starts with the launch gesture
+or the next permitted canvas interaction. Use the browser's tab or site
+controls to mute playback. Exit from the in-game menu to return to the launcher.
 
 The interactive worker decodes movies on demand with the same Rust decoder,
 mixer and caption timing as the desktop client. Desktop playback uses a
