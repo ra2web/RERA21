@@ -1159,3 +1159,53 @@ fn authored_mission_beacons_are_visible_without_an_opening_ping() {
         assert_eq!(s.drain_structure_announcements().count(), 0);
     }
 }
+
+#[test]
+fn hidden_observers_use_owner_sight_links_without_admitting_a_unit() {
+    for profile in ["ra2", "yuri"] {
+        for (country, ally, broadcast, disable, expected) in [
+            ("Active", "PlayerA", "no", false, true),
+            ("Active", "PlayerA", "no", true, false),
+            ("Active", "", "no", false, false),
+            ("Active", "", "yes", false, true),
+            ("Passive", "PlayerA", "yes", false, false),
+        ] {
+            let mut session = BattleSession::new();
+            let mut start = json!({
+                "op":"start", "profileId":profile, "shroud":true, "campaign":true,
+                "width":40, "height":40, "blocked":[],
+                "units":[
+                    {"id":1,"side":0,"kind":0,"x":2,"y":2,"hp":100,"sight":1},
+                    {"id":2,"side":1,"kind":0,"x":38,"y":38,"hp":100,"sight":1}
+                ],
+                "rules":{
+                    "General":[["AllyReveal","no"]],
+                    "BuildingTypes":[["0","Observer"]],
+                    "Observer":[["Strength","1"],["InvisibleInGame","yes"],["Sight","10"],["RevealToAll",broadcast]],
+                    "Countries":[["0","Active"],["1","Passive"]],
+                    "Passive":[["MultiplayPassive","yes"]]
+                },
+                "scenario":{"Basic":[["Player","PlayerA"]],"Houses":[["0","PlayerA"],["1","Other"]],
+                    "PlayerA":[["Country","Active"]],"Other":[["Country",country],["Allies",ally]]},
+                "hiddenSites":[{"origin":[18,18],"owner":"Other","foundation":[1,1],"type_id":"Observer","source_row":0}]
+            });
+            if disable {
+                start["rules"]["AudioVisual"] = json!([["AllyReveal", "no"]]);
+            }
+            let state = handle(&mut session, &start);
+            assert!(matches!(state, BattleResponse::State { .. }), "{state:?}");
+            for layer in [
+                session.vision.as_ref().unwrap(),
+                &session.screen_sight.as_ref().unwrap().plane,
+            ] {
+                assert_eq!(
+                    layer.is_explored(18, 18),
+                    expected,
+                    "{profile} {country} {ally} {broadcast} {disable}"
+                );
+                assert_eq!(layer.is_explored(28, 18), expected);
+                assert!(!layer.is_explored(29, 18));
+            }
+        }
+    }
+}

@@ -2158,11 +2158,11 @@ fn defense_observations_share_live_damage_estimates_in_roster_order() {
         blocks[1].observe(&split, cut..2);
         blocks[0].observe(&split, 0..cut);
         assert_eq!(blocks[1].rows(), cut..2);
-        assert_eq!(blocks[0].choose(&split, 0), Some(Some(3)));
+        assert_eq!(blocks[0].choose(&mut split, 0), Some(Some(3)));
         if dense {
-            assert_eq!(blocks[0].choose(&split, 1), None);
+            assert_eq!(blocks[0].choose(&mut split, 1), None);
         } else {
-            assert_eq!(blocks[1].choose(&split, 1), Some(Some(3)));
+            assert_eq!(blocks[1].choose(&mut split, 1), Some(Some(3)));
         }
         assert_eq!(split.save_stamp(), before);
         for block in &blocks {
@@ -2426,4 +2426,41 @@ fn cancelled_ingress_refreshes_the_team_search_at_the_door() {
         assert!(!b.targeting.as_ref().unwrap().ready);
         assert!(assert_team_matches_scan(b, 3, SIDE_PLAYER).is_some());
     });
+}
+
+#[test]
+fn distributed_contacts_rotate_with_identical_live_and_batched_selection() {
+    let setup = || {
+        let units = vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 4, 4),
+            u(2, SIDE_ENEMY, KIND_TANK, 5, 4),
+            u(3, SIDE_ENEMY, KIND_TANK, 4, 5),
+        ];
+        let mut b = Battle::new(16, 16, units, open_map(16, 16));
+        b.set_base_ai(true);
+        b.set_passive_search(0, None);
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 0), (SIDE_ENEMY, 0)]));
+        b.tick = 60;
+        assert!(b.configure(1, range_spec(6)));
+        b.agents[0].distribution = Some(Default::default());
+        b.prepare_targeting_index();
+        b
+    };
+    let (mut live, mut batched) = (setup(), setup());
+    let mut block = DefenseBlock::default();
+    let mut targets = Vec::new();
+    for _ in 0..4 {
+        let before = batched.save_stamp();
+        block.observe(&batched, 0..1);
+        assert_eq!(before, batched.save_stamp());
+        let side = live.hostile_side_hint(0);
+        let id = acquire_in_range(&mut live, 0, side).unwrap();
+        assert_eq!(block.choose(&mut batched, 0), Some(Some(id)));
+        targets.push(id);
+        live.finish_distributed_shot(0, id);
+        batched.finish_distributed_shot(0, id);
+        assert_eq!(live.save_stamp(), batched.save_stamp());
+    }
+    assert_ne!(targets[0], targets[1]);
+    assert_eq!(targets[..2], targets[2..]);
 }

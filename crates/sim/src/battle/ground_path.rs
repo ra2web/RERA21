@@ -8,7 +8,7 @@
 //! proves tiny unreachable pockets before A*; Move best-effort then takes one
 //! improving neighbour instead of flooding the origin component. Per-search
 //! [`MoverFacts`] caches speed / infantry / sub-cell so neighbour expand does
-//! not re-resolve unit id on every edge. Neighbour standability and land-speed
+//! not re-resolve unit id on every edge. Neighbour standability and route cost
 //! share a stamp-gated fact table on [`Scratch`] (filled once per cell/deck
 //! within a `ground_step`); dynamic occupancy and map edits never reuse facts
 //! across searches. Ordinary vehicles may reuse up to 32 cells of a costly
@@ -16,7 +16,7 @@
 //!
 //! Optional [`crate::map::terrain::Grid`] (bound on [`Scratch`]) adds bridge
 //! upper/lower decks, wall crush, terrain-weighted edge costs (land speed
-//! multiplier only), island connectivity (水陆), and infantry sub-cell soft
+//! and wall ownership), island connectivity (水陆), and infantry sub-cell soft
 //! occupancy. Without a grid, behaviour matches the legacy ground_levels +
 //! layer marks.
 //!
@@ -75,6 +75,7 @@ pub(super) struct MoverFacts {
     pub(super) speed: SpeedClass,
     pub(super) infantry: bool,
     pub(super) crush_walls: WallPass,
+    zone_walls: WallPass,
     sub: Option<u8>,
     walker: Option<(u8, Option<u32>)>,
     /// One-based occupancy mark, valid only for the current entry search.
@@ -150,14 +151,14 @@ pub(super) struct Scratch {
     sectors: corridor::SectorChain,
     floors: floor::Sectors,
     crossings: spans::Crossings,
-    /// Per-search cell/deck fact generation (standable + land speed).
+    /// Per-search cell/deck fact generation (standable + route cost).
     fact_gen: u32,
-    /// Stamp parallel to [`Self::fact_ok`] / [`Self::fact_speed`] (dual = 2× cells).
+    /// Stamp parallel to [`Self::fact_ok`] / [`Self::fact_cost`] (dual = 2× cells).
     fact_stamp: Vec<u32>,
     /// Standable for the mover at this cell/deck (valid when stamp == fact_gen).
     fact_ok: Vec<u8>,
-    /// Land speed ‰ at this cell/deck (`0` = terrain-blocked; no grid → `1000`).
-    fact_speed: Vec<u16>,
+    /// Route cost at this cell/deck, including friendly wall ownership.
+    fact_cost: Vec<u32>,
 }
 
 impl Scratch {
@@ -221,7 +222,7 @@ impl Scratch {
         if self.fact_stamp.len() < nodes {
             self.fact_stamp.resize(nodes, 0);
             self.fact_ok.resize(nodes, 0);
-            self.fact_speed.resize(nodes, 0);
+            self.fact_cost.resize(nodes, 0);
         }
     }
 
@@ -564,6 +565,26 @@ impl Battle {
         }
     }
 
+    /// MovementZone determines which destinations can receive an order.
+    /// Crusher determines which walls can be crossed on the way there.
+    pub fn set_wall_zone(&mut self, id: u32, walls: WallPass) -> bool {
+        let Some(i) = self.index_of(id) else {
+            return false;
+        };
+        self.abilities.ensure_len(self.units.len());
+        self.abilities.rows[i].wall_zone = Some(walls);
+        true
+    }
+
+    fn friendly_wall(&self, at: (i32, i32), mover: &MoverFacts) -> bool {
+        let Some((side, house)) = self.wall_house(at.0, at.1) else {
+            return false;
+        };
+        self.index_of(mover.id).is_some_and(|ui| {
+            self.considers_friendly(self.units[ui].side, self.controlling_house(ui), side, house)
+        })
+    }
+
     /// Ordinary crushers share the blocked profile until a soft wall exists.
     #[inline]
     pub(in crate::battle) fn path_wall_pass(&self, ui: Option<usize>) -> WallPass {
@@ -822,7 +843,7 @@ impl Battle {
             return None;
         }
         let dual = self.ground_path.terrain.is_some();
-        // One fact generation per ground_step: neighbour standability / land speed
+        // One fact generation per ground_step: neighbour standability / route cost
         // fill once per cell/deck; never carried into the next search.
         self.ground_path.begin_facts(self.cell_count(), dual);
         // A service order still owns a validated outer cell. If a complete
@@ -980,12 +1001,18 @@ impl Battle {
             Ok(i) => Some(self.ground_path.sub_vals[i]),
             Err(_) => None,
         };
+        let crush_walls = self.path_wall_pass(ui);
+        let zone_walls = ui
+            .and_then(|i| self.abilities.rows.get(i)?.wall_zone)
+            .filter(|_| !self.crush_walls())
+            .unwrap_or(crush_walls);
         MoverFacts {
             id,
             mode,
             speed,
             infantry,
-            crush_walls: self.path_wall_pass(ui),
+            crush_walls,
+            zone_walls,
             sub,
             facility: 0,
             deck_goal: false,
@@ -1101,10 +1128,10 @@ impl Battle {
             let nx = x + sx;
             let ny = y + sy;
             let ni = self.cell_index(nx, ny)?;
-            let (arrive, speed) =
-                self.ground_edge_with_speed(prev_i, ni, (nx, ny), from_bridge, mover)?;
-            // Uneven terrain speed forces A* so road detours can win.
-            if speed != 1000 {
+            let (arrive, cost) =
+                self.ground_edge_with_cost(prev_i, ni, (nx, ny), from_bridge, mover)?;
+            // Leave slower ground and costly wall crossings to A*.
+            if cost != CELL_COST {
                 return None;
             }
             if first.is_none() {
@@ -1144,7 +1171,7 @@ impl Battle {
                 continue;
             };
             let Some((arrive, _)) =
-                self.ground_edge_with_speed(start_i, ni, (nx, ny), from_bridge, mover)
+                self.ground_edge_with_cost(start_i, ni, (nx, ny), from_bridge, mover)
             else {
                 continue;
             };
@@ -1578,20 +1605,19 @@ impl Battle {
                         if old <= g {
                             continue;
                         }
-                        let candidate = g
-                            .saturating_add(terrain_cost(self.ground_path.fact_speed[node]) + bias);
+                        let candidate = g.saturating_add(self.ground_path.fact_cost[node] + bias);
                         if candidate >= old {
                             continue;
                         }
                         candidate
                     } else {
-                        let (open, speed) = self.ground_fact_get_at(ni, xy, false, mover);
+                        let (open, cost) = self.ground_fact_get_at(ni, xy, false, mover);
                         if !open {
                             self.ground_path.seen[node] = stamp;
                             self.ground_path.g[node] = 0;
                             continue;
                         }
-                        let Some(cost) = g.checked_add(terrain_cost(speed) + bias) else {
+                        let Some(cost) = g.checked_add(cost + bias) else {
                             continue;
                         };
                         cost
@@ -1650,12 +1676,12 @@ impl Battle {
                                     EdgeLink::Open { .. }
                                 )
                         );
-                        let (open, speed) = self.ground_fact_get_at(ni, (nx, ny), false, mover);
+                        let (open, cost) = self.ground_fact_get_at(ni, (nx, ny), false, mover);
                         if !open {
                             self.ground_path.seen[node] = stamp;
                             continue;
                         }
-                        let cost = self.traffic_cost(ni, (nx, ny), false, terrain_cost(speed));
+                        let cost = self.traffic_cost(ni, (nx, ny), false, cost);
                         if let Some(ng) = g.checked_add(cost + bias) {
                             self.ground_astar_push(
                                 cur,
@@ -1687,7 +1713,7 @@ impl Battle {
                         if span.is_some() && self.ground_path.seen[node] == stamp {
                             continue;
                         }
-                        // A positive score always has a valid speed fact.
+                        // A positive score always has a valid cost fact.
                         // The start and rejected cells have zero score, so
                         // neither can be improved by an incoming edge.
                         let improved = if self.ground_path.seen[node] == stamp {
@@ -1699,7 +1725,7 @@ impl Battle {
                                 ni,
                                 (nx, ny),
                                 want_bridge,
-                                terrain_cost(self.ground_path.fact_speed[node]),
+                                self.ground_path.fact_cost[node],
                             ) + bias;
                             let ng = g.saturating_add(step);
                             if ng >= old {
@@ -1734,7 +1760,7 @@ impl Battle {
                         let ng = if let Some(ng) = improved {
                             ng
                         } else {
-                            let (standable, speed) =
+                            let (standable, cost) =
                                 self.ground_fact_get_at(ni, (nx, ny), want_bridge, mover);
                             if !standable {
                                 // Only a node rejection is independent of direction.
@@ -1744,8 +1770,7 @@ impl Battle {
                                 continue;
                             }
                             let Some(ng) = g.checked_add(
-                                self.traffic_cost(ni, (nx, ny), want_bridge, terrain_cost(speed))
-                                    + bias,
+                                self.traffic_cost(ni, (nx, ny), want_bridge, cost) + bias,
                             ) else {
                                 continue;
                             };
@@ -1774,7 +1799,7 @@ impl Battle {
                         continue;
                     }
                     if self
-                        .ground_edge_with_speed(cur_cell, ni, (nx, ny), cur_bridge, mover)
+                        .ground_edge_with_cost(cur_cell, ni, (nx, ny), cur_bridge, mover)
                         .is_none()
                     {
                         continue;
@@ -2136,14 +2161,14 @@ impl Battle {
 
     /// Return both facts from one probe so a straight run does not look up
     /// every destination again to check its travel cost.
-    fn ground_edge_with_speed(
+    fn ground_edge_with_cost(
         &mut self,
         from: usize,
         to: usize,
         xy: (i32, i32),
         from_bridge: bool,
         mover: &MoverFacts,
-    ) -> Option<(bool, u16)> {
+    ) -> Option<(bool, u32)> {
         if let Some(grid) = self.ground_path.terrain.as_ref() {
             let origin = self.cell_xy(from);
             let has_to = grid.get(xy.0, xy.1).is_some_and(|c| c.has_bridge());
@@ -2156,14 +2181,14 @@ impl Battle {
                 else {
                     continue;
                 };
-                let (ok, speed) = self.ground_fact_get_at(to, xy, to_bridge, mover);
+                let (ok, cost) = self.ground_fact_get_at(to, xy, to_bridge, mover);
                 if ok {
-                    return Some((to_bridge, speed));
+                    return Some((to_bridge, cost));
                 }
             }
             return None;
         }
-        let (ok, speed) = self.ground_fact_get_at(to, xy, false, mover);
+        let (ok, cost) = self.ground_fact_get_at(to, xy, false, mover);
         if !ok {
             return None;
         }
@@ -2174,7 +2199,7 @@ impl Battle {
                 return None;
             }
         }
-        Some((false, speed))
+        Some((false, cost))
     }
 
     fn ground_edge_arrive_deck(
@@ -2263,14 +2288,14 @@ impl Battle {
         }
     }
 
-    /// Stamp-gated standability; fills land speed for later edge costs.
+    /// Stamp-gated standability; fills the cost for later edges.
     #[inline]
     fn ground_fact_standable(&mut self, cell: usize, on_bridge: bool, mover: &MoverFacts) -> bool {
         self.ground_fact_get(cell, on_bridge, mover).0
     }
 
     #[inline]
-    fn ground_fact_get(&mut self, cell: usize, on_bridge: bool, mover: &MoverFacts) -> (bool, u16) {
+    fn ground_fact_get(&mut self, cell: usize, on_bridge: bool, mover: &MoverFacts) -> (bool, u32) {
         self.ground_fact_get_at(cell, self.cell_xy(cell), on_bridge, mover)
     }
 
@@ -2282,23 +2307,23 @@ impl Battle {
         xy: (i32, i32),
         on_bridge: bool,
         mover: &MoverFacts,
-    ) -> (bool, u16) {
+    ) -> (bool, u32) {
         let idx = self.fact_idx(cell, on_bridge);
         if idx < self.ground_path.fact_stamp.len()
             && self.ground_path.fact_stamp[idx] == self.ground_path.fact_gen
         {
             return (
                 self.ground_path.fact_ok[idx] != 0,
-                self.ground_path.fact_speed[idx],
+                self.ground_path.fact_cost[idx],
             );
         }
-        let (ok, speed) = self.ground_cell_probe(cell, xy, on_bridge, mover);
+        let (ok, cost) = self.ground_cell_probe(cell, xy, on_bridge, mover);
         if idx < self.ground_path.fact_stamp.len() {
             self.ground_path.fact_stamp[idx] = self.ground_path.fact_gen;
             self.ground_path.fact_ok[idx] = u8::from(ok);
-            self.ground_path.fact_speed[idx] = speed;
+            self.ground_path.fact_cost[idx] = cost;
         }
-        (ok, speed)
+        (ok, cost)
     }
 
     #[inline]
@@ -2312,7 +2337,7 @@ impl Battle {
             .0
     }
 
-    /// Standability + destination land speed (once per probe; facts cache the pair).
+    /// Standability + destination cost (once per probe; facts cache the pair).
     #[inline]
     fn ground_cell_probe(
         &self,
@@ -2320,9 +2345,20 @@ impl Battle {
         at: (i32, i32),
         on_bridge: bool,
         mover: &MoverFacts,
-    ) -> (bool, u16) {
+    ) -> (bool, u32) {
         let facts = self.ground_cell_facts(cell, at, on_bridge, mover);
-        self.open_or_breach(cell, on_bridge, mover, facts)
+        let (open, speed) = self.open_or_breach(cell, on_bridge, mover, facts);
+        let mut cost = terrain_cost(speed);
+        // Price losing a friendly segment in route selection only. The
+        // vehicle still crosses at the speed of the underlying surface.
+        if open
+            && !on_bridge
+            && self.terrain_grid().is_some_and(|g| g.cells()[cell].wall)
+            && self.friendly_wall(at, mover)
+        {
+            cost *= 60;
+        }
+        (open, cost)
     }
 
     fn ground_cell_facts(
@@ -2648,7 +2684,7 @@ fn terrain_cost(speed: u16) -> u32 {
 // Medium+ maps run a reverse sealed probe before A*; Move best-effort improves
 // locally when the goal pocket is proven sealed. MoverFacts caches speed /
 // infantry / sub-cell for the search so neighbour expand skips id lookups.
-// Scratch cell facts reuse standability + land speed within one ground_step.
+// Scratch cell facts reuse standability + route cost within one ground_step.
 
 #[cfg(test)]
 mod tests;

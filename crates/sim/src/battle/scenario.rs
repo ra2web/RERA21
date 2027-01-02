@@ -1306,6 +1306,7 @@ impl Battle {
                 | MISSION_ATTACK_MOVE
         ) {
             self.agents[ui].waiting_harvest = false;
+            self.agents[ui].scan.hover_move = false;
         }
         match mission {
             // Campaign Hunt stays active across contact loss and changes

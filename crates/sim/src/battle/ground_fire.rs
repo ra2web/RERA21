@@ -19,6 +19,25 @@ impl Battle {
         self.fixed_fire_at(self.index_of(id)?)
     }
 
+    /// A deployed flying gun cannot lift off from an ordinary ground click.
+    pub fn grounded_emplacement(&self, id: u32) -> bool {
+        self.index_of(id)
+            .is_some_and(|ui| self.agents[ui].motion.jet != 0 && self.is_braced(ui))
+    }
+
+    /// A saturated controller still displays its firing radius. A reticle
+    /// never authorizes a new link or releases an existing one.
+    pub fn full_control_reticle(&self, id: u32, target: u32) -> bool {
+        let (Some(ui), Some(ti)) = (self.index_of(id), self.index_of(target)) else {
+            return false;
+        };
+        self.units[ui].kind == KIND_BASE
+            && self.control_primary(&self.agents[ui])
+            && !self.control_can_auto_acquire(ui)
+            && self.contact_layer_allowed(ui, ti)
+            && self.attack_in_reach(&[id], target)
+    }
+
     fn fixed_fire_at(&self, ui: usize) -> Option<FixedFire> {
         if self.units[ui].kind == KIND_BASE {
             Some(if self.has_weapon(ui) {

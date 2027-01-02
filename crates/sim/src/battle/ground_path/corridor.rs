@@ -236,7 +236,11 @@ impl Battle {
             return Some((self.ground_levels.get(i).copied().unwrap_or(0), 1000));
         };
         let c = &grid.cells()[i];
-        if c.has_bridge() || c.ramp != 0 || c.terrain_object {
+        if c.has_bridge()
+            || c.ramp != 0
+            || c.terrain_object
+            || (c.wall && self.friendly_wall((x, y), mover))
+        {
             return None;
         }
         let speed =
@@ -475,8 +479,8 @@ impl Battle {
             let cell = self.cell_index(at.0, at.1)?;
             let mark = self.deck_mark(cell, false);
             if (mark != 0 && !self.mark_is_living_infantry(mark))
-                || self.ground_edge_with_speed(from, cell, at, false, mover)
-                    != Some((false, lane.speed))
+                || self.ground_edge_with_cost(from, cell, at, false, mover)
+                    != Some((false, super::terrain_cost(lane.speed)))
             {
                 return None;
             }

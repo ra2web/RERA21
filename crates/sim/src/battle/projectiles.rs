@@ -3754,6 +3754,11 @@ impl Battle {
                 self.agents[ti].maneuver = super::maneuvers::Maneuver::None;
                 self.agents[ti].firing_goal = None;
             }
+            // An accepted reply replaces Sticky. Ordinary acquisition
+            // during sentry duty, including charging, keeps the post.
+            if self.is_sticky_watch(ti) {
+                self.leave_sentry_post(ti);
+            }
             self.begin_counterattack(ti, attacker_id);
         }
         // No search would keep these contacts for the unit under fire.

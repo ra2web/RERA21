@@ -108,6 +108,7 @@ pub struct VeteranGlobals {
 /// CombatDamage overlays that bind at rules load (not per-weapon).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CombatGlobals {
+    pub player_return_fire: bool,
     pub player_scatter: bool,
     pub mission_responses: MissionResponses,
     pub c4_delay_ticks: u32,
@@ -150,6 +151,7 @@ impl CombatGlobals {
 impl Default for CombatGlobals {
     fn default() -> Self {
         Self {
+            player_return_fire: false,
             player_scatter: false,
             mission_responses: Default::default(),
             c4_delay_ticks: 0,
@@ -394,7 +396,7 @@ impl Default for AudioVisualGlobals {
             pose_dir: 0,
             savour_ticks: 27,
             idle_period_q16: 135 << 16,
-            ally_reveal: false,
+            ally_reveal: true,
             ambient_change_rate_1000: 100,
             ambient_change_step_1000: 10,
         }
@@ -1418,6 +1420,10 @@ fn parse_combat(lookup: &SectionIndex<'_>) -> CombatGlobals {
         1_000_000,
     );
     CombatGlobals {
+        player_return_fire: lookup
+            .value("CombatDamage", "PlayerReturnFire")
+            .and_then(ini_flag)
+            .unwrap_or(false),
         player_scatter: lookup
             .value("CombatDamage", "PlayerScatter")
             .and_then(ini_flag)
@@ -1973,13 +1979,9 @@ fn parse_audio_visual(lookup: &SectionIndex<'_>) -> AudioVisualGlobals {
         .value("AudioVisual", "PoseDir")
         .and_then(|v| v.trim().parse::<i32>().ok())
         .unwrap_or_default() as u8;
-    // AllyReveal / Ambient* live under [AudioVisual]; fall back to [General] keys.
     av.ally_reveal = parse_bool(
-        lookup
-            .value("AudioVisual", "AllyReveal")
-            .or_else(|| lookup.value("General", "AllyReveal"))
-            .unwrap_or(""),
-        false,
+        lookup.value("AudioVisual", "AllyReveal").unwrap_or(""),
+        av.ally_reveal,
     );
     let rate = parse_milli_scale(
         lookup

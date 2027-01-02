@@ -779,7 +779,9 @@ impl Battle {
         {
             return;
         }
-        if unit.side == super::SIDE_PLAYER {
+        // A vehicle placed on Guard can leave on a counterattack. An
+        // explicit Hold order would confine it to contacts already in range.
+        if unit.side == super::SIDE_PLAYER && unit.kind == KIND_INFANTRY {
             self.guard(&[id]);
         }
         self.agents[ui].motion.parked_guard =

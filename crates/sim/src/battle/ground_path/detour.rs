@@ -206,13 +206,13 @@ impl Battle {
             return None;
         }
         let dest = self.cell_xy(next);
-        let (ok, speed) = self.ground_cell_probe(next, dest, upper, mover);
+        let (ok, cost) = self.ground_cell_probe(next, dest, upper, mover);
         if !ok {
             return None;
         }
         let offset = (dest.0 - start.0, dest.1 - start.1);
         let direction = super::NEIGH8.iter().position(|&d| d == offset)?;
-        walk.stride = super::terrain_cost(speed) + direction as u32 + 1;
+        walk.stride = cost + direction as u32 + 1;
         let plan = self.ground_path.detours.get_mut(&mover.id)?;
         if advanced != 0 {
             plan.cells.pop_front();

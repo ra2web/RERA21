@@ -153,6 +153,7 @@ pub struct AbilityProfile {
     pub omni_crusher: bool,
     pub passenger_ports: Box<[[i16; 3]]>,
     pub crush_walls: bool,
+    pub wall_zone: rera21_sim::map::terrain::WallPass,
     pub tilts_when_crushing: bool,
     pub crushable: bool,
     pub deployed_crushable: bool,
@@ -377,6 +378,7 @@ impl Default for AbilityProfile {
             omni_crusher: false,
             passenger_ports: Box::default(),
             crush_walls: false,
+            wall_zone: Default::default(),
             tilts_when_crushing: true,
             crushable: false,
             deployed_crushable: true,
@@ -701,6 +703,10 @@ fn parse_abilities(lookup: &SectionIndex<'_>, techno: &Techno) -> AbilityProfile
             lookup.value(section, "TiltsWhenCrushes").unwrap_or(""),
             true,
         ),
+        wall_zone: super::zone::plane(super::zone::capabilities(
+            lookup.value(section, "MovementZone").unwrap_or("Normal"),
+        ))
+        .crush_walls,
         crush_walls: lookup
             .value(section, "MovementZone")
             .is_some_and(|name| name.trim().eq_ignore_ascii_case("CrusherAll")),

@@ -1434,3 +1434,32 @@ fn interceptor_checks_supply_on_attack_visits_and_keeps_its_search_deadline() {
         assert_eq!(b.scenario_rng, expected);
     }
 }
+
+#[test]
+fn distributed_guard_shots_release_the_contact_but_keep_the_search_clock() {
+    let mut b = scene(None);
+    b.units[0].kind = KIND_TANK;
+    let guard = Order::Guard { target: 2 };
+    let attack = Order::Attack { target: 2 };
+    b.agents[0].order = guard;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].order, guard);
+    b.agents[0].distribution = Some(Default::default());
+    b.agents[0].scan.next = 125;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].scan.next, 125);
+    assert_eq!(b.agents[0].order, Order::Idle);
+    let cycle = b.agents[0].distribution.as_mut().unwrap();
+    cycle.record(4);
+    cycle.record(3);
+    assert!(cycle.visited(4));
+    assert!(cycle.visited(2));
+    cycle.finish_scan(false);
+    assert!(!cycle.visited(3));
+    assert!(cycle.visited(2));
+    cycle.finish_scan(true);
+    assert!(!cycle.visited(2));
+    b.agents[0].order = attack;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].order, attack);
+}

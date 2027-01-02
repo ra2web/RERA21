@@ -73,8 +73,10 @@ impl Battle {
             let Some(to) = self.cell_index(u, v) else {
                 return false;
             };
-            if grid.is_some_and(|g| g.cells()[to].has_bridge())
-                || self.ground_edge_arrive(from, to, false, mover) != Some(false)
+            if grid.is_some_and(|g| {
+                let tile = &g.cells()[to];
+                tile.has_bridge() || (tile.wall && self.friendly_wall((u, v), mover))
+            }) || self.ground_edge_arrive(from, to, false, mover) != Some(false)
             {
                 return false;
             }

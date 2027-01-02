@@ -13,6 +13,7 @@ mod resource_economy;
 mod teams;
 mod weapons;
 mod wing;
+pub(crate) mod zone;
 
 pub use abilities::{AbilityProfile, CostBonus, Country, CountrySide, ProduceCash, veteran_bit};
 pub use build_rate::BuildRate;

@@ -47,6 +47,7 @@ pub(super) struct SiteOut<'a> {
     pub foundations: &'a mut BTreeMap<String, [i32; 2]>,
     pub facings: &'a mut HashMap<u32, u8>,
     /// Ground under buildings that are never shown.
+    pub sites: Option<&'a mut Vec<rera21_match::battle::HiddenSite>>,
     pub hidden: Option<&'a mut Vec<[i32; 2]>>,
     pub markers: Option<&'a mut Vec<MapMarker>>,
     pub placements: Option<&'a mut crate::campaign::PlacementOrder>,
@@ -77,6 +78,7 @@ pub(super) fn adopt_campaign_sites(
             types: &mut req.types,
             foundations: &mut req.foundations,
             facings,
+            sites: Some(&mut req.hidden_sites),
             hidden: Some(&mut req.hidden_cells),
             markers: Some(&mut req.map_markers),
             placements: Some(order),
@@ -128,6 +130,9 @@ pub(super) fn adopt_neutral_sites(
     if let Some(hidden) = out.hidden.as_deref_mut() {
         hidden.clear();
     }
+    if let Some(sites) = out.sites.as_deref_mut() {
+        sites.clear();
+    }
     if let Some(markers) = out.markers.as_deref_mut() {
         markers.clear();
     }
@@ -152,6 +157,16 @@ pub(super) fn adopt_neutral_sites(
             continue;
         }
         if row.hidden {
+            if let Some(sites) = out.sites.as_deref_mut() {
+                sites.push(rera21_match::battle::HiddenSite {
+                    origin: [row.rx, row.ry],
+                    foundation: [fw, fh],
+                    owner: row.owner.to_owned(),
+                    type_id: row.type_id.to_owned(),
+                    source_row: row.source_row,
+                    visit: 0,
+                });
+            }
             // The post has no entity, but can still announce discovery.
             if let Some(markers) = out.markers.as_deref_mut()
                 && let Some(tag) = crate::campaign::resolve_object_tag(row.tag_raw, &known_tags)
