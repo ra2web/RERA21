@@ -18,7 +18,6 @@ function setup(t, { supported = true, off = false, mouse = false } = {}) {
   const state = { focused: true, exits: 0 };
   const rect = { left: 20, top: 10, width: 640, height: 320 };
   const classes = new Set();
-  const repaint = [];
   state.full = 0;
   const values = new Map(off ? [[preference, 'off']] : []);
   const localStorage = {
@@ -26,7 +25,6 @@ function setup(t, { supported = true, off = false, mouse = false } = {}) {
     setItem: (name, value) => values.set(name, value)
   };
   const window = new EventTarget();
-  window.requestAnimationFrame = fn => repaint.push(fn);
   const document = Object.assign(new EventTarget(), {
     hidden: false,
     pointerLockElement: null,
@@ -81,7 +79,7 @@ function setup(t, { supported = true, off = false, mouse = false } = {}) {
   return {
     input, fire, frame, grant, packets, captures, requests, state, rect, classes,
     values, window, document, canvas, unlocked: () => change(null),
-    paint: () => repaint.splice(0).forEach(fn => fn()),
+    paint: () => { input.beforeFrame(); frame(); input.beforeFrame(); },
     async lock() {
       frame();
       fire('pointerdown');
@@ -336,6 +334,8 @@ test('unlock before tab blur does not synthesize Escape', async t => {
   const b = setup(t);
   await b.lock();
   b.unlocked();
+  b.input.beforeFrame(); // a paint can be queued before the browser announces focus loss
+  assert.ok(!b.packets.some(m => m.unlock));
   dispatch(b.window, 'blur');
   dispatch(b.window, 'focus');
   b.paint();

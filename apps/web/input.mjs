@@ -39,7 +39,7 @@ export function mousePacket(canvas, action, event, relative) {
 }
 
 export function attachInput(canvas, send, { mouse = false, lock = createLock(canvas), toggleFull } = {}) {
-  let battle = false, pendingEscape = false, fullRect, fullPress = null;
+  let battle = false, pendingEscape = null, fullRect, fullPress = null;
   function hitFull(x, y) {
     if (!fullRect || lock.locked || !toggleFull) return false;
     const [left, top, width, height] = fullRect;
@@ -65,20 +65,17 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
   };
   const unlock = () => {
     if (!active || unlocking) return;
-    pendingEscape = false;
+    pendingEscape = null;
     unlocking = true;
     lock.sync(false);
     send({ unlock: true });
   };
   lock.listen({
     onUnlock() {
-      // A tab switch can report loss of lock before blur/visibilitychange.
-      // Let those events cancel Escape before the next visible paint.
-      pendingEscape = true;
+      // A tab switch can report loss of lock before blur, even across
+      // a queued paint. Do not turn that event alone into an Escape key.
+      pendingEscape = { submitted: false };
       lock.sync(false);
-      window.requestAnimationFrame(() => {
-        if (pendingEscape && document.hasFocus() && !document.hidden) unlock();
-      });
     },
     onChange(locked) {
       if (locked) send({ capture: true });
@@ -197,7 +194,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
       return;
     }
     if (e.code === 'Escape' && (lock.locked || unlocking || pendingEscape)) {
-      if (down) unlock();
+      if (down || pendingEscape) unlock();
       return;
     }
     const modifiers = (e.ctrlKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + (e.altKey ? 'Alt+' : '');
@@ -207,7 +204,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
   canvas.addEventListener('blur', () => {
     if (!active) return;
     lock.blur();
-    pendingEscape = false;
+    pendingEscape = null;
     fullPress = null;
     held = null;
     fingers.clear();
@@ -227,7 +224,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
     active = next;
     if (!active) {
       lock.sync(false);
-      pendingEscape = false;
+      pendingEscape = null;
       fullPress = null;
       battle = false;
       held = null;
@@ -241,12 +238,25 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
   window.addEventListener('focus', () => focus(!document.hidden), options);
   document.addEventListener('visibilitychange', () => focus(!document.hidden && document.hasFocus()), options);
   return {
+    // The page has at most one frame in flight. Confirm an implicit Escape
+    // only if a battlefield frame begun after release was presented in the
+    // same focused session. Explicit Escape key events always win immediately.
+    beforeFrame() {
+      if (!pendingEscape) return;
+      if (pendingEscape.submitted) {
+        if (active && battle && document.hasFocus() && !document.hidden) unlock();
+        else pendingEscape = null;
+      } else {
+        pendingEscape.submitted = true;
+      }
+    },
     sync({ eligible, painted, unlockHandled, fullscreenRect }) {
       fullRect = fullscreenRect;
       if (!fullRect) fullPress = null;
       // Cancelling a placement can leave the battlefield running. Wait for
       // the worker to consume Escape, never for a fixed number of frames.
       if (unlockHandled || !eligible) unlocking = false;
+      if (!eligible) pendingEscape = null;
       const entering = active && eligible && !battle;
       battle = active && eligible;
       lock.sync(battle && !unlocking && !pendingEscape);
@@ -256,7 +266,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
     dispose() {
       stop.abort();
       lock.dispose();
-      pendingEscape = false;
+      pendingEscape = null;
       canvas.classList.remove('playing');
     }
   };

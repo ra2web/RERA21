@@ -106,6 +106,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
   function paint() {
     if (!live || !active || busy) return;
     busy = true;
+    input.beforeFrame();
     send({ frame: true });
   }
   $('#audio').disabled = false;
