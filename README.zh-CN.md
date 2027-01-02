@@ -67,7 +67,7 @@ printf '0 fixed-step\n' > artifacts/capture.txt
 
 </details>
 
-## 在 macOS 上试玩
+## 在 macOS 或 Linux 上试玩
 
 用 [rustup](https://rustup.rs/) 安装 Rust，在仓库根目录运行以下命令。将 `/path/to/game` 换成游戏资料目录的绝对路径。首次运行会编译原生客户端。
 
@@ -75,6 +75,8 @@ printf '0 fixed-step\n' > artifacts/capture.txt
 cargo fetch --locked
 ./tools/desktop.sh --assets "/path/to/game" --profile yuri
 ~~~
+
+Linux 下默认使用原生 Wayland 和 Vulkan，请在已设置 `WAYLAND_DISPLAY`（或 `WAYLAND_SOCKET`）的 Wayland 会话中启动。不会自动回退；如需使用 X11 或 XWayland，请设置 `RERA21_WINDOW_BACKEND=x11`，并确认 `DISPLAY` 已设置。此设置不影响 `--offscreen`。
 
 | 游戏 | 启动参数 | 必需的 MIX 资源包 |
 | --- | --- | --- |

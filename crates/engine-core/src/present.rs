@@ -119,6 +119,14 @@ impl Presenter {
         let size = window.outer_size();
         #[cfg(not(target_os = "ios"))]
         let size = window.inner_size();
+        #[cfg(target_os = "linux")]
+        let window_handle = {
+            use winit::raw_window_handle::HasWindowHandle;
+            window
+                .window_handle()
+                .map_err(|e| format!("window handle: {e}"))?
+                .as_raw()
+        };
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window)
@@ -165,14 +173,29 @@ impl Presenter {
             format,
             width,
             height,
-            // Keep drawable acquisition from blocking the game clock for a
-            // full refresh. Fall back to synchronized presentation if needed.
-            present_mode: wgpu::PresentMode::AutoNoVsync,
+            present_mode: no_vsync_present_mode(&caps.present_modes),
             desired_maximum_frame_latency: 1,
             alpha_mode,
             view_formats: vec![],
         };
         surface.configure(&device, &config);
+        #[cfg(target_os = "linux")]
+        {
+            use winit::raw_window_handle::RawWindowHandle;
+            let info = adapter.get_info();
+            let (platform, extension) = match (info.backend, window_handle) {
+                (wgpu::Backend::Vulkan, RawWindowHandle::Wayland(_)) => {
+                    ("wayland", " extension=VK_KHR_wayland_surface")
+                }
+                (_, RawWindowHandle::Wayland(_)) => ("wayland", ""),
+                (_, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => ("x11", ""),
+                _ => ("unknown", ""),
+            };
+            println!(
+                "presenter surface={platform}{extension} backend={:?} device={:?} driver={:?} driver_info={:?} present_mode={:?}",
+                info.backend, info.name, info.driver, info.driver_info, config.present_mode
+            );
+        }
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("present"),
@@ -472,9 +495,31 @@ impl Presenter {
     }
 }
 
+/// Resolve wgpu's AutoNoVsync preference explicitly so the log can name
+/// the selected mode. FIFO is the required fallback for a supported surface.
+#[cfg(not(target_arch = "wasm32"))]
+fn no_vsync_present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    [Immediate, Mailbox]
+        .into_iter()
+        .find(|mode| supported.contains(mode))
+        .unwrap_or(Fifo)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CONTENT_HEIGHT, CONTENT_WIDTH, logical};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn no_vsync_preference_matches_wgpu() {
+        use super::no_vsync_present_mode;
+        use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+
+        assert_eq!(no_vsync_present_mode(&[Fifo, Mailbox, Immediate]), Immediate);
+        assert_eq!(no_vsync_present_mode(&[Fifo, Mailbox]), Mailbox);
+        assert_eq!(no_vsync_present_mode(&[Fifo]), Fifo);
+    }
 
     #[test]
     fn resized_viewport_stays_inside_the_drawable_and_matches_pointer_bounds() {
