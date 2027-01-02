@@ -155,6 +155,72 @@ fn refinery_bib_allows_through_traffic_but_holds_every_build_cell() {
     }
 }
 
+fn check_ordered_occupancy(b: &mut Battle) {
+    assert!(!b.occ_dirty);
+    let ground = b.occ.clone();
+    let covered = b.occ_covered.clone();
+    let aprons = b.apron_cells.clone();
+    let columns = b.vehicle_columns.clone();
+    let air = b.air_occ.clone();
+    let transit = b.air_transit.clone();
+    b.rebuild_occupancy();
+    assert_eq!(ground, b.occ);
+    assert_eq!(covered, b.occ_covered);
+    assert_eq!(aprons, b.apron_cells);
+    assert_eq!(columns, b.vehicle_columns);
+    assert_eq!(air, b.air_occ);
+    assert_eq!(transit, b.air_transit);
+}
+
+#[test]
+fn ground_repaints_match_id_order_on_growth_shrink_and_apron_registration() {
+    let mut b = Battle::new(
+        10,
+        10,
+        vec![
+            u(1, SIDE_PLAYER, KIND_BASE, 1, 1),
+            u(2, SIDE_PLAYER, KIND_TANK, 2, 2),
+            u(3, SIDE_ENEMY, KIND_BASE, 7, 7),
+        ],
+        open_map(10, 10),
+    );
+    assert!(b.set_mobility(2, MOBILITY_FLY));
+    b.ensure_occupancy();
+    assert!(b.reserve_structure(3, 3, 3));
+    for (w, h) in [(2, 4), (4, 2), (1, 1), (4, 4)] {
+        assert!(b.reserve_structure(1, w, h));
+        check_ordered_occupancy(&mut b);
+    }
+    assert!(b.set_factory_apron(3));
+    assert!(b.set_refinery_dock(1));
+    check_ordered_occupancy(&mut b);
+    assert!(b.set_refinery_access(1, true));
+    assert!(b.reserve_structure(1, 2, 3));
+    check_ordered_occupancy(&mut b);
+}
+
+#[test]
+fn authored_bib_preserves_mobile_occupants_in_either_id_order() {
+    for (factory, truck) in [(1, 2), (2, 1)] {
+        let mut b = Battle::new(
+            10,
+            10,
+            vec![
+                u(factory, SIDE_PLAYER, KIND_BASE, 1, 1),
+                u(truck, SIDE_PLAYER, KIND_TANK, 3, 2),
+                u(3, SIDE_ENEMY, KIND_BASE, 7, 7),
+            ],
+            open_map(10, 10),
+        );
+        b.ensure_occupancy();
+        assert!(b.reserve_starting_factory(factory, 3, 3));
+        let door = b.cell_index(3, 2).unwrap();
+        assert_eq!(b.apron_cells.get(&door), Some(&factory));
+        assert_eq!(b.units[(b.occ[door] - 1) as usize].id, truck);
+        check_ordered_occupancy(&mut b);
+    }
+}
+
 #[test]
 fn reserve_structure_paints_footprint_and_allows_self() {
     let mut b = base_duel();

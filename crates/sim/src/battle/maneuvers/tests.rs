@@ -1390,3 +1390,34 @@ fn script_scatter_height_delta_one_ok_two_blocked_fallback_and_none() {
     assert!(flat.script_scatter_one(SIDE_PLAYER, 1, &mut |n| picks_flat.call(n)));
     assert_eq!(order_xy(&flat, 1), Some((3, 2)));
 }
+
+#[test]
+fn a_frozen_ground_unit_still_sparkles_on_the_dispatch_boundary() {
+    let mut b = Battle::new(
+        8,
+        8,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 1, 1),
+            u(2, SIDE_ENEMY, KIND_BASE, 6, 6),
+        ],
+        open_map(8, 8),
+    );
+    b.hold_chrono(1, 48);
+    b.hold_chrono(2, 48);
+    for tick in [23, 24, 25, 48] {
+        b.tick = tick;
+        b.update_maneuvers(&|_, _, _| true);
+    }
+    let sparkles: Vec<_> = b
+        .combat_visuals()
+        .iter()
+        .filter_map(|event| {
+            matches!(
+                event.kind,
+                crate::battle::CombatVisualKind::ChronoSparkle(_)
+            )
+            .then_some((event.tick, event.target))
+        })
+        .collect();
+    assert_eq!(sparkles, [(24, 1)]);
+}

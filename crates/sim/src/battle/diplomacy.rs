@@ -495,12 +495,16 @@ impl Battle {
     /// Explicit diplomatic changes affect the two named houses only.
     pub fn set_house_alliance(&mut self, a: u32, b: u32, form: bool) {
         self.flow.invalidate();
+        let mut changed = false;
         for edge in [(a, b), (b, a)] {
-            if form {
-                self.diplomacy.house_links.insert(edge);
+            changed |= if form {
+                self.diplomacy.house_links.insert(edge)
             } else {
-                self.diplomacy.house_links.remove(&edge);
-            }
+                self.diplomacy.house_links.remove(&edge)
+            };
+        }
+        if changed {
+            self.discard_marches();
         }
     }
 
@@ -864,13 +868,13 @@ impl Battle {
     /// Named campaign participants use their own declarations instead.
     pub fn set_campaign_alliance(&mut self, from: u8, to: u8, form: bool) -> bool {
         self.flow.invalidate();
-        if form {
-            self.diplomacy.set_anger(from, None);
-            self.diplomacy.set_campaign_ally(from, to, true)
-        } else {
-            self.diplomacy.set_anger(from, Some(to));
-            self.diplomacy.set_campaign_ally(from, to, false)
+        let prior = self.allied(from, to);
+        self.diplomacy.set_anger(from, (!form).then_some(to));
+        let accepted = self.diplomacy.set_campaign_ally(from, to, form);
+        if accepted && prior != self.allied(from, to) {
+            self.discard_marches();
         }
+        accepted
     }
 
     /// Direct anger / preferred-enemy side for AI trigger enemy selection.

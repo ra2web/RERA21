@@ -39,6 +39,7 @@ mod edit;
 pub use edit::{CellEdit, TerrainEdit};
 mod floor;
 mod idle;
+mod pairs;
 mod reach;
 mod sea;
 use reach::Contact;
@@ -68,7 +69,7 @@ const SEALED_MAP_CELLS: usize = 4096;
 const SEALED_PROBE_BUDGET: u32 = 64;
 
 /// Per-search mover facts so neighbour expand never re-resolves id → unit/mode.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct MoverFacts {
     id: u32,
     mode: u8,
@@ -146,10 +147,11 @@ pub(super) struct Scratch {
     pub(super) next_floor: Option<(i32, i32)>,
     /// Only movers with a retained path pay for a cell queue.
     routes: BTreeMap<u32, corridor::RetainedRoute>,
-    /// Bounded prefixes of complete detours and elevated crossings.
+    /// Bounded prefixes of complete detours, marches and elevated crossings.
     detours: BTreeMap<u32, detour::Plan>,
     sectors: corridor::SectorChain,
     floors: floor::Sectors,
+    batch: pairs::Batch,
     crossings: spans::Crossings,
     /// Per-search cell/deck fact generation (standable + route cost).
     fact_gen: u32,
@@ -171,14 +173,22 @@ impl Scratch {
         self.detours.remove(&id);
     }
 
-    fn invalidate_caches(&mut self) {
+    fn invalidate_caches(&mut self, wall: Option<(i32, i32)>, opened: bool) {
+        self.batch.invalidate();
         self.following = None;
         self.next_floor = None;
         self.routes.clear();
-        self.detours.clear();
-        self.islands.invalidate();
+        if let (Some((x, y)), Some(grid)) = (wall, &self.terrain) {
+            self.detours
+                .retain(|_, plan| plan.keep_after_wall_edit(x, y, opened));
+            self.islands.wall_changed(grid, x, y);
+        } else {
+            self.detours.clear();
+            self.islands.invalidate();
+            // Wall edits leave elevation, ramps and bridge geometry unchanged.
+            self.floors.clear();
+        }
         self.regions.clear();
-        self.floors.clear();
         self.crossings.invalidate();
         // Drop fact generation so a later search cannot read pre-edit standability.
         self.fact_gen = self.fact_gen.wrapping_add(1);
@@ -297,7 +307,7 @@ impl Battle {
     /// Drop flow + island caches after map edits (bridge collapse, walls, surfaces).
     pub fn invalidate_path_caches(&mut self) {
         self.flow.invalidate();
-        self.ground_path.invalidate_caches();
+        self.ground_path.invalidate_caches(None, false);
     }
 
     /// Island id for `(x,y)` / deck under the mover's speed class.
@@ -494,7 +504,9 @@ impl Battle {
         if !grid.set_wall_with_crushability(x, y, hp, crushable) {
             return false;
         }
-        self.invalidate_path_caches();
+        self.flow.invalidate();
+        // hp == 0 clears the overlay and may open a shortcut off-route.
+        self.ground_path.invalidate_caches(Some((x, y)), hp == 0);
         true
     }
 
@@ -503,10 +515,14 @@ impl Battle {
         let Some(grid) = self.ground_path.terrain.as_mut() else {
             return false;
         };
+        let before = grid.generation();
         let destroyed = grid.damage_wall(x, y, damage);
         if destroyed {
+            self.flow.invalidate();
+            self.ground_path.invalidate_caches(Some((x, y)), true);
             self.remove_destroyed_wall(x, y);
-            self.invalidate_path_caches();
+        } else if grid.generation() != before {
+            self.ground_path.islands.wall_changed(grid, x, y);
         }
         destroyed
     }
@@ -866,10 +882,10 @@ impl Battle {
                 && (self.units[i].x, self.units[i].y) == start
                 && matches!(self.agents[i].order, Order::Move { x, y } if service || (x, y) == goal)
         });
-        if mover.infantry && !self.ground_path.detours.is_empty() {
+        if mover.infantry && !self.ground_path.detours.is_empty() && !self.has_march(id) {
             if facility == 0
                 && !mover.deck_goal
-                && let Some(step) = self.crossing_step(start, goal, &mover)
+                && let Some(step) = self.walk_plan_step(start, goal, &mover)
             {
                 return Some(step);
             }
@@ -1487,6 +1503,17 @@ impl Battle {
             return Some(step);
         }
 
+        // A march is a bounded continuation, never evidence that its goal
+        // is still reachable. Keep the usual island, goal and pocket tests.
+        if mover.infantry && !mover.lone && self.has_march(mover.id) {
+            if best_effort
+                && !start_bridge
+                && let Some(step) = self.walk_plan_step(start, goal, mover)
+            {
+                return Some(step);
+            }
+            self.ground_path.discard_detour(mover.id);
+        }
         self.expand_ground_route(start, goal, mover, best_effort, corridor, span)
     }
 
@@ -1565,6 +1592,18 @@ impl Battle {
         let mut found = false;
         let mut found_node = start_node;
         let mut expanded = 0usize;
+        if ordinary_floor
+            && best_effort
+            && !start_bridge
+            && mover.infantry
+            && let Some(steps) = self.accept_march(start, goal, mover)
+        {
+            // The same backtrack, admission thresholds and storage apply.
+            found = true;
+            found_node = pack_deck(goal_i, false);
+            expanded = steps;
+            self.ground_path.heap.clear();
+        }
 
         while let Some(open) = self.ground_path.heap.pop() {
             if open.total() > mover.limit {
@@ -1593,46 +1632,18 @@ impl Battle {
             // Keep directional bias, occupancy, and improved costs identical
             // to the general search, without testing both layers per edge.
             if level && ordinary_floor {
-                for (direction, &(ox, oy)) in NEIGH8.iter().enumerate() {
-                    let xy = (cx + ox, cy + oy);
-                    let Some(ni) = self.cell_index(xy.0, xy.1) else {
-                        continue;
-                    };
-                    let node = pack_deck(ni, false);
-                    let bias = direction as u32 + 1;
-                    let ng = if self.ground_path.seen[node] == stamp {
-                        let old = self.ground_path.g[node];
-                        if old <= g {
-                            continue;
-                        }
-                        let candidate = g.saturating_add(self.ground_path.fact_cost[node] + bias);
-                        if candidate >= old {
-                            continue;
-                        }
-                        candidate
-                    } else {
-                        let (open, cost) = self.ground_fact_get_at(ni, xy, false, mover);
-                        if !open {
-                            self.ground_path.seen[node] = stamp;
-                            self.ground_path.g[node] = 0;
-                            continue;
-                        }
-                        let Some(cost) = g.checked_add(cost + bias) else {
-                            continue;
-                        };
-                        cost
-                    };
-                    self.ground_astar_push(
-                        cur,
-                        node,
-                        ng,
-                        stamp,
-                        true,
-                        xy,
-                        goal,
-                        &mut best_h,
-                        &mut best_node,
-                    );
+                pairs::expand_level(
+                    self,
+                    mover,
+                    goal,
+                    (cx, cy),
+                    cur,
+                    g,
+                    &mut best_h,
+                    &mut best_node,
+                );
+                if expanded == pairs::PAIR_AT && best_effort && !start_bridge && mover.infantry {
+                    expanded += self.pair_march(start, goal, mover, &mut best_h, &mut best_node);
                 }
                 continue;
             }
@@ -1886,7 +1897,7 @@ impl Battle {
             && let Some(i) = self.index_of(mover.id)
             && self.detour_move(i, start, goal)
         {
-            self.remember_detour(start_node, end_node, mover, false);
+            self.remember_detour(start_node, end_node, mover, detour::Kind::Drive);
         } else if span.is_some()
             && found
             && mover.infantry
@@ -1896,7 +1907,15 @@ impl Battle {
             && self.is_walking_infantry(i)
             && (self.follows_order(i) || self.pursuing_order(i))
         {
-            self.remember_detour(start_node, end_node, mover, true);
+            self.remember_detour(start_node, end_node, mover, detour::Kind::Crossing);
+        } else if ordinary_floor
+            && found
+            && best_effort
+            && !start_bridge
+            && expanded >= detour::MIN_MARCH_EXPANDED
+            && self.march_order(start, goal, mover)
+        {
+            self.remember_detour(start_node, end_node, mover, detour::Kind::March);
         }
         // Keep the child of the first step as we backtrack. No additional
         // search or path allocation is needed to look ahead one turn.

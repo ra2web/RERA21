@@ -95,3 +95,28 @@ fn join_returns_values_in_argument_order() {
         assert_eq!((result, a, b), ((2, 3), alloc::vec![11], alloc::vec![12]));
     }
 }
+
+#[test]
+fn row_bands_cover_whole_rows_and_keep_scratch_in_scan_order() {
+    let mut buffers = vec![(7, 11)];
+    for (width, height) in [(0, 8), (1, 1), (65536, 1), (313, 241), (137, 701)] {
+        let mut items = vec![u32::MAX; width * height];
+        let split = super::try_split_rows(&mut items, width, &mut buffers, |start, part, slot| {
+            assert!(!part.is_empty());
+            assert!(start.is_multiple_of(width));
+            assert!(part.len().is_multiple_of(width));
+            *slot = (start, start + part.len());
+            for (i, cell) in part.iter_mut().enumerate() {
+                *cell = (start + i) as u32;
+            }
+        });
+        if split {
+            assert!(buffers.len() >= 2);
+            assert_exact_cover(items.len(), &buffers);
+            assert_slice_identity(&items);
+        } else {
+            assert!(width == 0 || height == 1 || !super::split_roster(items.len()));
+            assert!(items.iter().all(|&v| v == u32::MAX));
+        }
+    }
+}

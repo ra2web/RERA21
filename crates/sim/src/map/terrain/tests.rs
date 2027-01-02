@@ -271,3 +271,126 @@ fn islands_join_diagonally_across_open_land() {
     let b = Grid::island_at(&ids, 2, 1, 1, false).unwrap();
     assert_eq!(a, b, "diagonal adjacency joins the same island");
 }
+
+#[test]
+fn wall_edits_repair_planes_without_exposing_them_to_read_only_queries() {
+    let mut grid = Grid::default();
+    grid.resize(5, 3);
+    let mut bank = IslandBank::default();
+    let foot = IslandKey {
+        speed: SpeedClass::Foot,
+        infantry: true,
+        crush_walls: WallPass::Blocked,
+    };
+    let crusher = IslandKey {
+        speed: SpeedClass::Track,
+        infantry: false,
+        crush_walls: WallPass::Crushable,
+    };
+    for key in [foot, crusher] {
+        bank.islands_for(&grid, key);
+        assert!(bank.ready_plane(&grid, key).is_some());
+    }
+
+    // Each edit leaves the neighbours connected around the other side.
+    for y in [0, 1] {
+        assert!(grid.set_wall_with_crushability(2, y, 100, true));
+        bank.wall_changed(&grid, 2, y);
+        assert!(bank.active().is_empty());
+        for slot in &bank.slots {
+            assert_eq!(slot.generation, Some(grid.generation()));
+            assert!(bank.ready_plane(&grid, slot.key).is_none());
+        }
+    }
+    let center = pack_deck(grid.index(2, 1).unwrap(), false);
+    assert_eq!(bank.islands_for(&grid, foot)[center], 0);
+    assert!(bank.ready_plane(&grid, foot).is_some());
+    assert!(bank.ready_plane(&grid, crusher).is_none());
+    assert_ne!(bank.islands_for(&grid, crusher)[center], 0);
+
+    // The third wall cuts the foot plane, but does not impede crushers.
+    assert!(grid.set_wall_with_crushability(2, 2, 100, true));
+    bank.wall_changed(&grid, 2, 2);
+    assert_eq!(bank.slots[0].generation, None);
+    assert_eq!(bank.slots[1].generation, Some(grid.generation()));
+    let ids = bank.islands_for(&grid, foot);
+    assert_ne!(ids[center - 2], ids[center + 2]);
+    assert!(!grid.damage_wall(2, 1, 1));
+    bank.wall_changed(&grid, 2, 1);
+    assert_eq!(bank.slots[0].generation, Some(grid.generation()));
+    assert!(bank.ready_plane(&grid, foot).is_none());
+    assert!(grid.damage_wall(2, 1, 99));
+    bank.wall_changed(&grid, 2, 1);
+    assert_eq!(bank.slots[0].generation, None);
+    let ids = bank.islands_for(&grid, foot);
+    assert_eq!(ids[center - 2], ids[center + 2]);
+
+    // A wall cannot revive labels invalidated by a separate terrain edit.
+    assert!(grid.set_bridge(1, 0, BridgeDeck::Low, 1, None));
+    assert!(grid.set_wall(3, 1, 10));
+    bank.wall_changed(&grid, 3, 1);
+    assert!(bank.slots.iter().all(|s| s.generation.is_none()));
+}
+
+#[test]
+fn repaired_labels_match_full_flood_on_mixed_heights_and_decks() {
+    let mut grid = Grid::default();
+    grid.resize(13, 11);
+    for (i, cell) in grid.cells_mut().iter_mut().enumerate() {
+        cell.terrain = [1, 1, 9, 1, 7, 10, 1][i % 7];
+        cell.land = LandKind::from_terrain_byte(cell.terrain);
+        cell.z = ((i / 17) % 3) as u8;
+        cell.terrain_object = i.is_multiple_of(11);
+        cell.occupy_bits = if i.is_multiple_of(2) { 4 } else { 31 };
+        if i.is_multiple_of(5) {
+            cell.bridge = if i.is_multiple_of(3) {
+                BridgeDeck::Low
+            } else {
+                BridgeDeck::High
+            };
+            cell.bridge_land = Some(if i.is_multiple_of(4) {
+                LandKind::Wall
+            } else {
+                LandKind::Road
+            });
+            cell.bridge_elev = 1;
+            cell.bridge_along_x = Some(i.is_multiple_of(2));
+        }
+    }
+    let mut speeds = LandSpeeds::default();
+    speeds.set(LandKind::Wall, SpeedClass::Hover, 200);
+    grid.set_land_speeds(speeds);
+    let mut bank = IslandBank::default();
+    let mut scratch = Vec::new();
+    let mut expected = vec![0; 2 * grid.cell_count()];
+    let mut seed = 11u32;
+    for step in 0..240 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let x = (seed % 13) as i32;
+        let y = ((seed >> 16) % 11) as i32;
+        let hp = if seed & 1 == 0 { 0 } else { 8 };
+        assert!(grid.set_wall_with_crushability(x, y, hp, seed & 2 != 0));
+        bank.wall_changed(&grid, x, y);
+        for speed in [
+            SpeedClass::Foot,
+            SpeedClass::Track,
+            SpeedClass::Float,
+            SpeedClass::Hover,
+        ] {
+            for crush_walls in [WallPass::Blocked, WallPass::Crushable, WallPass::All] {
+                let key = IslandKey {
+                    speed,
+                    infantry: speed == SpeedClass::Foot,
+                    crush_walls,
+                };
+                expected.fill(0);
+                grid.flood_islands(key, &mut expected, &mut scratch);
+                assert_eq!(
+                    bank.islands_for(&grid, key),
+                    expected,
+                    "edit {step}, {key:?}"
+                );
+            }
+        }
+    }
+}

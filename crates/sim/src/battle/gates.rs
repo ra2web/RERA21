@@ -26,7 +26,7 @@ impl Battle {
                 opening: false,
                 hold: 0,
             });
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
     }
 
@@ -75,14 +75,14 @@ impl Battle {
         };
         // A failed search during construction may have sealed this corridor.
         if self.structure_completed_at(unit.id) == Some(self.tick) {
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
         if g.opening {
             g.position += 1;
             if g.position == g.travel {
                 g.opening = false;
                 g.hold = g.delay;
-                self.flow.invalidate();
+                self.invalidate_structure_paths();
             }
         } else if g.position == g.travel {
             let Some(fp) = self.footprint(unit.id) else {
@@ -102,7 +102,7 @@ impl Battle {
                 g.hold -= 1;
             } else {
                 g.position -= 1;
-                self.flow.invalidate();
+                self.invalidate_structure_paths();
             }
         } else if g.position > 0 {
             g.position -= 1;

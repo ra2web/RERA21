@@ -3294,6 +3294,16 @@ impl Battle {
     ) {
         let full_base_ai = self.base_ai && !self.campaign;
         for ui in rows {
+            let agent = &self.agents[ui];
+            if self.targeting_delay != 0
+                && agent.order == Order::Idle
+                && agent.scan.waiting_for_guard(
+                    self.tick,
+                    self.units[ui].kind == KIND_BASE || agent.building_guard.is_some(),
+                )
+            {
+                continue;
+            }
             // Noncombat service missions run even without autonomous targeting.
             if self.agents[ui].building_guard.is_some() && !self.has_weapon(ui) {
                 if self.tick >= self.agents[ui].scan.visit {
@@ -3536,7 +3546,9 @@ impl Battle {
         self.ensure_occupancy();
         self.release_serviced_vehicles();
         if self.vehicle_columns.is_empty() {
+            self.begin_march_batch();
             self.resolve_movers_with_accounts(0..self.units.len(), false, debit);
+            self.end_march_batch();
             return;
         }
         // Snapshot the visit permutation before the first reservation
@@ -4675,6 +4687,11 @@ impl Battle {
             if self.units[i].hp <= 0 {
                 let id = self.units[i].id;
                 if self.units[i].kind == KIND_BASE {
+                    // Dirty occupancy skips occ_clear_unit_cells. Even a
+                    // building without a registered footprint held its anchor.
+                    if !remap_occ {
+                        self.invalidate_structure_paths();
+                    }
                     self.dirty_grid(i);
                     self.note_base_refresh(self.units[i].side, None);
                 }
@@ -6095,7 +6112,7 @@ impl Battle {
         self.occ_dirty = false;
         // Fixed KIND_BASE walls feed the distance field; mobile inserts leave it warm.
         if self.units.get(pos).is_some_and(|u| u.kind == KIND_BASE) {
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
         self.on_unit_row_insert(pos);
     }
@@ -6145,7 +6162,7 @@ impl Battle {
         }
         // Building death / footprint release only; ordinary movers keep the field.
         if base_wall {
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
     }
 

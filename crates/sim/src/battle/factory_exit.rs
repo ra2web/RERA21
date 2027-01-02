@@ -157,14 +157,22 @@ impl Battle {
         if fp.w <= 0 || fp.h <= 0 {
             return false;
         }
-        let pos = self.factory_aprons.partition_point(|&x| x < id);
-        if self.factory_aprons.get(pos).copied() == Some(id) {
-            return true;
+        if self.register_factory_apron(id) {
+            self.repaint_footprint(ui, (fp.w, fp.h), (fp.w, fp.h));
+            if fp.w > 1 {
+                self.discard_marches();
+            }
         }
+        true
+    }
+
+    /// Record apron ownership once. The caller repaints the entire site
+    /// after committing its dimensions and door configuration.
+    pub(super) fn register_factory_apron(&mut self, id: u32) -> bool {
+        let Err(pos) = self.factory_aprons.binary_search(&id) else {
+            return false;
+        };
         self.factory_aprons.insert(pos, id);
-        // Drop east-column structure paint without a full terrain rebuild.
-        self.rebuild_occupancy();
-        self.flow.invalidate();
         true
     }
 

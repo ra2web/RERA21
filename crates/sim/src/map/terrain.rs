@@ -316,20 +316,22 @@ pub struct IslandKey<C = bool> {
 #[derive(Clone, Debug, Default)]
 struct IslandSlot {
     key: IslandKey<WallPass>,
-    /// [`Grid::generation`] observed when `ids` were last rebuilt.
-    generation: u32,
+    /// Terrain version described by the labels, including local repairs.
+    generation: Option<u32>,
     ids: Vec<u16>,
+    /// Read-only consumers see a plane only after a query on this version.
     ready: bool,
 }
 
 /// Per-speed-class island bank so Foot / Track / Amphibious do not thrash one shared plane.
 ///
-/// Baseline keeps a `passabilityGraphs` map keyed by speed+infantry+crush; this is the
-/// continuous-storage equivalent. Shared `stack` avoids hot-path alloc on rebuild.
+/// Profiles share the rebuild buffer. A single wall edit can change
+/// connectivity for some profiles while leaving others intact.
 #[derive(Clone, Debug, Default)]
 pub struct IslandBank {
     slots: Vec<IslandSlot>,
     stack: Vec<usize>,
+    bands: Vec<connected::Band>,
     /// Last [`Self::ensure`] slot (for [`Self::active`] without a second key search).
     active: usize,
 }
@@ -339,6 +341,7 @@ impl IslandBank {
     /// Keeps id buffers for reuse (no free/realloc thrash).
     pub fn invalidate(&mut self) {
         for slot in &mut self.slots {
+            slot.generation = None;
             slot.ready = false;
         }
         self.active = 0;
@@ -348,6 +351,7 @@ impl IslandBank {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.stack.clear();
+        self.bands.clear();
         self.active = 0;
     }
 
@@ -361,6 +365,7 @@ impl IslandBank {
     pub fn active(&self) -> &[u16] {
         self.slots
             .get(self.active)
+            .filter(|s| s.ready)
             .map(|s| s.ids.as_slice())
             .unwrap_or(&[])
     }
@@ -384,47 +389,31 @@ impl IslandBank {
     pub(crate) fn ready_plane(&self, grid: &Grid, key: IslandKey<WallPass>) -> Option<&[u16]> {
         self.slots
             .iter()
-            .find(|s| s.ready && s.key == key && s.generation == grid.generation())
+            .find(|s| s.ready && s.key == key && s.generation == Some(grid.generation()))
             .map(|s| s.ids.as_slice())
     }
 
     pub(crate) fn islands_for(&mut self, grid: &Grid, key: IslandKey<WallPass>) -> &[u16] {
         let generation = grid.generation();
-        if let Some(i) = self
+        let i = self
             .slots
             .iter()
-            .position(|s| s.ready && s.key == key && s.generation == generation)
-        {
-            self.active = i;
-            return &self.slots[i].ids;
-        }
-        let slot_i = if let Some(i) = self.slots.iter().position(|s| s.key == key) {
-            i
-        } else {
-            self.slots.push(IslandSlot {
-                key,
-                generation: 0,
-                ids: Vec::new(),
-                ready: false,
+            .position(|s| s.key == key)
+            .unwrap_or_else(|| {
+                self.slots.push(IslandSlot {
+                    key,
+                    ..IslandSlot::default()
+                });
+                self.slots.len() - 1
             });
-            self.slots.len() - 1
-        };
-        let mut ids = core::mem::take(&mut self.slots[slot_i].ids);
-        let mut stack = core::mem::take(&mut self.stack);
-        grid.rebuild_islands(
-            key.speed,
-            key.infantry,
-            key.crush_walls,
-            &mut ids,
-            &mut stack,
-        );
-        self.stack = stack;
-        self.slots[slot_i].ids = ids;
-        self.slots[slot_i].generation = generation;
-        self.slots[slot_i].ready = true;
-        self.slots[slot_i].key = key;
-        self.active = slot_i;
-        &self.slots[slot_i].ids
+        let slot = &mut self.slots[i];
+        if slot.generation != Some(generation) {
+            grid.rebuild_profile(key, &mut slot.ids, &mut self.stack, &mut self.bands);
+            slot.generation = Some(generation);
+        }
+        slot.ready = true;
+        self.active = i;
+        &slot.ids
     }
 }
 
@@ -844,15 +833,24 @@ impl Grid {
         ids: &mut Vec<u16>,
         stack: &mut Vec<usize>,
     ) {
-        let crush_walls = crush_walls.into();
-        ids.resize(self.cells.len() * 2, 0);
-        stack.clear();
         let key = IslandKey {
             speed,
             infantry,
-            crush_walls,
+            crush_walls: crush_walls.into(),
         };
-        if !self.label_islands(key, ids, stack) {
+        self.rebuild_profile(key, ids, stack, &mut Vec::new());
+    }
+
+    fn rebuild_profile(
+        &self,
+        key: IslandKey<WallPass>,
+        ids: &mut Vec<u16>,
+        stack: &mut Vec<usize>,
+        bands: &mut Vec<connected::Band>,
+    ) {
+        ids.resize(self.cells.len() * 2, 0);
+        stack.clear();
+        if !self.label_islands(key, ids, stack, bands) {
             // A fragmented map can exhaust provisional labels even when
             // the final components fit. Keep the original wrap semantics.
             ids.fill(0);

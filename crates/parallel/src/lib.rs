@@ -184,6 +184,41 @@ pub fn for_each_slice<T: Send>(items: &mut [T], visit: impl Fn(usize, &mut [T]) 
     );
 }
 
+/// Divide a dense grid into whole rows, with reusable per-band scratch.
+/// Returns false without touching either buffer if a direct pass is cheaper.
+/// The caller receives completed bands in scan order, regardless of timing.
+#[must_use]
+pub fn try_split_rows<T: Send, B: Default + Send>(
+    items: &mut [T],
+    width: usize,
+    buffers: &mut Vec<B>,
+    visit: impl Fn(usize, &mut [T], &mut B) + Sync,
+) -> bool {
+    if width == 0 || !items.len().is_multiple_of(width) {
+        return false;
+    }
+    let rows = items.len() / width;
+    let parts = lanes(items.len(), CELL_GRAIN).min(rows);
+    if parts < 2 {
+        return false;
+    }
+    let band = rows.div_ceil(parts) * width;
+    buffers.resize_with(items.len().div_ceil(band), B::default);
+    let (first, rest) = items.split_at_mut(band);
+    let (head, tail) = buffers.split_at_mut(1);
+    let visit = &visit;
+    backend::scope(|scope| {
+        for (i, (part, scratch)) in rest.chunks_mut(band).zip(tail).enumerate() {
+            scope.spawn(move |_| {
+                visit((i + 1) * band, part, scratch);
+                Task::Simulation.completed();
+            });
+        }
+        visit(0, first, &mut head[0]);
+    });
+    true
+}
+
 /// Keep the render plane separate from simulation scheduling and diagnostics.
 /// Each lane writes at least 256 KiB on a split.
 pub fn for_each_frame_slice(pixels: &mut [[u8; 4]], visit: impl Fn(usize, &mut [[u8; 4]]) + Sync) {

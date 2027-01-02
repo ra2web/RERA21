@@ -187,6 +187,13 @@ impl PassiveScan {
         self.visit = now;
     }
 
+    /// A guard may wake on its search clock or on an earlier mission visit.
+    /// Mobile guards without a contact have only the search clock.
+    pub(in crate::battle) fn waiting_for_guard(&self, tick: u32, building: bool) -> bool {
+        tick < self.next
+            && (tick < self.visit || (!building && self.pending == 0 && !self.intercepting))
+    }
+
     pub(in crate::battle) fn has_move_search(&self) -> bool {
         self.team_search || self.opportunity != 0
     }
@@ -1010,6 +1017,18 @@ impl Battle {
         i: usize,
         explored: &dyn Fn(u8, i32, i32) -> bool,
     ) {
+        // A settled guard cannot change duty before its mission clock.
+        // Returning to a post on the last footfall and clearing a drive
+        // response are immediate, independent of that clock.
+        let a = &self.agents[i];
+        if self.tick < a.scan.visit
+            && matches!(a.order, Order::Idle | Order::Guard { .. })
+            && a.ground_guard.is_some_and(|g| g.duty == Duty::Guard)
+            && !a.scan.drive_response
+            && a.motion.walk_arrival != self.tick
+        {
+            return;
+        }
         if self.guard_unavailable(i) {
             return;
         }
@@ -1371,6 +1390,9 @@ impl Battle {
     pub(in crate::battle) fn visit_opportunity(&mut self, ui: usize) {
         let team = core::mem::take(&mut self.agents[ui].scan.team_search);
         let agent = &self.agents[ui];
+        if agent.scan.opportunity == 0 && self.tick < agent.scan.next {
+            return;
+        }
         let eligible = (agent.opportunity_fire || (team && matches!(agent.order, Order::Move { .. })))
             && !agent.sleeping
             && !agent.hunting
