@@ -1638,6 +1638,36 @@ fn an_elevated_turret_scans_from_its_foundation_center_before_testing_reach() {
 }
 
 #[test]
+fn hunt_and_quarry_skip_boarders_before_looking_up_the_target_island() {
+    use crate::map::terrain::Grid;
+    let mut b = Battle::new(
+        16,
+        16,
+        vec![
+            u(1, SIDE_ENEMY, KIND_TANK, 6, 6),
+            u(2, SIDE_PLAYER, KIND_TANK, 8, 6),
+            u(3, SIDE_PLAYER, KIND_TANK, 9, 6),
+        ],
+        open_map(16, 16),
+    );
+    b.set_campaign(true);
+    let mut grid = Grid::default();
+    grid.resize(16, 16);
+    assert!(b.bind_terrain(grid));
+    assert!(b.configure(1, range_spec(6)));
+    b.start_boarding(1, 1, false);
+    assert!(b.search_region(0).is_some());
+    for expected in [Some(3), None] {
+        assert_eq!(b.hunt_nearest_foe(0), expected);
+        assert_eq!(
+            b.script_quarry_target(SIDE_ENEMY, &[1], &[], |_, _, _| true),
+            expected
+        );
+        b.units[2].hp = 0;
+    }
+}
+
+#[test]
 fn quarry_search_respects_jumpjet_layer_without_disarming_local_defense() {
     use crate::battle::AIR_TARGET_HEIGHT;
     for kind in [KIND_INFANTRY, KIND_TANK] {

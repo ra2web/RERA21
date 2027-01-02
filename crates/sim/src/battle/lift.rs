@@ -241,7 +241,7 @@ impl Battle {
             let Some(i) = self.index_of(id) else {
                 continue;
             };
-            if self.units[i].side != side || self.units[i].hp <= 0 {
+            if self.units[i].side != side || !self.units[i].has_combat_position() {
                 continue;
             }
             let host = self.has_transport_hold(i);
@@ -270,7 +270,7 @@ impl Battle {
             return false;
         };
         let u = self.units[ui];
-        if u.side != side || u.hp <= 0 {
+        if u.side != side || !u.has_combat_position() {
             return false;
         }
         if u.kind == KIND_BASE || self.agents[ui].mobility == MOBILITY_FLY {

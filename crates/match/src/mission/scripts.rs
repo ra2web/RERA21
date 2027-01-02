@@ -3350,7 +3350,7 @@ impl Teams {
 fn find_nearest_occupiable(battle: &Battle, unit_id: u32) -> Option<u32> {
     let units = battle.units();
     let ui = units.binary_search_by_key(&unit_id, |u| u.id).ok()?;
-    if units[ui].hp <= 0 {
+    if !units[ui].has_combat_position() {
         return None;
     }
     let origin = rescue_center(battle, &units[ui]);
@@ -3492,7 +3492,7 @@ fn target_alive(battle: &Battle, id: u32) -> bool {
     let units = battle.units();
     units
         .binary_search_by_key(&id, |u| u.id)
-        .is_ok_and(|i| units[i].hp > 0)
+        .is_ok_and(|i| units[i].has_combat_position())
 }
 
 /// Static target properties are indexed once by the final type catalog.
@@ -3558,7 +3558,7 @@ pub(super) fn team_leader(battle: &Battle, members: &[u32]) -> Option<(u32, i32,
             continue;
         }
         if let Ok(i) = units.binary_search_by_key(&id, |u| u.id)
-            && units[i].hp > 0
+            && units[i].has_combat_position()
         {
             return Some((id, units[i].x, units[i].y));
         }
