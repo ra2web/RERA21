@@ -300,3 +300,42 @@ export function lanScenario({ profile, ticks = 32, localRow }) {
   }
   return { requests, verify };
 }
+
+// A long detour with independent destinations, followed by a new command
+// while the group is still walking. Compare every turn, including idle ones.
+export function marchScenario(profile, op = 'attackMove') {
+  const width = 256, height = 256;
+  const terrain = Array(width * height).fill(11);
+  const blocked = [];
+  for (let y = 0; y < 124; y++) {
+    const index = y * width + 96;
+    terrain[index] = 9;
+    blocked.push(index);
+  }
+  const units = Array.from({ length: 16 }, (_, i) => ({
+    id: i + 1, side: 0, kind: 0, x: 48, y: 6 + i * 4, hp: 100
+  }));
+  const sentry = { id: units.length + 1, side: 1, kind: 0, x: 243, y: 234, hp: 100 };
+  const start = {
+    op: 'start', profileId: profile, width, height, blocked, units: [...units, sentry],
+    types: Object.fromEntries([...units, sentry].map(u => [u.id, 'Scout'])),
+    rules: sections({ InfantryTypes: ['Scout'], Scout: { Strength: 100, Locomotor: 'Infantry', Speed: 6 } }),
+    simulationSeed: 43
+  };
+  const requests = [[start, terrain]];
+  for (const u of units) requests.push({ op, ids: [u.id], x: 144, y: u.y + 6 });
+  let tick = 0;
+  for (let i = 0; i < 64; i++) {
+    if (i === 32) requests.push({ op: 'move', ids: [1, 2], x: 12, y: 20 });
+    requests.push({ op: 'step', ticks: 1 });
+  }
+  function verify(index, state) {
+    if (!index) tick = 0;
+    if (requests[index].op === 'step') tick++;
+    assert.ifError(state.error);
+    assert.equal(state.tick, tick);
+    assert.ok(state.units.every(u => u.x !== 96 || u.y >= 124), 'crossed water');
+    if (tick === 64) assert.ok(state.units.some((u, i) => u.side === 0 && u.y > units[i].y), 'no detour');
+  }
+  return { name: profile + '-' + op + '-march', diagnostic: true, requests, verify };
+}

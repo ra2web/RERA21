@@ -1,11 +1,17 @@
 // Keep simulation and rendering off the DOM thread. At most one frame is in flight.
-import { loadClient, presenter } from './runtime.mjs';
+import { loadClient, presenter, simulationWake } from './runtime.mjs';
 import { mountFiles } from './resources.mjs';
 
 let unlockHandled = false;
 const touchPhase = { start: 0, move: 1, end: 2, cancel: 3 };
 let client, memory, game, present, active = true, sound = false, failed = false;
 let frameBytes, lastTasks = 0, lastRenderTasks = 0;
+function abort(error) {
+  failed = true;
+  simulation.stop();
+  postMessage({ error: String(error) });
+}
+const simulation = simulationWake(globalThis, () => game.pump(), abort);
 globalThis.visitWebsite = () => postMessage({ visitWebsite: true });
 globalThis.logFault = text => { throw Error(text); };
 globalThis.audioSamples = (samples, rate) => {
@@ -67,6 +73,8 @@ function frame(recycled) {
     info.pixels = pixels;
     postMessage(info, [pixels.buffer]);
   } else postMessage(info);
+  if (active && !info.quit) simulation.start();
+  else simulation.stop();
 }
 
 self.onmessage = async ({ data: m }) => {
@@ -95,10 +103,10 @@ self.onmessage = async ({ data: m }) => {
     else if (m.modifiers !== undefined) game.modifiers(m.modifiers);
     else if (m.focus !== undefined) {
       active = m.focus;
+      if (!active) simulation.stop();
       game.focus(active);
     }
   } catch (e) {
-    failed = true;
-    postMessage({ error: String(e) });
+    abort(e);
   }
 };

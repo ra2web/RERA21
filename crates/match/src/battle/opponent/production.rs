@@ -50,14 +50,34 @@ pub(super) fn recruit_class(rules: &Rules, product: &Techno) -> u8 {
     }
 }
 
+/// Derived from the same ownership sample as prerequisites, never used to
+/// authorize a live job. Its producer can still be captured between visits.
+#[derive(Default)]
+pub(super) struct Capacity {
+    counts: [u32; super::super::factory::catalog::PRIMARY_SLOTS],
+    pub(super) yard: bool,
+    pub(super) building: bool,
+    pub(super) infantry: bool,
+    pub(super) vehicle: bool,
+}
+
+impl Capacity {
+    pub(super) fn observe(&mut self, t: &Techno, count: u32) {
+        self.yard |= t.construction_yard;
+        if let Some(slot) = producer_slot(t) {
+            self.counts[slot] += count.max(1);
+            if !t.water_bound {
+                self.building |= slot == P_BUILDING;
+                self.infantry |= slot == P_INFANTRY;
+                self.vehicle |= slot == P_WAR;
+            }
+        }
+    }
+}
+
 impl Opponent {
-    pub(super) fn factory_count(&self, rules: &Rules, slot: usize) -> u32 {
-        self.owned
-            .iter()
-            .filter_map(|id| rules.get(id))
-            .filter(|t| producer_slot(t) == Some(slot))
-            .map(|t| self.build_plan.count(t.index).max(1))
-            .sum()
+    pub(super) fn factory_count(&self, slot: usize) -> u32 {
+        self.capacity.counts[slot]
     }
 
     pub(super) fn product_slot(&mut self, rules: &Rules, slot: usize) -> &mut Option<Job> {

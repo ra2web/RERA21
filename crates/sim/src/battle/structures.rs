@@ -96,6 +96,9 @@ impl Battle {
         if u.kind == KIND_BASE {
             // The owner decides which units may break through a structure.
             self.flow.invalidate();
+            if changed {
+                self.discard_marches();
+            }
         }
         if u.kind == KIND_BASE && side != u.side {
             self.note_base_refresh(side, Some(u.id));
@@ -138,6 +141,15 @@ pub(super) struct StructureFootprint {
     pub h: i32,
     dock: DockAccess,
     pub roof_levels: u8,
+}
+
+/// Final access of a newly placed building. Its whole site must be vacant,
+/// including the part on which units can subsequently travel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FoundationAccess {
+    Solid,
+    FactoryApron,
+    Refinery { apron: bool },
 }
 
 /// The unloading slot is always the center of the edge. A bib changes
@@ -229,7 +241,7 @@ impl Battle {
             }
         }
         self.insert_arrival(unit, super::idle_agent(), None, None);
-        self.commit_footprint(id, w, h, false);
+        self.commit_footprint(id, w, h, FoundationAccess::Solid);
         self.clear_foundation_marks(x, y, w, h);
         true
     }
@@ -564,7 +576,21 @@ impl Battle {
     /// Commit a newly constructed footprint, as opposed to loading an
     /// existing site. Failed placements leave ground decorations intact.
     pub fn place_structure(&mut self, id: u32, w: i32, h: i32) -> bool {
-        if !self.reserve_structure(id, w, h) {
+        self.place_structure_with_access(id, w, h, FoundationAccess::Solid)
+    }
+
+    /// Validate as a complete construction site, then paint the final footprint
+    /// once. Opening an existing building's exit is a separate topology change.
+    pub fn place_structure_with_access(
+        &mut self,
+        id: u32,
+        w: i32,
+        h: i32,
+        access: FoundationAccess,
+    ) -> bool {
+        if !self.accepts_footprint(id, w, h, false, SiteUse::MapObject)
+            || !self.commit_footprint(id, w, h, access)
+        {
             return false;
         }
         let unit = self.units[self.index_of(id).expect("reserved structure")];
@@ -590,6 +616,15 @@ impl Battle {
     }
 
     fn reserve_footprint(&mut self, id: u32, w: i32, h: i32, bib: bool, usage: SiteUse) -> bool {
+        let access = if bib {
+            FoundationAccess::FactoryApron
+        } else {
+            FoundationAccess::Solid
+        };
+        self.accepts_footprint(id, w, h, bib, usage) && self.commit_footprint(id, w, h, access)
+    }
+
+    fn accepts_footprint(&self, id: u32, w: i32, h: i32, bib: bool, usage: SiteUse) -> bool {
         if w <= 0 || h <= 0 {
             return false;
         }
@@ -606,7 +641,7 @@ impl Battle {
             .map(|a| a.mobility == MOBILITY_WATER)
             .unwrap_or(false);
         // Initial / scripted footprints use the full map (no playable gate).
-        let place_ok = if bib {
+        if bib {
             !water
                 && self.rect_extent_ok(unit.x, unit.y, w, h)
                 && self.can_place_rect((unit.x, unit.y, w - 1, h), Some(id), false, usage)
@@ -617,22 +652,57 @@ impl Battle {
                 })
         } else {
             self.can_place_rect((unit.x, unit.y, w, h), Some(id), water, usage)
-        };
-        if !place_ok {
-            return false;
         }
-        self.commit_footprint(id, w, h, bib)
     }
 
-    fn commit_footprint(&mut self, id: u32, w: i32, h: i32, bib: bool) -> bool {
+    fn commit_footprint(&mut self, id: u32, w: i32, h: i32, access: FoundationAccess) -> bool {
+        let Some(ui) = self.index_of(id) else {
+            return false;
+        };
         self.invalidate_targeting_index();
-        match self.structures.iter().position(|s| s.id == id) {
-            Some(si) => {
-                self.structures[si].w = w;
-                self.structures[si].h = h;
+        let (old, i) = self.resize_footprint(id, w, h);
+        let mut changed_dock = false;
+        let bib = match access {
+            FoundationAccess::Solid => false,
+            FoundationAccess::FactoryApron => true,
+            FoundationAccess::Refinery { apron } if w > 1 => {
+                let dock = if apron {
+                    DockAccess::Apron
+                } else {
+                    DockAccess::Berth
+                };
+                changed_dock = self.structures[i].dock != dock;
+                self.structures[i].dock = dock;
+                true
             }
-            None => {
-                let pos = self.structures.partition_point(|s| s.id < id);
+            FoundationAccess::Refinery { .. } => false,
+        };
+        let opened = bib && self.register_factory_apron(id);
+        self.repaint_footprint(ui, old, (w, h));
+        // The east edge of an expanded site was outside its former
+        // footprint. Keeping that column walkable opens no new shortcut.
+        // With an unchanged east edge the berth may move down that edge,
+        // uncovering an old solid cell even when the foundation only grows.
+        let moved_berth = self.structures[i].dock == DockAccess::Berth && old.1 / 2 != h / 2;
+        if ((opened || changed_dock || moved_berth) && old.0 == w) || old.0 > w || old.1 > h {
+            self.discard_marches();
+        } else if old != (w, h) {
+            let u = self.units[ui];
+            self.block_marches(u.x, u.y, w, h);
+        }
+        true
+    }
+
+    /// The occupancy of an unreserved building is its single anchor cell.
+    fn resize_footprint(&mut self, id: u32, w: i32, h: i32) -> ((i32, i32), usize) {
+        match self.structures.binary_search_by_key(&id, |s| s.id) {
+            Ok(si) => {
+                let fp = &mut self.structures[si];
+                let old = (fp.w, fp.h);
+                (fp.w, fp.h) = (w, h);
+                (old, si)
+            }
+            Err(pos) => {
                 self.structures.insert(
                     pos,
                     StructureFootprint {
@@ -643,16 +713,49 @@ impl Battle {
                         roof_levels: 0,
                     },
                 );
+                ((1, 1), pos)
             }
         }
-        if bib && !self.has_factory_apron(id) {
-            return self.set_factory_apron(id);
+    }
+
+    /// An isolated site changes only the ground cells of the two footprints.
+    /// Shared marks and overlapping aprons instead need ordered unit painting
+    /// to restore the correct owner. Check both rectangles before any write.
+    pub(super) fn repaint_footprint(&mut self, ui: usize, old: (i32, i32), new: (i32, i32)) {
+        let u = self.units[ui];
+        let mark = (ui as u32).saturating_add(1);
+        let isolated = |w, h, expected| {
+            self.rect_extent_ok(u.x, u.y, w, h)
+                && (0..h).all(|dy| {
+                    let row = (u.y + dy) as usize * self.width as usize + u.x as usize;
+                    // Only check newly covered cells on the second pass.
+                    let left = if expected == 0 && dy < old.1 {
+                        old.0
+                    } else {
+                        0
+                    };
+                    (left..w).all(|dx| {
+                        let cell = row + dx as usize;
+                        self.occ.get(cell) == Some(&expected)
+                            && !self.occ_covered.contains_key(&cell)
+                            && !self.apron_cells.contains_key(&cell)
+                    })
+                })
+        };
+        if !self.occ_dirty
+            && self.agents[ui].motion.bridge_fall == 0
+            && isolated(old.0, old.1, mark)
+            && isolated(new.0, new.1, 0)
+        {
+            for y in u.y..u.y + old.1 {
+                let row = y as usize * self.width as usize + u.x as usize;
+                self.occ[row..row + old.0 as usize].fill(0);
+            }
+            self.paint_structure_occ(ui, u.x, u.y, new.0, new.1);
+        } else {
+            self.rebuild_occupancy();
         }
-        // Rebuild occupancy only (not terrain) so shrinks drop stale cells.
-        // Water buildings still paint the ground layer so ships cannot pass through.
-        self.rebuild_occupancy();
         self.flow.invalidate();
-        true
     }
 
     /// A refinery with no apron still has its individual unloading berth.
@@ -688,7 +791,7 @@ impl Battle {
         }
         if registered && old != new {
             self.rebuild_occupancy();
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
         true
     }
@@ -1205,25 +1308,7 @@ impl Battle {
 
         if kind == KIND_BASE {
             self.clear_foundation_marks(x, y, w, h);
-            match self.structures.iter().position(|s| s.id == id) {
-                Some(si) => {
-                    self.structures[si].w = w;
-                    self.structures[si].h = h;
-                }
-                None => {
-                    let pos = self.structures.partition_point(|s| s.id < id);
-                    self.structures.insert(
-                        pos,
-                        StructureFootprint {
-                            id,
-                            w,
-                            h,
-                            dock: DockAccess::None,
-                            roof_levels: 0,
-                        },
-                    );
-                }
-            }
+            self.resize_footprint(id, w, h);
         } else {
             self.clear_structure_record(id);
         }
@@ -1249,7 +1334,7 @@ impl Battle {
             // Full paint keeps peer occupancy and id→index mapping coherent.
             self.rebuild_occupancy();
         }
-        self.flow.invalidate();
+        self.invalidate_structure_paths();
     }
 
     /// Whether tank→base may update occupancy locally (no full-layer wipe).
@@ -1305,10 +1390,10 @@ impl Battle {
 
     /// Drop footprint bookkeeping for `id` without touching terrain.
     pub(super) fn clear_structure_record(&mut self, id: u32) {
-        if let Some(si) = self.structures.iter().position(|s| s.id == id) {
+        if let Ok(si) = self.structures.binary_search_by_key(&id, |s| s.id) {
             self.structures.remove(si);
             self.gates.remove(&id);
-            self.flow.invalidate();
+            self.invalidate_structure_paths();
         }
     }
 

@@ -1,6 +1,6 @@
 import { attachInput, readControls, saveControls } from './input.mjs';
 import { launcher } from './launcher.mjs';
-import { openEngine, watchProgress } from './runtime.mjs';
+import { openEngine, presentationLoop, watchProgress } from './runtime.mjs';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#stage');
@@ -72,15 +72,16 @@ async function start({files,font,profile,direct,locale,t,lock,mouse,audio,signal
   document.addEventListener('fullscreenchange', updateFull);
   document.addEventListener('webkitfullscreenchange', updateFull);
   let context, surface, recycled;
-  let live = false, active = !document.hidden, busy = false, stopped = false;
+  let live = false, active = !document.hidden && document.hasFocus(), stopped = false;
+  const frames = presentationLoop(requestAnimationFrame, () => live && active, paint);
   function send(m) {
     if (m.focus !== undefined) active = m.focus;
     worker.postMessage(m);
-    if (m.focus) paint();
+    if (m.focus) frames.resume();
   }
   const input = attachInput(canvas, send, { lock, mouse, toggleFull: supported ? toggleFull : null });
   // A coordinator waiting for a failed helper cannot process its own timer.
-  const watch = watchProgress(document, () => !live || busy, () => stop(t('stalled')));
+  const watch = watchProgress(document, () => !live || frames.waiting(), () => stop(t('stalled')));
   function stop(message) {
     if (stopped) return;
     stopped = true;
@@ -105,8 +106,6 @@ async function start({files,font,profile,direct,locale,t,lock,mouse,audio,signal
     done(message);
   }
   function paint() {
-    if (!live || !active || busy) return;
-    busy = true;
     input.beforeFrame();
     // Without OffscreenCanvas, return the last blitted frame's private
     // backing store instead of allocating another full image on every tick.
@@ -152,7 +151,7 @@ async function start({files,font,profile,direct,locale,t,lock,mouse,audio,signal
         canvas.height = m.height;
       }
       live = true;
-      busy = true; // The worker always sends its first frame after ready.
+      frames.boot();
       if (!active) send({ focus: false });
     }
     if (m.pcm) play(m.pcm, m.rate);
@@ -175,8 +174,7 @@ async function start({files,font,profile,direct,locale,t,lock,mouse,audio,signal
         if (active) canvas.focus({ preventScroll: true });
       }
       input.sync(m);
-      busy = false;
-      requestAnimationFrame(paint);
+      frames.complete();
     }
   };
   try {

@@ -270,8 +270,8 @@ impl PadBook {
     ) {
         // One pad pass → free dock cells. Keyed by (x, y); first free dock wins.
         let mut free_cells: Vec<((i32, i32), u32, u8)> = Vec::new();
-        for unit in b.units() {
-            if unit.side != b.human_side() || unit.hp <= 0 || unit.kind != KIND_BUILDING {
+        for (_, unit) in b.units_on_side(b.human_side()) {
+            if unit.hp <= 0 || unit.kind != KIND_BUILDING {
                 continue;
             }
             if b.buildup(unit.id).is_some() {
@@ -311,8 +311,8 @@ impl PadBook {
         free_cells.sort_unstable_by_key(|&((x, y), pad, dock)| (x, y, pad, dock));
 
         let mut reclaim: Vec<(u32, u8, u32)> = Vec::new();
-        for unit in b.units() {
-            if unit.side != b.human_side() || unit.hp <= 0 || unit.kind == KIND_BUILDING {
+        for (_, unit) in b.units_on_side(b.human_side()) {
+            if unit.hp <= 0 || unit.kind == KIND_BUILDING {
                 continue;
             }
             if self.holds_craft(unit.id) || b.aircraft_airborne(unit.id) {

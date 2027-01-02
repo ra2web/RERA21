@@ -1188,6 +1188,42 @@ fn empty_sections_yield_empty_index() {
 }
 
 #[test]
+fn colliding_type_names_preserve_indices_and_shared_mutations() {
+    let count = TechnoCatalog::PROBES + 3;
+    let slots = (2 * count).next_power_of_two();
+    // Exercise both the last slot and wraparound. Keep one missing id with
+    // the same prefix of probes as the names admitted into the catalog.
+    let mut names: Vec<_> = (0..100_000)
+        .map(|i| format!("自訂Type{i}"))
+        .filter(|name| TechnoCatalog::probes(name, slots).next() == Some(slots - 1))
+        .take(count + 1)
+        .collect();
+    assert_eq!(names.len(), count + 1);
+    let missing = names.pop().unwrap();
+    let mut rows: Vec<_> = names
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, name)| (i.to_string(), name.clone()))
+        .collect();
+    rows.push((count.to_string(), names[0].to_ascii_lowercase()));
+    let mut rules = Rules::new(&Sections::from([("VehicleTypes".into(), rows)]));
+    names.sort();
+    assert_eq!(rules.iter().count(), count);
+    for (i, name) in names.iter().enumerate() {
+        let query = format!("  {}\t", name.to_ascii_uppercase());
+        assert!(rules.set_object_tech_level(&query, 1000 + i as i32));
+        let t = rules.get(&query).unwrap();
+        assert_eq!(usize::from(t.index), i);
+        assert_eq!(t.tech_level, 1000 + i as i32);
+        assert!(std::ptr::eq(t, rules.get_by_index(t.index).unwrap()));
+        assert_eq!(rules.key_by_index(t.index).unwrap(), normalize_key(name));
+    }
+    assert!(rules.get(&missing).is_none());
+    assert!(rules.get_by_index(u16::MAX).is_none());
+}
+
+#[test]
 fn normalized_lookup_matches_normalize_key() {
     let ini = sections(&[
         (
@@ -1200,6 +1236,7 @@ fn normalized_lookup_matches_normalize_key() {
         ("General", &[("ChronoHarvTooFar", "50")]),
     ]);
     let rules = Rules::new(&ini);
+    let by_id: BTreeMap<_, _> = rules.iter().map(|t| (normalize_key(&t.id), t)).collect();
     let index = SectionIndex::build(&ini);
 
     let cases = [
@@ -1210,7 +1247,7 @@ fn normalized_lookup_matches_normalize_key() {
         let key = normalize_key(id);
         assert_eq!(
             rules.get(id).map(|t| t.id.as_str()),
-            rules.by_id.get(&key).map(|t| t.id.as_str()),
+            by_id.get(&key).map(|t| t.id.as_str()),
             "Rules::get({id:?})"
         );
         assert_eq!(
@@ -1229,7 +1266,7 @@ fn normalized_lookup_matches_normalize_key() {
     let over_key = normalize_key(&overlong);
     assert_eq!(
         rules.get(&overlong).map(|t| t.id.as_str()),
-        rules.by_id.get(&over_key).map(|t| t.id.as_str())
+        by_id.get(&over_key).map(|t| t.id.as_str())
     );
     assert_eq!(
         rules.miner_profile(&overlong),
@@ -1248,7 +1285,7 @@ fn normalized_lookup_matches_normalize_key() {
     let bound_key = normalize_key(&bound);
     assert_eq!(
         rules.get(&bound).map(|t| t.id.as_str()),
-        rules.by_id.get(&bound_key).map(|t| t.id.as_str())
+        by_id.get(&bound_key).map(|t| t.id.as_str())
     );
     assert_eq!(
         index.get(&bound).map(|e| e.len()),

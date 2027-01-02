@@ -120,3 +120,83 @@ export function watchProgress(page, waiting, fail) {
     }
   };
 }
+
+// Request one presentation at a time. If the display is ready first,
+// keep a single credit until the worker returns the current frame.
+export function presentationLoop(request, visible, draw) {
+  let scheduled = false, due = false, busy = false;
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    request(() => {
+      scheduled = false;
+      resume();
+    });
+  }
+  function resume() {
+    if (!visible()) return;
+    if (busy) {
+      due = true;
+      return;
+    }
+    due = false;
+    busy = true;
+    schedule();
+    draw();
+  }
+  return {
+    boot() {
+      busy = true; // The boot handshake includes the first frame.
+      schedule();
+    },
+    resume,
+    waiting: () => busy,
+    complete() {
+      busy = false;
+      if (due) resume();
+    }
+  };
+}
+
+// One wake at a time on the engine worker. A port yields to other tasks
+// without inheriting the nested-timer delay when simulation is behind.
+export function simulationWake(host, advance, fail) {
+  const { port1, port2 } = new host.MessageChannel();
+  let enabled = false, posted = false, timer;
+  function wake() {
+    if (!enabled) return;
+    try {
+      const delay = advance();
+      if (delay < 0) enabled = false;
+      else if (delay === 0) post();
+      else timer = host.setTimeout(() => {
+        timer = undefined;
+        wake();
+      }, Math.ceil(delay));
+    } catch (error) {
+      enabled = false;
+      fail(error);
+    }
+  }
+  function post() {
+    if (posted) return;
+    posted = true;
+    port2.postMessage(null);
+  }
+  port1.onmessage = () => {
+    posted = false;
+    wake();
+  };
+  return {
+    start() {
+      if (enabled) return;
+      enabled = true;
+      post();
+    },
+    stop() {
+      enabled = false;
+      if (timer !== undefined) host.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+}

@@ -58,14 +58,14 @@ pub(super) fn build_tables(
 
 /// First listed type of this kind (1 vehicle, 2 building) that the house can own.
 fn first_owned<'a>(
-    by_id: &'a BTreeMap<String, Techno>,
+    rules: &'a super::Rules,
     names: &[String],
     kind: u8,
     owns: impl Fn(&Techno) -> bool,
 ) -> Option<&'a Techno> {
     names
         .iter()
-        .filter_map(|name| super::map_get_normalized(by_id, name))
+        .filter_map(|name| rules.get(name))
         .find(|techno| techno.kind == kind && owns(techno))
 }
 
@@ -80,14 +80,14 @@ pub(crate) struct OreTypes<'a> {
 impl super::Rules {
     /// First General.HarvesterUnit vehicle owned by `faction`, if any.
     pub(crate) fn standard_miner_for(&self, faction: u8) -> Option<&Techno> {
-        first_owned(&self.by_id, &self.harvester_units, 1, |t| {
+        first_owned(self, &self.harvester_units, 1, |t| {
             self.faction_owns(faction, t)
         })
     }
 
     /// First AI.BuildRefinery building owned by `faction`, if any.
     pub(crate) fn buildable_refinery_for(&self, faction: u8) -> Option<&Techno> {
-        first_owned(&self.by_id, &self.build_refinery, 2, |t| {
+        first_owned(self, &self.build_refinery, 2, |t| {
             self.faction_owns(faction, t)
         })
     }
@@ -101,8 +101,8 @@ impl super::Rules {
         let side = entry.and_then(|c| (0..=2).find(|&f| super::faction_side(f) == Some(c.side)));
         let owns = |t: &Techno| self.country_owns(t, Some(parent));
         OreTypes {
-            miner: first_owned(&self.by_id, &self.harvester_units, 1, owns),
-            refinery: first_owned(&self.by_id, &self.build_refinery, 2, |t| {
+            miner: first_owned(self, &self.harvester_units, 1, owns),
+            refinery: first_owned(self, &self.build_refinery, 2, |t| {
                 owns(t)
                     && self.available_to_country(t, Some(country))
                     && self

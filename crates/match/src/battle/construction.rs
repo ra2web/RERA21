@@ -1,6 +1,7 @@
 //! Building admission and visual progress use the same first mission visit.
 
 use super::{Battle, BattleSession, Rules, Techno, techno_for};
+use rera21_sim::battle::FoundationAccess;
 
 #[derive(Clone, Copy)]
 pub(super) enum Placement {
@@ -8,6 +9,21 @@ pub(super) enum Placement {
     Computer,
     Scenario,
     Unfold,
+}
+
+pub(super) fn foundation_access(rules: &Rules, building: &Techno) -> FoundationAccess {
+    if building.refinery {
+        FoundationAccess::Refinery {
+            apron: rules.refinery_apron(building.index),
+        }
+    } else if rules
+        .factory_lane(building.index)
+        .is_some_and(|lane| lane.apron)
+    {
+        FoundationAccess::FactoryApron
+    } else {
+        FoundationAccess::Solid
+    }
 }
 
 /// Register passable cells and roof height after reserving any building footprint.
@@ -19,13 +35,14 @@ pub(super) fn register_access(b: &mut Battle, id: u32, rules: &Rules, building: 
     if let Some(gate) = rules.abilities(building.index).filter(|a| a.gate) {
         b.set_gate(id, gate.gate_travel_ticks, gate.gate_close_ticks);
     }
-    if building.refinery {
-        b.set_refinery_access(id, rules.refinery_apron(building.index));
-    } else if rules
-        .factory_lane(building.index)
-        .is_some_and(|lane| lane.apron)
-    {
-        b.set_factory_apron(id);
+    match foundation_access(rules, building) {
+        FoundationAccess::Solid => {}
+        FoundationAccess::FactoryApron => {
+            b.set_factory_apron(id);
+        }
+        FoundationAccess::Refinery { apron } => {
+            b.set_refinery_access(id, apron);
+        }
     }
 }
 

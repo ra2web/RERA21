@@ -1463,3 +1463,88 @@ fn distributed_guard_shots_release_the_contact_but_keep_the_search_clock() {
     b.finish_distributed_shot(0, 2);
     assert_eq!(b.agents[0].order, attack);
 }
+
+#[test]
+fn guard_sleep_respects_early_contacts_and_building_visits() {
+    let mut scan = PassiveScan::new(0);
+    scan.next = 17;
+    scan.visit = 8;
+    assert!(scan.waiting_for_guard(7, true));
+    assert!(!scan.waiting_for_guard(8, true));
+    assert!(scan.waiting_for_guard(16, false));
+    assert!(!scan.waiting_for_guard(17, false));
+    scan.pending = 3;
+    assert!(scan.waiting_for_guard(7, false));
+    assert!(!scan.waiting_for_guard(8, false));
+    scan.pending = 0;
+    scan.intercepting = true;
+    assert!(!scan.waiting_for_guard(8, false));
+    scan.retarget(5);
+    assert!(!scan.waiting_for_guard(5, false));
+}
+
+#[test]
+fn idle_dispatch_preserves_independent_search_and_guard_wakeups() {
+    let mut b = scene(None);
+    b.seed_scenario(3);
+    b.prepare_targeting_index();
+    let mut expected = b.scenario_rng.clone();
+    // Neither a building nor an unassigned mobile owns a mobile search.
+    b.tick = 10;
+    for i in [0, 1] {
+        b.agents[i].scan.next = b.tick;
+        let before = b.agents[i].scan;
+        b.visit_mobile_mission(i, &|_, _, _| true);
+        assert_eq!(b.agents[i].scan, before);
+        assert_eq!(b.scenario_rng, expected);
+    }
+    b.scenario_ground_guard(2, 26);
+    b.agents[1].scan.visit = 21;
+    b.agents[1].scan.next = 14;
+    b.tick = 13;
+    b.visit_mobile_mission(1, &|_, _, _| true);
+    assert_eq!(b.agents[1].order, Order::Idle);
+    assert_eq!(b.scenario_rng, expected);
+    b.tick = 14;
+    b.visit_mobile_mission(1, &|_, _, _| true);
+    let next = 14 + 27 + expected.range(0..=2);
+    assert_eq!(b.agents[1].order, Order::Guard { target: 1 });
+    assert_eq!(b.agents[1].scan.next, next);
+    assert_eq!(b.agents[1].scan.visit, 21);
+    assert_eq!(b.scenario_rng, expected);
+    b.tick = 21;
+    b.visit_mobile_mission(1, &|_, _, _| true);
+    assert_eq!(b.agents[1].scan.visit, 21 + 26 + expected.range(0..=2));
+    assert_eq!(b.agents[1].scan.next, next);
+    assert_eq!(b.scenario_rng, expected);
+}
+
+#[test]
+fn guard_arrival_and_response_cleanup_do_not_wait_for_a_timer() {
+    use crate::battle::maneuvers::Maneuver;
+    let mut b = foot_attack(true);
+    let a = &mut b.agents[0];
+    a.scan = PassiveScan::new(b.tick);
+    a.scan.visit = 120;
+    a.ground_guard = Some(GroundGuard {
+        watch: Watch::Posted((6, 1)),
+        ..GroundGuard::new(26)
+    });
+    a.order = Order::Idle;
+    a.maneuver = Maneuver::None;
+    a.motion.walk_arrival = b.tick;
+    let expected = b.scenario_rng.clone();
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Move { x: 6, y: 1 });
+    assert_eq!(b.agents[0].maneuver, Maneuver::GuardMove);
+    assert_eq!(b.agents[0].scan.visit, 120);
+    assert_eq!(b.scenario_rng, expected);
+
+    b.scenario_ground_guard(2, 26);
+    b.agents[1].scan.visit = 120;
+    b.agents[1].scan.drive_response = true;
+    b.visit_ground_guard(1);
+    assert!(!b.agents[1].scan.drive_response);
+    assert_eq!(b.agents[1].scan.visit, 120);
+    assert_eq!(b.scenario_rng, expected);
+}

@@ -2389,19 +2389,30 @@ fn harvest_search_visit_is_idempotent_and_waits_after_arrival() {
         pos: (3, 4),
         sight: None,
     };
-    h.visit_harvest(&mut b, &rules, departing);
+    assert!(
+        h.miners
+            .get_mut(&1)
+            .unwrap()
+            .visit_harvest(&mut b, &rules, departing, &h.field)
+    );
     let WorkClock::Search(due) = h.miners[&1].clock else {
         panic!("missing visit")
     };
     let base = rules.general.harvest_ticks + 1;
     assert!((base..=base + 2).contains(&due));
     assert!(h.order_target(1).is_some());
+    let after_visit = b.save_stamp();
     let waiting = MinerStep {
         tick: due - 1,
         pos: (4, 4),
         ..departing
     };
-    h.visit_harvest(&mut b, &rules, waiting);
+    assert!(
+        h.miners
+            .get_mut(&1)
+            .unwrap()
+            .visit_harvest(&mut b, &rules, waiting, &h.field)
+    );
     assert!(!h.drive_to_ore(&mut b, &rules, waiting));
     assert_eq!(h.miners[&1].clock, WorkClock::Search(due));
     assert_eq!(h.miners[&1].phase, Phase::AtOre);
@@ -2415,6 +2426,11 @@ fn harvest_search_visit_is_idempotent_and_waits_after_arrival() {
     assert!(h.drive_to_ore(&mut b, &rules, ready));
     assert_eq!(h.miners[&1].clock, WorkClock::Cutting(due + cut_period(2)));
     assert_eq!(h.presentation(1, due).unwrap().gathering, Some(0));
+    assert_eq!(
+        b.save_stamp(),
+        after_visit,
+        "the second visit must not advance the mission RNG"
+    );
 }
 
 #[test]

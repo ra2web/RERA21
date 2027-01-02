@@ -2,8 +2,13 @@
 //! Components keep their first cell as representative, so numbering is
 //! independent of when two previously separate runs eventually join.
 
-use super::{EdgeLink, Grid, IslandKey, WallPass};
+use super::{
+    EdgeLink, Grid, ISLAND_NEIGH8, IslandBank, IslandKey, IslandSlot, WallPass, pack_deck,
+};
 use alloc::vec::Vec;
+
+mod bands;
+pub(super) use bands::Band;
 
 const PARALLEL_CELLS: usize = 256 * 256;
 
@@ -25,36 +30,158 @@ fn join(a: u16, b: u16, parents: &mut [usize]) -> u16 {
     a.min(b) as u16
 }
 
+impl IslandBank {
+    /// Called immediately after a single wall edit. Even a repaired plane
+    /// stays hidden from read-only checks until requested on this version.
+    pub(crate) fn wall_changed(&mut self, grid: &Grid, x: i32, y: i32) {
+        let generation = grid.generation();
+        let previous = generation.wrapping_sub(1);
+        for slot in &mut self.slots {
+            slot.ready = false;
+            slot.generation = (slot.generation == Some(previous) && slot.patch_wall(grid, x, y))
+                .then_some(generation);
+        }
+        self.active = 0;
+    }
+}
+
+impl IslandSlot {
+    fn patch_wall(&mut self, grid: &Grid, x: i32, y: i32) -> bool {
+        let Some(i) = grid.index(x, y) else {
+            return false;
+        };
+        let cell = &grid.cells[i];
+        let key = self.key;
+        for upper in [false, true] {
+            let node = pack_deck(i, upper);
+            let open = (!upper || cell.has_bridge())
+                && grid.cell_speed(cell, key.speed, key.infantry, upper, key.crush_walls) != 0;
+            if open == (self.ids[node] != 0) {
+                continue;
+            }
+            let Some(label) = self.connected_ring(grid, (x, y), upper, node) else {
+                return false;
+            };
+            self.ids[node] = if open { label } else { 0 };
+        }
+        true
+    }
+
+    /// A wall changes admission but never the heights or edges. If all
+    /// neighbours of this node connect without it, toggling it cannot
+    /// split or merge components. An earlier neighbour also proves that
+    /// the first node of the component (and thus its number) is unchanged.
+    /// Otherwise a fresh labelling is required for this movement profile.
+    fn connected_ring(
+        &self,
+        grid: &Grid,
+        here: (i32, i32),
+        upper: bool,
+        node: usize,
+    ) -> Option<u16> {
+        let mut ring = [((0, 0), false); ISLAND_NEIGH8.len() * 2];
+        let mut len = 0;
+        let mut earlier = None;
+        for (dx, dy) in ISLAND_NEIGH8 {
+            let pos = (here.0 + dx, here.1 + dy);
+            let Some(i) = grid.index(pos.0, pos.1) else {
+                continue;
+            };
+            for deck in [false, true] {
+                let next = pack_deck(i, deck);
+                if self.ids[next] == 0 || grid.edge_ok(here, upper, pos, deck) == EdgeLink::Blocked
+                {
+                    continue;
+                }
+                if next < node {
+                    earlier = Some(self.ids[next]);
+                }
+                ring[len] = (pos, deck);
+                len += 1;
+            }
+        }
+        let label = earlier?;
+        // Partition the ring in place into reached and unvisited nodes.
+        // The two levels in a single cell never join directly.
+        let mut reached = 1;
+        for from in 0..len {
+            if reached == len {
+                return Some(label);
+            }
+            if from == reached {
+                return None;
+            }
+            let (a, upper_a) = ring[from];
+            let unseen = reached..len;
+            for to in unseen {
+                let (b, upper_b) = ring[to];
+                if a.0.abs_diff(b.0).max(a.1.abs_diff(b.1)) == 1
+                    && grid.edge_ok(a, upper_a, b, upper_b) != EdgeLink::Blocked
+                {
+                    ring.swap(to, reached);
+                    reached += 1;
+                }
+            }
+        }
+        Some(label)
+    }
+}
+
 impl Grid {
     pub(super) fn label_islands(
         &self,
         key: IslandKey<WallPass>,
         ids: &mut [u16],
         parents: &mut Vec<usize>,
+        bands: &mut Vec<Band>,
     ) -> bool {
-        // A node stores its own passability until the ordered walk reaches
-        // it. Only earlier rows or the previous cell can supply a label.
         let (nodes, remainder) = ids.as_chunks_mut::<2>();
         debug_assert!(remainder.is_empty());
-        let mark = |start: usize, rows: &mut [[u16; 2]]| {
-            for (node, cell) in rows.iter_mut().zip(&self.cells[start..]) {
-                let pass = |upper| {
-                    self.cell_speed(cell, key.speed, key.infantry, upper, key.crush_walls) != 0
-                };
-                *node = [
-                    u16::from(pass(false)),
-                    u16::from(cell.has_bridge() && pass(true)),
-                ];
-            }
-        };
-        if nodes.len() >= PARALLEL_CELLS {
-            rera21_parallel::for_each_slice(nodes, mark);
-        } else {
-            mark(0, nodes);
+        if nodes.is_empty() {
+            return true;
+        }
+        if nodes.len() >= PARALLEL_CELLS
+            && rera21_parallel::try_split_rows(
+                nodes,
+                usize::from(self.width),
+                bands,
+                |start, part, band| {
+                    band.scan(self, key, start, part);
+                },
+            )
+        {
+            return self.stitch_bands(nodes, bands, parents);
+        }
+        if !self.label_rows(key, 0, nodes, parents) {
+            return false;
+        }
+        if compact(parents, 0) + 1 != parents.len() {
+            remap(nodes, parents);
+        }
+        true
+    }
+
+    /// Scan a complete set of rows. The top edge of this band is the
+    /// only place where predecessors are deferred to the seam pass.
+    fn label_rows(
+        &self,
+        key: IslandKey<WallPass>,
+        start: usize,
+        nodes: &mut [[u16; 2]],
+        parents: &mut Vec<usize>,
+    ) -> bool {
+        let cells = &self.cells[start..start + nodes.len()];
+        for (node, cell) in nodes.iter_mut().zip(cells) {
+            let pass =
+                |upper| self.cell_speed(cell, key.speed, key.infantry, upper, key.crush_walls) != 0;
+            *node = [
+                u16::from(pass(false)),
+                u16::from(cell.has_bridge() && pass(true)),
+            ];
         }
         parents.push(0);
         let width = usize::from(self.width);
-        for y in 0..usize::from(self.height) {
+        for y in 0..nodes.len() / width {
             for x in 0..width {
                 let cell = y * width + x;
                 if nodes[cell] == [0, 0] {
@@ -73,10 +200,10 @@ impl Grid {
                         && nodes[above - 1..=above + 1] == [west; 3]
                         && matches!(
                             Self::cell_edge(
-                                &self.cells[cell],
+                                &cells[cell],
                                 here,
                                 false,
-                                &self.cells[cell - 1],
+                                &cells[cell - 1],
                                 (here.0 - 1, here.1),
                                 false,
                             ),
@@ -101,10 +228,10 @@ impl Grid {
                                 && other != label
                                 && matches!(
                                     Self::cell_edge(
-                                        &self.cells[cell],
+                                        &cells[cell],
                                         here,
                                         upper,
-                                        &self.cells[prev],
+                                        &cells[prev],
                                         at,
                                         deck,
                                     ),
@@ -139,24 +266,28 @@ impl Grid {
                 }
             }
         }
-        // All non-root parents precede their children. Resolve and compact
-        // in one pass, and skip the second grid scan if nothing merged.
-        let mut count = 0;
-        for i in 1..parents.len() {
-            let parent = parents[i];
-            if parent == i {
-                count += 1;
-                parents[i] = count;
-            } else {
-                parents[i] = parents[parent];
-            }
-        }
-        if count + 1 != parents.len() {
-            for label in ids {
-                *label = parents[usize::from(*label)] as u16;
-            }
-        }
         true
+    }
+}
+
+// Each non-root parent precedes its children. Resolve and compact in one
+// pass, placing the roots immediately after any preceding bands.
+fn compact(parents: &mut [usize], mut count: usize) -> usize {
+    for i in 1..parents.len() {
+        let parent = parents[i];
+        if parent == i {
+            count += 1;
+            parents[i] = count;
+        } else {
+            parents[i] = parents[parent];
+        }
+    }
+    count
+}
+
+fn remap(nodes: &mut [[u16; 2]], labels: &[usize]) {
+    for label in nodes.as_flattened_mut() {
+        *label = labels[usize::from(*label)] as u16;
     }
 }
 

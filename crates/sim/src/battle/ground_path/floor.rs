@@ -33,8 +33,15 @@ impl Battle {
         if i32::from(grid.width()) != self.width || i32::from(grid.height()) != self.height {
             return false;
         }
+        path.floors.level(grid, x, y)
+    }
+}
+
+impl Sectors {
+    #[inline]
+    pub(super) fn level(&mut self, grid: &TerrainGrid, x: i32, y: i32) -> bool {
         let cols = usize::from(grid.width()).div_ceil(SIDE);
-        let cache = &mut path.floors.0;
+        let cache = &mut self.0;
         if cache.is_empty() {
             cache.resize(
                 cols * usize::from(grid.height()).div_ceil(SIDE),

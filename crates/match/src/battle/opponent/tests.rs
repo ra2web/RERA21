@@ -2306,6 +2306,80 @@ fn emergency_recovery_does_not_use_normal_harvester_quotas() {
 }
 
 #[test]
+fn production_capacity_matches_individual_checks_across_ownership_changes() {
+    let mut input = training_sections();
+    input
+        .get_mut("BuildingTypes")
+        .unwrap()
+        .extend([("5".into(), "PORT".into()), ("6".into(), "AIRFIELD".into())]);
+    input.insert(
+        "PORT".into(),
+        vec![
+            ("Factory".into(), "UnitType".into()),
+            ("WaterBound".into(), "yes".into()),
+        ],
+    );
+    input.insert(
+        "AIRFIELD".into(),
+        vec![("Factory".into(), "AircraftType".into())],
+    );
+    for planned in [false, true] {
+        if planned {
+            input
+                .get_mut("AI")
+                .unwrap()
+                .push(("BuildConst".into(), "GACNST".into()));
+        }
+        let rules = Rules::new(&input);
+        assert_eq!(rules.ai_plan.is_some(), planned);
+        let (mut b, mut meta, mut next) = skirmish_with_yards("GACNST", 1000);
+        b.set_campaign(true);
+        seed_allied_army_base(&mut b, &rules, &mut meta, &mut next);
+        seed_enemy_building(&mut b, &rules, &mut meta, &mut next, "GAWEAP", (18, 12));
+        seed_enemy_building(&mut b, &rules, &mut meta, &mut next, "PORT", (22, 12));
+        seed_enemy_building(&mut b, &rules, &mut meta, &mut next, "AIRFIELD", (18, 18));
+        let mut ai = Opponent::new(10_000);
+        let mut check = |b: &Battle| {
+            ai.refresh(b, &rules, &meta);
+            // Recount each class from the live roster. Without a build plan
+            // each owned type contributes once, even for duplicate plants.
+            let mut rows: Vec<_> = b
+                .units()
+                .iter()
+                .filter(|u| u.hp > 0 && u.kind == KIND_BUILDING && u.side == SIDE_ENEMY)
+                .filter_map(|u| rules.get(meta[&u.id].type_id.as_deref()?))
+                .collect();
+            if !planned {
+                rows.sort_unstable_by_key(|t| t.index);
+                rows.dedup_by_key(|t| t.index);
+            }
+            for slot in [P_BUILDING, P_INFANTRY, P_WAR, P_SHIP, P_AIR] {
+                let count = rows
+                    .iter()
+                    .filter(|t| producer_slot(t) == Some(slot))
+                    .count();
+                assert_eq!(ai.factory_count(slot), count as u32);
+            }
+            let land = |kind: &str| {
+                rows.iter()
+                    .any(|t| !t.water_bound && eq_id(&t.factory, kind))
+            };
+            assert_eq!(ai.capacity.building, land("BuildingType"));
+            assert_eq!(ai.capacity.infantry, land("InfantryType"));
+            assert_eq!(ai.capacity.vehicle, land("UnitType"));
+            assert_eq!(ai.capacity.yard, rows.iter().any(|t| t.construction_yard));
+        };
+        check(&b);
+        // Losing both ground factories must not promote a shipyard to one.
+        let lost = [2, 5, 6, 7];
+        assert_eq!(b.scenario_transfer(&lost, SIDE_PLAYER), lost);
+        check(&b);
+        assert_eq!(b.scenario_transfer(&lost, SIDE_ENEMY), lost);
+        check(&b);
+    }
+}
+
+#[test]
 fn recovery_can_sell_a_redundant_producer_but_not_the_last_one() {
     let mut input = training_sections();
     input.get_mut("AI").unwrap().extend([
@@ -2321,9 +2395,9 @@ fn recovery_can_sell_a_redundant_producer_but_not_the_last_one() {
     let mut ai = Opponent::for_side(0, SIDE_ENEMY, 2);
     ai.refresh(&b, &rules, &meta);
     ai.plan_ids = (3..next).collect();
-    assert_eq!(ai.factory_count(&rules, P_WAR), 2);
+    assert_eq!(ai.factory_count(P_WAR), 2);
     recover(&mut ai, &mut b, &rules, &mut meta);
-    assert_eq!(ai.factory_count(&rules, P_WAR), 1);
+    assert_eq!(ai.factory_count(P_WAR), 1);
     assert_eq!(ai.plan_ids, [3, 4, 5, 6]);
     assert_eq!(ai.credits, 600);
     assert_eq!(
@@ -2861,13 +2935,12 @@ fn combat_wounds_drive_anger_and_building_attack_latch() {
 
 #[test]
 fn production_mode_flips_after_building_exit() {
-    let rules = allied_rules();
     let mut ai = Opponent::for_side(5_000, 1, 2);
     assert!(!ai.strategy.production.prioritize_units());
     // Below cutoff + building exit → units-first.
     ai.credits = 100;
     let (mut b, _, _) = skirmish_with_yards("GACNST", 1000);
-    ai.note_production_exit(&mut b, &rules, true);
+    ai.note_production_exit(&mut b, true);
     assert!(ai.strategy.production.prioritize_units());
 }
 

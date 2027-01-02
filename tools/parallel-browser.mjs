@@ -67,7 +67,7 @@ async function replayClient(threads, scenarios) {
       worker.onmessageerror = () => reject(Error('Interactive worker response failed'));
       worker.onmessage = ({ data }) => data.error ? reject(Error(data.error + '\n' + data.stack)) : resolve(data.runs);
       // Cross-seat tapes use a diagnostics-only API which is never shipped.
-      worker.postMessage({ threads, scenarios: scenarios.filter(s => !s.host) });
+      worker.postMessage({ threads, scenarios: scenarios.filter(s => !s.host && !s.diagnostic) });
     });
     return results.map(r => ({ ...r, interactive: true }));
   } finally {

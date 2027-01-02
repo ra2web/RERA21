@@ -692,9 +692,29 @@ impl Battle {
         if self.agents[ui].relief.is_active() && self.visit_relief(ui) {
             return;
         }
-        self.resume_default_watch(ui);
-        self.admit_drive_order(ui);
+        // Idle mobiles may acquire a default watch, while only an active
+        // navigation or attack order can establish a drive clock.
+        if self.agents[ui].order == Order::Idle {
+            if self.units[ui].kind != KIND_BASE {
+                self.resume_default_watch(ui);
+            }
+        } else if self.agents[ui].ground_guard.is_none() {
+            self.admit_drive_order(ui);
+        }
         let a = &self.agents[ui];
+        // Without a watch or a contact there is no ordinary search or
+        // release. Engineers, ships and aircraft have independent visits.
+        if a.ground_guard.is_none()
+            && !matches!(a.order, Order::Guard { .. })
+            && !a.hunting
+            && !a.special.engineer
+            && a.motion.jet == 0
+            && !a.motion.parked_guard
+            && a.naval.ship.is_none()
+            && !deployed_gun
+        {
+            return;
+        }
         let hunting = self.timed_ground_hunter(ui);
         if hunting || self.timed_jet_hunter(ui) {
             self.visit_hunt(ui);
@@ -718,7 +738,17 @@ impl Battle {
             }
             self.visit_ground_guard_with_sight(ui, explored);
         }
-        self.visit_mobile_search(ui);
+        // A mission visit may have changed the watch or its deadline.
+        // Ships can accept a pending contact before the next timed search.
+        let a = &self.agents[ui];
+        if a.special.engineer
+            || a.motion.jet != 0
+            || a.naval.ship.is_some()
+            || (!a.scan.waiting_for_guard(self.tick, false)
+                && (a.ground_guard.is_none() || self.is_local_watch(ui)))
+        {
+            self.visit_mobile_search(ui);
+        }
         if deployed_gun {
             self.visit_infantry_discharge(ui);
         }
@@ -726,10 +756,10 @@ impl Battle {
         // before a later sentry schedules its next mission. The projectile
         // still resolves in the impact pass. Infantry use their fire-up visit.
         let agent = &self.agents[ui];
-        let guard_release = self.control_primary(agent)
+        let guard_release = matches!(agent.order, Order::Guard { .. })
             && self.units[ui].kind != KIND_BASE
             && self.units[ui].kind != super::KIND_INFANTRY
-            && matches!(agent.order, Order::Guard { .. });
+            && self.control_primary(agent);
         // A hunter still closing distance needs the post-movement pass.
         if agent.firing_goal.is_none()
             && (guard_release || (hunting && matches!(agent.order, Order::Attack { .. })))
@@ -746,6 +776,7 @@ impl Battle {
     /// Also ticks Jumpjet / Winged air↔ground and chrono warp
     /// before [`Battle::resolve_movement`].
     pub(super) fn update_maneuvers(&mut self, explored: &dyn Fn(u8, i32, i32) -> bool) {
+        self.begin_march_batch();
         for ui in 0..self.units.len() {
             if self.units[ui].hp <= 0 {
                 continue;
@@ -808,13 +839,22 @@ impl Battle {
                 Maneuver::Hold => self.update_hold(ui),
             }
         }
-        // Air transitions precede ground traversal. Teleports use the resolved mission goal.
+        self.end_march_batch();
+        // Only aircraft need a transition check between sparkle updates.
+        let sparkle = self.tick.is_multiple_of(24);
         for ui in 0..self.units.len() {
-            if self.units[ui].hp <= 0 {
+            let unit = &self.units[ui];
+            if unit.hp <= 0 {
+                continue;
+            }
+            let kind = self.agents[ui].motion.kind;
+            let flight = kind == super::motion::loco::LocomotorKind::Jumpjet as u8
+                || kind == super::motion::loco::LocomotorKind::Winged as u8;
+            if !flight && !sparkle {
                 continue;
             }
             if self.chrono_frozen(ui) {
-                if self.tick.is_multiple_of(24) && self.units[ui].kind != super::KIND_BASE {
+                if sparkle && unit.kind != KIND_BASE {
                     // Ground sparkle origin is displaced equally along both
                     // map axes. Keep the real subcell and floor elevation.
                     let (mut origin, _) = self.surface_position_at(ui);
@@ -827,12 +867,8 @@ impl Battle {
                 }
                 continue;
             }
-            let kind = self.agents[ui].motion.kind;
-            let id = self.units[ui].id;
-            if kind == super::motion::loco::LocomotorKind::Jumpjet as u8
-                || kind == super::motion::loco::LocomotorKind::Winged as u8
-            {
-                let _ = self.update_air_ground(id);
+            if flight {
+                let _ = self.update_air_ground(unit.id);
             }
         }
     }

@@ -1,6 +1,9 @@
 //! One live roster scan for slave managers, miners, docks, and purifiers.
 
 use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::battle::parallel;
 
 use rera21_sim::battle::KIND_BASE;
 
@@ -41,24 +44,42 @@ impl Roles {
 #[derive(Default)]
 pub(super) struct Roster {
     pub rows: Vec<(usize, Roles)>,
+    chunks: Vec<Vec<(usize, Roles)>>,
 }
 
 impl Roster {
     pub(super) fn refresh(&mut self, b: &Battle, rules: &Rules, meta: &HashMap<u32, UnitMeta>) {
-        self.collect(b, meta, |name| Roles::read(rules, name));
+        let len = b.units().len();
+        if !parallel::split_roster(len) {
+            Self::collect(&mut self.rows, 0..len, b, meta, |name| {
+                Roles::read(rules, name)
+            });
+            return;
+        }
+        // Each worker classifies immutable rows. Preserve the order used by
+        // refinery ties and registration, regardless of worker completion.
+        parallel::for_each_chunk(len, &mut self.chunks, |range, out| {
+            Self::collect(out, range, b, meta, |name| Roles::read(rules, name));
+        });
+        self.rows.clear();
+        for chunk in &mut self.chunks {
+            self.rows.append(chunk);
+        }
     }
 
     fn collect(
-        &mut self,
+        out: &mut Vec<(usize, Roles)>,
+        rows: Range<usize>,
         b: &Battle,
         meta: &HashMap<u32, UnitMeta>,
         mut classify: impl FnMut(&str) -> Roles,
     ) {
-        self.rows.clear();
+        out.clear();
         // This lookup is local to one pass. Names are borrowed, compared in full,
         // and re-resolved on collisions. The number of types is unrestricted.
-        let mut recent: [Option<(&str, Roles)>; 32] = [None; 32];
-        for (slot, unit) in b.units().iter().enumerate() {
+        let mut recent = [None; 128];
+        for slot in rows {
+            let unit = &b.units()[slot];
             if unit.hp <= 0 {
                 continue;
             }
@@ -81,7 +102,7 @@ impl Roster {
                 || role.dock.is_some()
                 || (role.purifier && unit.kind == KIND_BASE)
             {
-                self.rows.push((slot, role));
+                out.push((slot, role));
             }
         }
     }
@@ -114,7 +135,11 @@ mod tests {
                 }
             })
             .collect();
-        (Battle::new(16, 16, units, vec![false; 256]), meta)
+        let height = 1 + size as i32 / 16;
+        (
+            Battle::new(16, height, units, vec![false; 16 * height as usize]),
+            meta,
+        )
     }
 
     #[test]
@@ -127,7 +152,7 @@ mod tests {
         let mut roster = Roster::default();
         let mut calls = 0;
         for _ in 0..64 {
-            roster.collect(&b, &meta, |name| {
+            Roster::collect(&mut roster.rows, 0..b.units().len(), &b, &meta, |name| {
                 calls += 1;
                 Roles::read(&rules, name)
             });
@@ -143,6 +168,35 @@ mod tests {
         meta.remove(&184);
         roster.refresh(&b, &rules, &meta);
         assert!(roster.rows.is_empty());
+    }
+
+    #[test]
+    fn sparse_roles_keep_roster_order_across_partitions_and_reuse() {
+        let (b, mut meta) = group(4256);
+        let rules = Rules::new(&Sections::new());
+        let mut roster = Roster::default();
+        let mut reference = Vec::new();
+        for step in [5, 0, 7] {
+            for (&id, row) in &mut meta {
+                row.type_id = Some(
+                    if step > 0 && id.is_multiple_of(step) {
+                        "HARV"
+                    } else {
+                        "OTHER"
+                    }
+                    .into(),
+                );
+            }
+            roster.refresh(&b, &rules, &meta);
+            Roster::collect(&mut reference, 0..b.units().len(), &b, &meta, |name| {
+                Roles::read(&rules, name)
+            });
+            assert_eq!(roster.rows, reference);
+            assert_eq!(
+                roster.rows.len(),
+                4256u32.checked_div(step).unwrap_or(0) as usize
+            );
+        }
     }
 
     #[test]

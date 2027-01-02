@@ -950,19 +950,22 @@ impl Battle {
     ) -> Option<(usize, T)> {
         let origin = self.units[observer];
         let mut best = None;
-        let mut key = (i32::MAX, u32::MAX);
+        let mut key = (u32::MAX, u32::MAX);
         let mut visit = |ui: usize| {
             let u = self.units[ui];
-            if ui == observer
-                || u.hp <= 0
-                || !self.hostile_contact(observer, ui)
-                || !self.acquisition_candidate(observer, ui)
-                || !self.auto_target_visible(observer, ui)
-            {
+            // Carried parasites have no map position to measure.
+            if ui == observer || !u.has_combat_position() {
                 return;
             }
-            let score = (chebyshev(origin.x, origin.y, u.x, u.y), u.id);
+            // Every rider repeats this walk over the same index. Rank first,
+            // so a contact that cannot win skips the ownership and detection
+            // lookups. They only read, and `select` sees the same contacts.
+            let distance = origin.x.abs_diff(u.x).max(origin.y.abs_diff(u.y));
+            let score = (distance, u.id);
             if score < key
+                && self.hostile_contact(observer, ui)
+                && self.acquisition_candidate(observer, ui)
+                && self.auto_target_visible(observer, ui)
                 && let Some(payload) = select(ui)
             {
                 best = Some((ui, payload));
@@ -1157,3 +1160,6 @@ impl Battle {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nearest_order_tests;

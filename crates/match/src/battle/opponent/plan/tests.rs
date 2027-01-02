@@ -367,7 +367,7 @@ fn shipyard_is_placed_on_open_water_only_and_cannot_produce_land_units() {
         (8, 3),
         "nearest water with a clear border"
     );
-    assert!(!ai.has_factory(&rules, FACTORY_UNIT));
+    assert!(!ai.capacity.vehicle);
 }
 
 #[test]

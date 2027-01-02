@@ -143,6 +143,22 @@ impl Client {
         self.battle_cursor
     }
 
+    /// Milliseconds until another timed slice, or a negative value when
+    /// only a new frame may resume the simulation.
+    pub fn pump(&mut self) -> f64 {
+        // Stop if the presenter disappeared without sending a visibility event.
+        // A slow but live display must not cap the number of turns per frame.
+        let now = Instant::now();
+        if self.hidden.is_some() || now.saturating_duration_since(self.last).as_secs() >= 1 {
+            return -1.0;
+        }
+        self.game
+            .pump_between_frames(now, self.shown)
+            .map_or(-1.0, |next| {
+                next.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0
+            })
+    }
+
     /// The view is valid until the next call into Wasm. Read the current
     /// memory buffer after painting because loading a map may grow it.
     pub fn paint(&mut self) -> usize {
@@ -275,9 +291,14 @@ impl Client {
         }
     }
     pub fn text(&mut self, text: &str) {
-        self.game.input_text(text)
+        if self.hidden.is_none() {
+            self.game.input_text(text)
+        }
     }
     pub fn wheel(&mut self, lines: f32, zoom: bool) {
+        if self.hidden.is_some() {
+            return;
+        }
         if zoom {
             self.game.zoom_wheel(lines)
         } else {
