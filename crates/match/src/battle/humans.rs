@@ -262,38 +262,62 @@ impl BattleSession {
         ok
     }
 
-    /// A mixed match has two kinds of ledgers. Debit exactly the amount
-    /// the recipient can receive, even when several drains hit one refinery.
+    pub(super) fn external_balance<'a>(
+        account: rera21_sim::battle::RepairAccount,
+        mission: Option<&'a mut Mission>,
+        opponents: &'a mut [opponent::Opponent],
+    ) -> Option<&'a mut u32> {
+        use rera21_sim::battle::RepairAccount;
+        match account {
+            RepairAccount::CampaignHouse(slot) => mission?.house_balance_mut(slot),
+            RepairAccount::ComputerSeat(side) => opponents
+                .iter_mut()
+                .find(|o| o.side() == side)
+                .map(|o| o.balance_mut()),
+        }
+    }
+
+    /// Settle in simulation order. Check both ledgers before debiting so that
+    /// several rays sharing a house cannot overdraw it or create credits.
     pub(super) fn settle_refinery_transfers(
         battle: &mut Battle,
+        mut mission: Option<&mut Mission>,
         opponents: &mut [opponent::Opponent],
     ) {
+        use rera21_sim::battle::EconomyAccount::{External, Human};
         for (payer, recipient, amount) in battle.take_refinery_transfers() {
-            let wallet = |side| opponents.iter().position(|seat| seat.side() == side);
-            let from = wallet(payer);
-            let to = wallet(recipient);
-            let balance = |side, index: Option<usize>| {
-                index
-                    .map(|i| opponents[i].credits())
-                    .or_else(|| battle.human_credits(side))
+            let mut balance = |owner| match owner {
+                Human(side) => battle.human_credits(side),
+                External(account) => {
+                    Self::external_balance(account, mission.as_deref_mut(), opponents).map(|b| *b)
+                }
             };
-            let (Some(available), Some(held)) = (balance(payer, from), balance(recipient, to))
-            else {
+            let (Some(available), Some(held)) = (balance(payer), balance(recipient)) else {
                 continue;
             };
-            let paid = amount
-                .min(available)
-                .min(u32::MAX - held)
-                .min(i32::MAX as u32);
-            if let Some(i) = from {
-                opponents[i].apply_credit_delta(-(paid as i32));
-            } else if !battle.spend_human(payer, paid) {
+            let paid = amount.min(available).min(u32::MAX - held);
+            if paid == 0 {
                 continue;
             }
-            if let Some(i) = to {
-                opponents[i].apply_credit_delta(paid as i32);
-            } else {
-                battle.grant_human(recipient, paid);
+            let mut external = |account, credit| {
+                let bank = Self::external_balance(account, mission.as_deref_mut(), opponents)
+                    .expect("validated ledger during settlement");
+                if credit {
+                    *bank += paid;
+                } else {
+                    *bank -= paid;
+                }
+            };
+            match payer {
+                Human(side) if !battle.spend_human(side, paid) => continue,
+                Human(_) => (),
+                External(account) => external(account, false),
+            }
+            match recipient {
+                Human(side) => {
+                    battle.grant_human(side, paid);
+                }
+                External(account) => external(account, true),
             }
         }
     }

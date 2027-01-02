@@ -169,7 +169,8 @@ impl Default for CombatGlobals {
             iron_curtain_frames: 0,
             bridge_strength: 1000,
             force_shield_frames: 0,
-            drain_money_frame_delay: 0,
+            drain_money_frame_delay:
+                rera21_sim::battle::CombatDamage::DEFAULT_DRAIN_MONEY_FRAME_DELAY,
             drain_money_amount: 0,
             mind_control_attack_line_frames: 20,
             ivan_damage: 0,
@@ -1524,7 +1525,7 @@ fn parse_combat(lookup: &SectionIndex<'_>) -> CombatGlobals {
             lookup
                 .value("CombatDamage", "DrainMoneyFrameDelay")
                 .unwrap_or(""),
-            0,
+            rera21_sim::battle::CombatDamage::DEFAULT_DRAIN_MONEY_FRAME_DELAY,
             1_000_000,
         ),
         drain_money_amount: trunc_u32_clamped(

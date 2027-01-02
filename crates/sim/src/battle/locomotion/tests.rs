@@ -599,6 +599,20 @@ fn crushed_infantry_and_vehicles_do_not_fire_their_death_weapons() {
 }
 
 #[test]
+fn crush_contact_is_a_strict_horizontal_radius() {
+    let center = (256, 512);
+    for (dx, dy, hit) in [
+        (127, 0, true),
+        (128, 0, false),
+        (0, -128, false),
+        (-90, 90, true),
+        (91, 91, false),
+    ] {
+        assert_eq!(inside_crush_radius(center, [256 + dx, 512 + dy, 64]), hit);
+    }
+}
+
+#[test]
 fn crush_on_enter_kills_infantry() {
     let mut b = Battle::new(
         4,

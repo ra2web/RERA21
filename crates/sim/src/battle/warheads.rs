@@ -136,6 +136,10 @@ pub struct CombatDamage {
     pub condition_yellow_1000: u16,
 }
 
+impl CombatDamage {
+    pub const DEFAULT_DRAIN_MONEY_FRAME_DELAY: u32 = 100;
+}
+
 impl Default for CombatDamage {
     fn default() -> Self {
         Self {
@@ -145,7 +149,7 @@ impl Default for CombatDamage {
             c4_infantry_death: 1,
             ivan_timed_delay: 45,
             ivan_damage: 100,
-            drain_money_frame_delay: 0,
+            drain_money_frame_delay: Self::DEFAULT_DRAIN_MONEY_FRAME_DELAY,
             drain_money_amount: 0,
             parasite_organic_period: 40,
             condition_red_1000: 250,

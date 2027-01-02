@@ -72,6 +72,12 @@ impl Battle {
             // Peers can agree on a target and still be braking for different
             // hover stations. Include the reservation before they diverge.
             let agent = &self.agents[i];
+            if agent.motion.jet != 0 && self.units[i].kind == super::KIND_INFANTRY {
+                agent
+                    .motion
+                    .jet_leg
+                    .stamp_steering(self.units[i].id, &mut state);
+            }
             if agent.motion.jet != 0
                 && let Some((x, y)) = agent.firing_goal
             {

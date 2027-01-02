@@ -319,16 +319,25 @@ impl Battle {
     /// when a blocked waypoint pushed its leader onto an adjacent cell.
     /// Each stride out of the column still needs a free infantry spot.
     pub fn reinforce_infantry_member(&mut self, mut unit: Unit, mode: u8, leader: u32) -> bool {
-        let Some(first) = self.index_of(leader).map(|i| self.units[i]) else {
+        let Some(index) = self.index_of(leader) else {
             return false;
         };
+        let first = self.units[index];
         if unit.kind != KIND_INFANTRY
             || first.kind != KIND_INFANTRY
             || first.hp <= 0
             || first.side != unit.side
-            || mode == super::MOBILITY_FLY
         {
             return self.reinforce_as(unit, mode);
+        }
+        // Flying infantry share an entry column, not ground subcells.
+        // Keep a displaced leader and unrelated arrivals on separate paths.
+        if mode == super::MOBILITY_FLY {
+            let column = (self.agents[index].mobility == mode
+                && (first.x, first.y) == (unit.x, unit.y)
+                && self.cell_playable(first.x, first.y))
+            .then_some(ArrivalSite::Airborne(0));
+            return self.place_arrival(unit, mode, None, column);
         }
         self.ensure_occupancy();
         if let Some(cell) = self.cell_index(first.x, first.y)
@@ -350,13 +359,31 @@ impl Battle {
         self.reinforce_as(unit, mode)
     }
 
-    /// Subsequent vehicles in a ground column use the first vehicle's
-    /// accepted entrance. Never share an unrelated occupant or a bridge.
-    pub fn reinforce_vehicle_member(&mut self, mut unit: Unit, mode: u8, leader: u32) -> bool {
+    /// A ground column follows its leader's accepted entrance. Waterborne
+    /// waves share only the requested cell, never a displaced leader's
+    /// fallback position, an unrelated occupant or a bridge.
+    pub fn reinforce_vehicle_member(&mut self, unit: Unit, mode: u8, leader: u32) -> bool {
+        self.reinforce_column_member(unit, mode, leader, leader)
+    }
+
+    /// Separate reinforcement actions at one waypoint share the cell but
+    /// retain their own order in the departure queue.
+    pub fn reinforce_ship_member(&mut self, unit: Unit, leader: u32, wave: u32) -> bool {
+        self.reinforce_column_member(unit, super::MOBILITY_WATER, leader, wave)
+    }
+
+    fn reinforce_column_member(
+        &mut self,
+        mut unit: Unit,
+        mode: u8,
+        leader: u32,
+        wave: u32,
+    ) -> bool {
         if self.campaign
             && unit.kind == KIND_TANK
-            && mode == super::MOBILITY_LAND
             && let Some((i, first)) = self.index_of(leader).map(|i| (i, self.units[i]))
+            && (mode == super::MOBILITY_LAND
+                || (mode == super::MOBILITY_WATER && (first.x, first.y) == (unit.x, unit.y)))
             && first.kind == KIND_TANK
             && first.hp > 0
             && first.side == unit.side
@@ -375,7 +402,7 @@ impl Battle {
                 if !self.can_append_unit_id(unit.id) || unit.hp <= 0 || unit.id == 0 {
                     return false;
                 }
-                self.record_column_pair(cell, first.id, unit.id);
+                self.record_column_pair(cell, first.id, unit.id, wave);
                 unit.x = first.x;
                 unit.y = first.y;
                 return self.place_arrival(
@@ -1374,13 +1401,12 @@ impl Battle {
         if self.order_ids.is_empty() {
             return;
         }
-        self.reset_order_context(true);
+        self.reset_order_context(super::OrderReset::Stop);
         self.cancel_engineer_for_orders();
         // Index loop: extract id first so clear_maneuver does not fight order_ids borrow.
         let n = self.order_ids.len();
         for k in 0..n {
             let id = self.order_ids[k];
-            self.drain_stop(id);
             if let Some(i) = self.index_of(id) {
                 self.stop_bomb_run(i);
                 self.agents[i].order = Order::Idle;
@@ -1391,6 +1417,7 @@ impl Battle {
                     self.cancel_deploy_landing(i);
                 }
                 self.clear_maneuver(i);
+                self.cancel_drain(i, None);
             }
         }
     }

@@ -4619,16 +4619,7 @@ impl BattleSession {
                     }
                     world.sync_flight_ids(&mut self.next_id);
                     move |account, cost| {
-                        use rera21_sim::battle::RepairAccount;
-                        let balance = match account {
-                            RepairAccount::CampaignHouse(slot) => {
-                                mission.as_mut().and_then(|m| m.house_balance_mut(slot))
-                            }
-                            RepairAccount::ComputerSeat(side) => opponents
-                                .iter_mut()
-                                .find(|o| o.side() == side)
-                                .map(|o| o.balance_mut()),
-                        };
+                        let balance = Self::external_balance(account, mission.as_mut(), opponents);
                         let Some(balance) = balance.filter(|b| **b >= cost) else {
                             return false;
                         };
@@ -4637,7 +4628,7 @@ impl BattleSession {
                     }
                 });
                 battle.sync_flight_ids(&mut self.next_id);
-                Self::settle_refinery_transfers(battle, &mut self.opponents);
+                Self::settle_refinery_transfers(battle, self.mission.as_mut(), &mut self.opponents);
                 if let Some(rules) = rules {
                     control_orders::advance(
                         battle,
@@ -9855,7 +9846,14 @@ fn spawn_arrivals(
     arrivals: Vec<Arrival>,
 ) {
     let bindings = &mut bindings::SessionBindings::default();
-    spawn_bound_arrivals(live, houses, support, bindings, arrivals);
+    spawn_bound_arrivals(
+        live,
+        houses,
+        support,
+        bindings,
+        arrivals,
+        &mut reinforcement::SeaEntries::default(),
+    );
 }
 
 /// Place the units that a mission sends. A type without rules arrives as an
@@ -9866,9 +9864,11 @@ fn spawn_bound_arrivals(
     support: &mut support::Support,
     bindings: &mut bindings::SessionBindings,
     arrivals: Vec<Arrival>,
+    sea_entries: &mut reinforcement::SeaEntries,
 ) {
     let rules = live.rules;
     let mut remaining = arrivals.into_iter();
+    let mut first_ship = None;
     let mut previous_group = 0;
     let mut first_member = None;
     let mut entry = reinforcement::GroundEntry::Waypoint;
@@ -9902,9 +9902,11 @@ fn spawn_bound_arrivals(
         }
         previous_group = group;
         if lines_left == 0 {
+            first_ship = None;
             lines_left = first.ground_team_lines;
             entry = reinforcement::GroundEntry::resolve(live, &remaining.as_slice()[..lines_left]);
         }
+        let ordinary = lines_left != 0;
         lines_left = lines_left.saturating_sub(1);
         let mut arrival = remaining.next().expect("arrival at the front of the slice");
         if let Some(lift) = arrival.airlift.take() {
@@ -9984,6 +9986,18 @@ fn spawn_bound_arrivals(
                 };
                 live.battle
                     .spawn_reinforcement_infantry(unit, layer, producer, way)
+            } else if ordinary
+                && mobility == MOBILITY_WATER
+                && bind.is_some_and(|t| {
+                    t.kind == rera21_sim::battle::KIND_TANK && t.naval.ship.is_some()
+                })
+            {
+                sea_entries.place(
+                    live.battle,
+                    unit,
+                    &arrival.owner,
+                    *first_ship.get_or_insert(id),
+                )
             } else if matches!(entry, reinforcement::GroundEntry::Infantry)
                 && let Some(first_member) = first_member
             {
@@ -10014,7 +10028,7 @@ fn spawn_bound_arrivals(
             // Never overwrite an existing meta/id mapping.
             live.meta.entry(id).or_insert(meta);
             if let Some(techno) = bind {
-                let _ = configure_techno(live.battle, id, techno);
+                let _ = configure_arrival(live.battle, id, techno);
                 live.battle.orient_rolling_arrival(id, arrival.heading);
             }
             if matches!(entry, reinforcement::GroundEntry::Infantry) {
@@ -10132,6 +10146,24 @@ fn scale_hp(baseline_hp: i32, kind: u8, strength: i32) -> i32 {
 
 /// Bind the resolved weapon pair once for every spawn and transformation.
 fn configure_techno(battle: &mut Battle, id: u32, techno: &Techno) -> bool {
+    bind_techno(battle, id, techno, rera21_sim::battle::JumpjetStart::Placed)
+}
+
+fn configure_arrival(battle: &mut Battle, id: u32, techno: &Techno) -> bool {
+    bind_techno(
+        battle,
+        id,
+        techno,
+        rera21_sim::battle::JumpjetStart::Reinforcement,
+    )
+}
+
+fn bind_techno(
+    battle: &mut Battle,
+    id: u32,
+    techno: &Techno,
+    start: rera21_sim::battle::JumpjetStart,
+) -> bool {
     if !battle.configure_catalog_unit(id, Some(techno.index), techno_to_spec(techno)) {
         return false;
     }
@@ -10172,8 +10204,14 @@ fn configure_techno(battle: &mut Battle, id: u32, techno: &Techno) -> bool {
     if !battle.configure_special(id, special) {
         return false;
     }
+    // Bind the hull before the flight controller sets its initial bearing.
+    if let Some(step32) = techno.body_turn
+        && !battle.configure_body_turn(id, step32)
+    {
+        return false;
+    }
     if let Some(profile) = techno.jumpjet
-        && !battle.configure_jumpjet(id, profile)
+        && !battle.configure_jumpjet_start(id, profile, start)
     {
         return false;
     }
@@ -10248,12 +10286,6 @@ fn configure_techno(battle: &mut Battle, id: u32, techno: &Techno) -> bool {
     }
     // Auto-acquire only; manual attack / script attack / capture / script sell stay open.
     if !battle.configure_search(id, techno.search) {
-        return false;
-    }
-    // Hull turn before turret so an existing body yaw can seed a new barrel bind.
-    if let Some(step32) = techno.body_turn
-        && !battle.configure_body_turn(id, step32)
-    {
         return false;
     }
     // Turret bind after weapons so guided/omni follow weapon_pair promotion.

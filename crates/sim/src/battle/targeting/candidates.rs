@@ -127,6 +127,7 @@ impl Battle {
             }
         }
         self.searchable(target)
+            && !self.drain_station_busy(attacker, target)
             && !self.hidden_from_search(attacker, target)
             && (!self.agents[target].search.harmless
                 || !self.commanded_by_person(attacker)

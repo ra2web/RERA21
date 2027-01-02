@@ -23,6 +23,7 @@ struct Blocked {
 pub(super) struct EntryDrive {
     cell: usize,
     leader: u32,
+    wave: u32,
     waiting: Option<Blocked>,
 }
 
@@ -30,6 +31,9 @@ impl EntryDrive {
     pub(super) fn mix(&self, mix: &mut impl FnMut(u32)) {
         mix(self.cell as u32);
         mix(self.leader);
+        if self.wave != self.leader {
+            mix(self.wave);
+        }
         mix(u32::from(self.waiting.is_some()));
         if let Some(blocked) = self.waiting {
             mix(blocked.destination.0 as u32);
@@ -47,14 +51,21 @@ impl Battle {
         self.blockage_path_delay = detour;
     }
 
-    pub(super) fn record_column_pair(&mut self, cell: usize, leader: u32, member: u32) {
+    pub(super) fn record_column_pair(&mut self, cell: usize, leader: u32, member: u32, wave: u32) {
         let entry = EntryDrive {
             cell,
             leader,
+            wave: leader,
             waiting: None,
         };
         self.column_drives.entry(leader).or_insert(entry);
-        self.column_drives.insert(member, entry);
+        self.column_drives
+            .insert(member, EntryDrive { wave, ..entry });
+    }
+
+    pub(super) fn column_wave(&self, mark: u32) -> u32 {
+        let id = self.units[(mark - 1) as usize].id;
+        self.column_drives.get(&id).map_or(id, |entry| entry.wave)
     }
 
     pub(super) fn same_column(&self, cell: usize, prior: usize, member: usize) -> bool {

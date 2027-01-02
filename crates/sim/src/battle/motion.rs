@@ -147,6 +147,9 @@ pub(super) struct Motion {
     /// A crushable occupant shares this leg's reservation until arrival.
     /// The flag identifies the reserved physical layer, not a roster index.
     pub crush_layer: Option<bool>,
+    /// A crusher crossing an unoccupied cell still checks physical contact
+    /// on arrival. There is no covered mark to restore if the leg is aborted.
+    pub(super) crush_probe: Option<bool>,
     /// Distinguishes signed track credit from other locomotor carry units
     /// across a live ground / water or ground / air mobility change.
     pub(super) track_clock: bool,
@@ -305,13 +308,23 @@ impl Battle {
             let ramps = agent.motion.ramp_history.filter(|ramps| *ramps != [0; 3]);
             let rock = agent.motion.rock;
             let on_deck = agent.motion.flags & super::FLAG_ON_BRIDGE != 0;
-            if !on_deck && ramps.is_none() && rock == Rock::default() {
+            // Peers can agree on a hull's cell while disagreeing about
+            // whether it still owes a contact check or a covered mark.
+            let reserved = agent.motion.crush_layer;
+            let contact = reserved.or(agent.motion.crush_probe);
+            if !on_deck && contact.is_none() && ramps.is_none() && rock == Rock::default() {
                 continue;
             }
             state.word(unit.id);
             state.optional(ramps.map(|[a, b, c]| u32::from_be_bytes([0, a, b, c])));
             state.word(u32::from(rock.pitch as u16) << 16 | u32::from(rock.rate as u16));
-            state.word(u32::from(rock.loaded) | (u32::from(on_deck) << 1));
+            state.word(
+                u32::from(rock.loaded)
+                    | (u32::from(on_deck) << 1)
+                    | (u32::from(contact.is_some()) << 2)
+                    | (u32::from(contact == Some(true)) << 3)
+                    | (u32::from(reserved.is_some()) << 4),
+            );
         }
     }
 
@@ -400,6 +413,7 @@ impl Battle {
             from_y: 0,
             from_bridge: false,
             crush_layer: None,
+            crush_probe: None,
             track_clock: false,
             ramp_history: None,
             rock: self.agents[i].motion.rock,

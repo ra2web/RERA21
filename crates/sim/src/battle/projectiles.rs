@@ -1499,7 +1499,9 @@ impl Battle {
                 .map(|(_, w)| w.range_256.saturating_add(255).div_euclid(256))
                 .unwrap_or(0);
             self.rearm_weapon(ai, rider, from_id, to_id, &ballistics, rof);
-            let _ = self.drain_attach(from_id, to_id, range_cells);
+            if !self.drain_attach(from_id, to_id, range_cells) && self.is_drain_victim(to_id) {
+                self.leave_drain_station(ai, ti);
+            }
             // Tracer still records a zero-flight shot for UI / feedback. The ray
             // has its own sound, so the weapon does not report the shot.
             if index < self.shot_buf.len() {
@@ -3240,6 +3242,13 @@ impl Battle {
                 }
                 let _ = self.abilities_note_kill(flight.from_id, victim_id, false);
             }
+            // Each surviving member of a hovering formation can be
+            // interrupted by the same blast. The intended victim gets
+            // its usual response after impact resolution.
+            if victim_id != flight.to_id && before > after && after > 0 && self.holds_hover_post(vi)
+            {
+                self.retaliate_to_impact(vi, flight);
+            }
             if victim_id == flight.to_id {
                 primary_hurt = true;
                 // Friendly fire (affects_allies / allied firer) must not arm player retaliate.
@@ -3697,8 +3706,12 @@ impl Battle {
         let Some(ti) = self.index_of(flight.to_id) else {
             return;
         };
+        self.retaliate_to_impact(ti, flight);
+    }
+
+    fn retaliate_to_impact(&mut self, ti: usize, flight: &Flight) {
         let sentry = &self.agents[ti];
-        let idle = matches!(sentry.order, Order::Idle);
+        let idle = matches!(sentry.order, Order::Idle) || self.centering_guard(ti);
         // A human sentry keeps its post while engaged. Once it breaks
         // contact the trip home is part of Guard, not a player Move.
         let answering = (self.walking_to_post(ti)
@@ -3734,9 +3747,14 @@ impl Battle {
             self.answer_hover_fire(ti, attacker_id);
             return;
         }
+        if idle && self.holds_hover_post(ti) {
+            self.queue_hover_reply(ti, attacker_id);
+            return;
+        }
         // A round may arrive after its firer moved. A unit holding its
         // position never turns a delayed hit into a chase order.
-        let holding = self.agents[ti].maneuver == super::maneuvers::Maneuver::Hold;
+        let holding = self.agents[ti].maneuver == super::maneuvers::Maneuver::Hold
+            || self.is_draining(self.units[ti].id);
         if holding && !self.fires_from_here(ti, ai) {
             return;
         }

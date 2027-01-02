@@ -133,3 +133,63 @@ fn approaching_peers_plan_through_a_stride_but_never_share_the_cell() {
     b.units[1].side = SIDE_ENEMY;
     assert!(b.route_layer_blocked(cell, MOBILITY_LAND, 1));
 }
+
+#[test]
+fn ships_share_only_the_requested_entry_and_keep_all_occupants_registered() {
+    use crate::battle::MOBILITY_WATER;
+
+    let mut b = Battle::new(9, 5, vec![tank(1, 0)], vec![false; 45]);
+    b.set_campaign(true);
+    b.set_surfaces(vec![true; 45], vec![false; 45]);
+    assert!(b.reinforce_as(tank(2, 2), MOBILITY_WATER));
+    for id in 3..=4 {
+        assert!(b.reinforce_vehicle_member(tank(id, 2), MOBILITY_WATER, 2));
+    }
+    check(&mut b, &[2, 3, 4]);
+
+    // A displaced ship cannot bring another wave into its fallback cell.
+    assert!(b.reinforce_vehicle_member(tank(5, 6), MOBILITY_WATER, 2));
+    assert_eq!(b.units[b.index_of(5).unwrap()].x, 6);
+    assert!(b.reinforce_vehicle_member(
+        Unit {
+            side: SIDE_ENEMY,
+            ..tank(6, 2)
+        },
+        MOBILITY_WATER,
+        2
+    ));
+    check(&mut b, &[2, 3, 4]);
+
+    b.scenario_destroy(&[2]);
+    check(&mut b, &[3, 4]);
+    b.scenario_destroy(&[4]);
+    check(&mut b, &[3]);
+}
+
+#[test]
+fn independent_ship_waves_keep_their_launch_order_through_compaction() {
+    use crate::battle::MOBILITY_WATER;
+
+    let wave = |split| {
+        let mut b = Battle::new(9, 5, vec![tank(1, 0)], vec![false; 45]);
+        b.set_campaign(true);
+        b.set_surfaces(vec![true; 45], vec![false; 45]);
+        assert!(b.reinforce_as(tank(2, 2), MOBILITY_WATER));
+        for id in 3..=5 {
+            let first = if split && id >= 4 { 4 } else { 2 };
+            assert!(b.reinforce_ship_member(tank(id, 2), 2, first));
+        }
+        b
+    };
+    let mut a = wave(true);
+    let mut b = wave(true);
+    assert_ne!(a.sync_stamp(), wave(false).sync_stamp());
+    for battle in [&mut a, &mut b] {
+        battle.scenario_destroy(&[1]);
+        check(battle, &[2, 3, 4, 5]);
+        for mark in 1..=4 {
+            assert_eq!(battle.column_wave(mark), if mark < 3 { 2 } else { 4 });
+        }
+    }
+    assert_eq!(a.sync_stamp(), b.sync_stamp());
+}

@@ -216,6 +216,14 @@ pub fn can_crush(source: CrushProfile, target: CrushTarget) -> bool {
     target.crushable && (target.deployed_crushable || !target.deployed)
 }
 
+/// Contact is strictly inside half a cell in the horizontal plane.
+/// The ground/bridge layer is checked separately.
+fn inside_crush_radius(center: (i32, i32), point: [i32; 3]) -> bool {
+    let dx = i64::from(point[0] - center.0);
+    let dy = i64::from(point[1] - center.1);
+    dx * dx + dy * dy < 128 * 128
+}
+
 /// Chrono warp delay in ticks for a lepton-scale distance.
 pub fn chrono_delay(dist: u32, rules: ChronoRules) -> u16 {
     if !rules.trigger || dist < rules.range_min || rules.distance_factor == 0 {
@@ -836,6 +844,7 @@ impl Battle {
     // ── internals ──────────────────────────────────────────────────────────
 
     fn loco_clear_progress(&mut self, ui: usize) {
+        self.agents[ui].motion.crush_probe = None;
         self.agents[ui].motion.crush_layer = None;
         self.agents[ui].motion.carry = 0;
         self.agents[ui].motion.pace = 0;
@@ -1055,17 +1064,19 @@ impl Battle {
         let occupants = self.crush_targets(cell, upper, [mark, None], self.units[ui].id, local);
         for &index in occupants.iter() {
             let victim = self.units.get(index)?;
-            if (victim.x, victim.y) != (x, y)
-                || !(self.hostile(self.units[ui].side, victim.side)
-                    || self.civilian_contact(ui, index))
-                || self.agents[index].mobility == MOBILITY_FLY
-                || self.agents[index].motion.bridge_fall != 0
-                || !self.can_roll_over(source, index)
-            {
+            if (victim.x, victim.y) != (x, y) || !self.crush_eligible(ui, index, source) {
                 return None;
             }
         }
         (!occupants.is_empty()).then_some(occupants)
+    }
+
+    fn crush_eligible(&self, ui: usize, ti: usize, source: CrushProfile) -> bool {
+        self.agents[ti].mobility != MOBILITY_FLY
+            && self.agents[ti].motion.bridge_fall == 0
+            && (self.hostile(self.units[ui].side, self.units[ti].side)
+                || self.civilian_contact(ui, ti))
+            && self.can_roll_over(source, ti)
     }
 
     pub(in crate::battle) fn can_crush_cell(&self, ui: usize, cell: usize, upper: bool) -> bool {
@@ -1090,6 +1101,7 @@ impl Battle {
     /// An aborted stride cannot kill the unit it was approaching. Restore
     /// the source if it is still open, never overwrite a following vehicle.
     pub(in crate::battle) fn cancel_crush_stride(&mut self, ui: usize) {
+        self.agents[ui].motion.crush_probe = None;
         self.agents[ui].motion.wall_crossing = false;
         let Some(upper) = self.agents[ui].motion.crush_layer else {
             return;
@@ -1138,7 +1150,7 @@ impl Battle {
     /// became friendly or invulnerable on the way stays below the hull.
     pub(in crate::battle) fn arrive_crush_stride(&mut self, ui: usize) {
         let a = &self.agents[ui];
-        let Some(upper) = a.motion.crush_layer else {
+        let Some(upper) = a.motion.crush_layer.or(a.motion.crush_probe) else {
             return;
         };
         if a.move_cooldown != 0 || a.motion.track.entering() {
@@ -1153,46 +1165,102 @@ impl Battle {
             && u.hp > 0
             && self.agents[ui].motion.bridge_fall == 0
         {
-            self.crush_at_contact(ui, cell, upper);
-            if !upper {
+            self.resolve_crush_contact(ui, cell, upper);
+            if !upper && self.agents[ui].motion.crush_layer.is_some() {
                 self.crush_wall_at_contact(ui, u.x, u.y);
             }
         }
         self.agents[ui].motion.crush_layer = None;
+        self.agents[ui].motion.crush_probe = None;
     }
 
+    /// A direct entry has no earlier reservation check.
     fn crush_at_contact(&mut self, ui: usize, cell: usize, upper: bool) -> bool {
-        let mut local = [0; 7];
-        let Some(occupants) = self.crush_occupants(ui, cell, upper, &mut local) else {
+        if !self.can_crush_cell(ui, cell, upper) {
             return false;
+        }
+        self.resolve_crush_contact(ui, cell, upper);
+        true
+    }
+
+    /// A stride can move a reservation one cell ahead of the body. Inspect
+    /// the contact cell and its immediate neighbours, including both sides
+    /// of a bridge entry. Only the physical layer and positions decide hits.
+    fn resolve_crush_contact(&mut self, ui: usize, cell: usize, upper: bool) {
+        let source = self.unit_crush_profile(ui);
+        if !source.crusher && !source.omni_crusher {
+            return;
+        }
+        let (x, y) = self.cell_xy(cell);
+        let center = (x * 256, y * 256);
+        let high = self.high_deck_at(cell);
+        // Snapshot only hits. A unit can own both a solid mark and a spot.
+        // Reuse storage even for crowded doors and stacked convoy members.
+        let mut hits = core::mem::take(&mut self.field.cell_scratch);
+        hits.clear();
+        let mut visit = |ti: usize| {
+            if ti == ui || self.units[ti].hp <= 0 || !self.crush_eligible(ui, ti, source) {
+                return;
+            }
+            let (point, deck) = self.surface_position_at(ti);
+            if (high && deck) == upper
+                && inside_crush_radius(center, point)
+                && !self.parachuting_at(ti)
+            {
+                hits.push(self.units[ti].id);
+            }
         };
-        let attacker = self.units[ui];
-        for &ti in occupants.iter() {
-            // Crossing the reserved cell is legal. Contact only applies
-            // after touchdown, even below the anti-air height threshold.
-            if self.parachuting_at(ti) {
-                continue;
-            }
-            let victim = self.units[ti];
-            self.units[ti].hp = 0;
-            self.observe_hit(ti, victim.hp, 0, attacker.id);
-            if victim.kind == KIND_TANK {
-                self.emit_visual(ti, CombatVisualKind::VehicleCrushed);
-            }
-            self.record_fall(ti, 0, victim.side, crate::battle::LossCause::Crush);
-            if victim.kind == KIND_INFANTRY {
-                self.emit_visual(ti, CombatVisualKind::Crushed);
-            }
-            self.record_combat_loss(victim.id, attacker.id, Some(attacker.side));
-            self.abilities_note_kill(attacker.id, victim.id, false);
-            if victim.kind == KIND_TANK {
-                self.agents[ui].motion.rock.crush_vehicle();
-            }
-            if self.agents[ui].motion.crush_layer.is_some() {
-                self.occ_clear_unit_cells(ti);
+        for cy in y - 1..=y + 1 {
+            for cx in x - 1..=x + 1 {
+                let Some(next) = self.cell_index(cx, cy) else {
+                    continue;
+                };
+                if self.layer_mark(next, MOBILITY_LAND) != 0 {
+                    self.visit_ground_marks(cx, cy, &mut visit);
+                }
+                if let Some(deck) = self.deck_traffic.get(&next) {
+                    for id in [deck.id, deck.covered]
+                        .into_iter()
+                        .chain(deck.slots.slots().iter().copied())
+                    {
+                        if id != 0
+                            && let Some(ti) = self.index_of(id)
+                        {
+                            visit(ti);
+                        }
+                    }
+                }
             }
         }
-        true
+        hits.sort_unstable();
+        hits.dedup();
+        for &id in &hits {
+            if let Some(ti) = self.index_of(id) {
+                self.crush_body(ui, ti);
+            }
+        }
+        self.field.cell_scratch = hits;
+    }
+
+    fn crush_body(&mut self, ui: usize, ti: usize) {
+        let (point, deck) = self.surface_position_at(ti);
+        let attacker = self.units[ui];
+        let victim = self.units[ti];
+        self.units[ti].hp = 0;
+        self.observe_hit(ti, victim.hp, 0, attacker.id);
+        if victim.kind == KIND_TANK {
+            self.emit_surface_loss(ti, CombatVisualKind::VehicleCrushed, point, deck);
+        }
+        self.record_fall(ti, 0, victim.side, crate::battle::LossCause::Crush);
+        if victim.kind == KIND_INFANTRY {
+            self.emit_surface_loss(ti, CombatVisualKind::Crushed, point, deck);
+        }
+        self.record_combat_loss(victim.id, attacker.id, Some(attacker.side));
+        self.abilities_note_kill(attacker.id, victim.id, false);
+        if victim.kind == KIND_TANK {
+            self.agents[ui].motion.rock.crush_vehicle();
+        }
+        self.occ_clear_unit_cells(ti);
     }
 
     fn loco_crush_at(&mut self, ui: usize, x: i32, y: i32, on_bridge: bool) {

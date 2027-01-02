@@ -39,7 +39,10 @@ impl Battle {
             RecruitMission::Unload
         } else if self.agents[i].hunting {
             RecruitMission::Hunt
-        } else if self.agents[i].scan.hover_move && !self.is_area_watch(i) {
+        } else if (self.agents[i].scan.hover_move && !self.is_area_watch(i))
+            || (self.centering_guard(i) && self.infantry_flight_leg(i))
+            || self.scripted_hover_move(i)
+        {
             RecruitMission::Move
         } else {
             self.stationary_mission(i)
@@ -55,8 +58,12 @@ impl Battle {
 
     fn response_source(&self, i: usize, source: u32, owner: u8) -> Option<usize> {
         let a = &self.agents[i];
-        let guarding = a.order == Order::Idle || a.maneuver == Maneuver::GuardMove;
-        if guarding {
+        let guarding =
+            a.order == Order::Idle || a.maneuver == Maneuver::GuardMove || self.centering_guard(i);
+        if guarding
+            || self.scripted_hover_move(i)
+            || (matches!(a.order, Order::Guard { .. }) && self.holds_hover_post(i))
+        {
             let mission = self.wound_mission(i);
             let rules = self.combat_damage_rules();
             if !rules.mission_responses.retaliate(mission)

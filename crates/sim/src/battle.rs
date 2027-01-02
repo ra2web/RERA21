@@ -131,6 +131,34 @@ pub enum RepairAccount {
     ComputerSeat(u8),
 }
 
+/// Resolve ownership at the time of the transaction, before units can be
+/// captured or removed. Different campaign houses may share a combat side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EconomyAccount {
+    Human(u8),
+    External(RepairAccount),
+}
+
+impl Battle {
+    fn economy_account(&self, i: usize) -> Option<EconomyAccount> {
+        let side = self.units[i].side;
+        if self.campaign {
+            return match self.controlling_house(i) {
+                Some(slot) if Some(slot) != self.viewer_house(SIDE_PLAYER) => {
+                    Some(EconomyAccount::External(RepairAccount::CampaignHouse(slot)))
+                }
+                None if side != SIDE_PLAYER => None,
+                _ => Some(EconomyAccount::Human(SIDE_PLAYER)),
+            };
+        }
+        Some(if side == SIDE_PLAYER || self.remote_human(side) {
+            EconomyAccount::Human(side)
+        } else {
+            EconomyAccount::External(RepairAccount::ComputerSeat(side))
+        })
+    }
+}
+
 type DebitRepair<'a> = dyn FnMut(RepairAccount, u32) -> bool + 'a;
 pub use events::{EventInterest, EventLog, SimPulse};
 pub use field::{
@@ -141,7 +169,7 @@ pub use field::{
 };
 pub use garrison::{FacilityCue, GarrisonCue, Quarters};
 pub use gattling::{SpinProfile, SpinStage};
-pub use jumpjet::{InfantryFall, JumpjetProfile, WreckPose};
+pub use jumpjet::{InfantryFall, JumpjetProfile, JumpjetStart, WreckPose};
 pub use motion::loco::{
     ChronoRules, CrushProfile, CrushTarget, FLAG_BALLOON, FLAG_CRUSH_WALLS, FLAG_CRUSHER,
     FLAG_LANDABLE, FLAG_OMNI_CRUSHER, FLAG_ON_BRIDGE, FLAG_STEP_PENDING, HoverRules, LocoStep,
@@ -760,6 +788,13 @@ enum MoveSource {
     DropRally,
     Player,
     Automatic,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OrderReset {
+    Replace,
+    Stop,
+    TeamWait,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2542,6 +2577,15 @@ impl Battle {
     /// Only a new Move mission owns the hover after arrival. Short
     /// centering routes issued by Stop or Guard keep their own mission.
     fn assign_move_mission(&mut self, i: usize, x: i32, y: i32) {
+        // An interrupted centering leg must never make the new flight
+        // interruptible by a guard's counterattack.
+        if self.agents[i].motion.jet != 0
+            && self.agents[i]
+                .ground_guard
+                .is_some_and(targeting::GroundGuard::centering)
+        {
+            self.agents[i].ground_guard = None;
+        }
         self.agents[i].scan.hover_move = self.agents[i].motion.jet != 0
             && self.units[i].kind != KIND_INFANTRY
             && self.jet_profile(i).balloon_hover;
@@ -2651,6 +2695,9 @@ impl Battle {
             let id = self.order_ids[n];
             if let Some(i) = self.index_of(id) {
                 turret::cancel_body_turning(&mut self.agents[i].body);
+                if self.cancel_drain(i, Some(target)) {
+                    continue;
+                }
                 self.assign_explicit_attack(i, target);
                 self.agents[i].explicit_fire =
                     Some(if self.campaign && self.units[i].side != SIDE_PLAYER {
@@ -2701,10 +2748,11 @@ impl Battle {
     /// Also clears each unit's `garrison_target` while the slice is borrowed.
     /// Explicit order recipients drop campaign sleep / hunt flags here.
     pub(super) fn cancel_boarding_for_orders(&mut self) {
-        self.reset_order_context(false);
+        self.reset_order_context(OrderReset::Replace);
     }
 
-    fn reset_order_context(&mut self, stopping: bool) {
+    fn reset_order_context(&mut self, reset: OrderReset) {
+        let stopping = reset != OrderReset::Replace;
         self.target_watch_ready = false;
         let ids = core::mem::take(&mut self.order_ids);
         self.cancel_boarding(&ids);
@@ -2742,7 +2790,15 @@ impl Battle {
                 self.agents[i].motion.parked_guard = false;
                 self.agents[i].motion.guard_station = None;
                 self.agents[i].motion.mining_approach = 0;
-                self.agents[i].scan.ordered();
+                // A team wait pauses the script. A balloon holding its
+                // waypoint still uses Move's damage response until a new
+                // mission (including an explicit Stop or Guard) replaces it.
+                let a = &mut self.agents[i];
+                if reset == OrderReset::TeamWait && a.outside_source == MoveSource::Script {
+                    a.scan.clear_contact();
+                } else {
+                    a.scan.ordered();
+                }
                 self.reset_column_wait(id);
                 if stopping {
                     self.projectiles.release_fire_link(id);
@@ -2978,7 +3034,11 @@ impl Battle {
         if self.order_ids.is_empty() {
             return;
         }
-        self.reset_order_context(true);
+        self.reset_order_context(if guard {
+            OrderReset::TeamWait
+        } else {
+            OrderReset::Stop
+        });
         self.cancel_engineer_for_orders();
         let n = self.order_ids.len();
         for k in 0..n {
@@ -3000,7 +3060,9 @@ impl Battle {
                     if let Some(rate) = self.infantry_guard_ticks {
                         self.agents[i].ground_guard =
                             Some(targeting::GroundGuard::scripted(rate, self.agents[i].order));
-                        self.agents[i].scan.visit = self.tick.saturating_add(1);
+                        if !self.infantry_flight_leg(i) {
+                            self.agents[i].scan.visit = self.tick.saturating_add(1);
+                        }
                         self.set_sentry_post(i, None);
                     }
                 }
@@ -3482,7 +3544,11 @@ impl Battle {
         // stride, retaining every unrelated unit's visit and every clock.
         let mut visits = core::mem::take(&mut self.column_visits);
         for members in self.vehicle_columns.values() {
-            visits.extend(members.iter().copied().zip(members.iter().rev().copied()));
+            // Each reinforcement enters head first. Earlier waves depart
+            // before the next action delivered at the same entrance.
+            for wave in members.chunk_by(|&a, &b| self.column_wave(a) == self.column_wave(b)) {
+                visits.extend(wave.iter().copied().zip(wave.iter().rev().copied()));
+            }
         }
         visits.sort_unstable();
         let mut next = 0;
@@ -3979,13 +4045,19 @@ impl Battle {
                         }
                     }
                     let upper = on_bridge && self.high_deck_at(t);
-                    let crush = !infantry
-                        && mode != MOBILITY_FLY
-                        && !entering
-                        && self.deck_mark(t, upper) != 0
-                        && self.can_crush_cell(ui, t, upper);
+                    let (crush, probe) = if !infantry && mode != MOBILITY_FLY && !entering {
+                        if self.deck_mark(t, upper) == 0 {
+                            let profile = self.unit_crush_profile(ui);
+                            (false, profile.crusher || profile.omni_crusher)
+                        } else {
+                            (self.can_crush_cell(ui, t, upper), false)
+                        }
+                    } else {
+                        (false, false)
+                    };
                     let wall = on_ground && self.can_crush_wall_at(ui, nx, ny);
                     self.agents[ui].motion.crush_layer = (crush || wall).then_some(upper);
+                    self.agents[ui].motion.crush_probe = (probe && !wall).then_some(upper);
                     self.occ_vacate_ground(f, mode, mark);
                     if boarding_deck.is_some() {
                         // The host keeps its solid mark. Only the passenger's
@@ -4539,7 +4611,10 @@ impl Battle {
                 continue;
             }
             if self.enqueue_shot(s, w, ai, ti) {
-                if self.agents[ai].distribution.is_some() && !self.bursting(ai) {
+                // Distribution applies to each confirmed release, including
+                // the first round of a burst. A lost lock cancels its tail
+                // through the same reload path as any other interruption.
+                if self.agents[ai].distribution.is_some() {
                     self.finish_distributed_shot(ai, to_id);
                 }
                 self.agents[ai].scan.note_interceptor_release(self.tick);
@@ -5336,7 +5411,13 @@ impl Battle {
                 naval::WeaponSlotPref::Primary
             }
         } else if self.units[ti].kind == KIND_BASE && self.is_drain_weapon(self.units[ai].id, 1) {
-            if self.drainable_target(ti) {
+            // A sustained ray occupies the secondary weapon. Other contacts
+            // can still be engaged with the primary from the current station.
+            if self.drainable_target(ti)
+                && self
+                    .drain_target(self.units[ai].id)
+                    .is_none_or(|id| id == self.units[ti].id)
+            {
                 naval::WeaponSlotPref::Secondary
             } else {
                 naval::WeaponSlotPref::Primary

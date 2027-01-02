@@ -18,8 +18,8 @@
 use alloc::vec::Vec;
 
 use super::super::{
-    Agent, Battle, KIND_BASE, KIND_INFANTRY, MOBILITY_FLY, MOBILITY_LAND, Order, SIDE_ENEMY,
-    SIDE_PLAYER, StatusBind, Unit, chebyshev,
+    Agent, Battle, EconomyAccount, KIND_BASE, KIND_INFANTRY, MOBILITY_FLY, MOBILITY_LAND, Order,
+    StatusBind, Unit, chebyshev,
 };
 use super::warheads::{CombatDamage, clear_orders_at};
 
@@ -77,9 +77,8 @@ pub(super) struct Status {
     /// Detonated buildings leave the active roster on their next visit.
     retiring_fuses: Vec<(u64, u32)>,
     drains: Vec<DrainLink>,
-    /// Multiplayer transfers in firing order, settled by the match while
-    /// it has access to both human and computer wallets.
-    refinery_transfers: Vec<(u8, u8, u32)>,
+    /// Transfers in attachment order, settled by the match with access to all ledgers.
+    refinery_transfers: Vec<(EconomyAccount, EconomyAccount, u32)>,
     magnets: Vec<MagnetLink>,
     lift_bindings: Vec<LiftBinding>,
     poison: Vec<Poison>,
@@ -224,7 +223,6 @@ struct DrainLink {
     attacker: u32,
     victim: u32,
     range: i32,
-    next_credit: u32,
     /// Visual clock only. A payment or a repeated attack must not rewind it.
     started: u32,
     stopping: bool,
@@ -745,16 +743,25 @@ impl Battle {
             && profile_of(&self.control.status.profiles, u.id).is_some_and(|p| p.drainable)
     }
 
-    pub fn is_draining(&self, attacker: u32) -> bool {
+    pub(in crate::battle) fn drain_target(&self, attacker: u32) -> Option<u32> {
         self.control
             .status
             .drains
             .iter()
-            .any(|e| e.attacker == attacker)
+            .find(|e| !e.stopping && e.attacker == attacker)
+            .map(|e| e.victim)
+    }
+
+    pub fn is_draining(&self, attacker: u32) -> bool {
+        self.drain_target(attacker).is_some()
     }
 
     pub fn is_drain_victim(&self, id: u32) -> bool {
-        self.control.status.drains.iter().any(|e| e.victim == id)
+        self.control
+            .status
+            .drains
+            .iter()
+            .any(|e| !e.stopping && e.victim == id)
     }
 
     pub fn configure_magnetic_motion(&mut self, id: u32, controls: [u32; 7]) {
@@ -1394,7 +1401,7 @@ impl Battle {
         if self.units[ti].kind != KIND_BASE {
             return false;
         }
-        if self.units[ai].side == self.units[ti].side {
+        if !self.hostile_contact(ai, ti) {
             return false;
         }
         if let Some(p) = profile_of(&self.control.status.profiles, victim)
@@ -1423,20 +1430,78 @@ impl Battle {
             .status
             .drains
             .retain(|d| d.attacker != attacker);
-        let delay = self.control.status.combat.drain_money_frame_delay;
-        let next = if delay == 0 {
-            0
-        } else {
-            self.tick.saturating_add(delay)
-        };
         self.control.status.drains.push(DrainLink {
             attacker,
             victim,
             range: range.max(0),
-            next_credit: next,
             started: self.tick,
             stopping: false,
         });
+        true
+    }
+
+    /// A team can send the free members on to another objective without
+    /// recalling the one sustaining the ray. Conventional weapons are not
+    /// blocked by another unit's drain.
+    pub(in crate::battle) fn drain_station_busy(&self, ai: usize, ti: usize) -> bool {
+        !self.control.status.drains.is_empty()
+            && self.units[ti].kind == KIND_BASE
+            && self.is_drain_victim(self.units[ti].id)
+            && self
+                .select_engage_weapon(ai, ti)
+                .is_some_and(|(slot, _)| self.is_drain_weapon(self.units[ai].id, slot))
+    }
+
+    /// A cancelled or contested drain releases the roof to the ray's owner.
+    /// Give the craft a regular flight to an unoccupied column. Check both
+    /// the footprint and the ground layer, including non-solid roof cells.
+    pub(in crate::battle) fn leave_drain_station(&mut self, ai: usize, ti: usize) -> bool {
+        if self.agents[ai].mobility != MOBILITY_FLY && self.agents[ai].motion.jet == 0 {
+            return false;
+        }
+        self.ensure_occupancy();
+        let [x, y, _] = self.object_center_256(ti);
+        let destination = self.nearby_projected_cell(
+            ((x + 128).div_euclid(256), (y + 128).div_euclid(256)),
+            None,
+            1,
+            self.tick.saturating_sub(1),
+            |_, x, y| {
+                !self.cell_on_shelter(ti, x, y)
+                    && self.player_dest_playable(x, y)
+                    && self.spawn_cell_open_ready(x, y, MOBILITY_FLY)
+                    && self.hover_ground_open(ai, x, y)
+            },
+        );
+        self.agents[ai].order = Order::Idle;
+        self.agents[ai].explicit_fire = None;
+        self.agents[ai].retaliate = false;
+        self.agents[ai].firing_goal = None;
+        self.clear_maneuver(ai);
+        let Some((x, y)) = destination else {
+            return false;
+        };
+        self.assign_move_mission(ai, x, y);
+        true
+    }
+
+    /// The player can release one endpoint with a second click or cancel
+    /// the current link regardless of target with Stop.
+    pub(in crate::battle) fn cancel_drain(&mut self, ai: usize, target: Option<u32>) -> bool {
+        let attacker = self.units[ai].id;
+        let Some(victim) = self
+            .drain_target(attacker)
+            .filter(|&victim| target.is_none_or(|id| id == victim))
+        else {
+            return false;
+        };
+        // The ray stays attached during departure. The normal footprint
+        // visit ends it once the craft has actually cleared the building.
+        if self.index_of(victim).is_none_or(|ti| {
+            !self.on_shelter_footprint(ai, ti) || !self.leave_drain_station(ai, ti)
+        }) {
+            self.drain_stop(attacker);
+        }
         true
     }
 
@@ -1668,6 +1733,19 @@ impl Battle {
             if raw > threshold {
                 let duration = raw.saturating_mul(2).saturating_sub(threshold);
                 link.suppressed_until = self.tick.saturating_add(duration as u32);
+            }
+        }
+    }
+
+    pub(super) fn stamp_drains(&self, stamp: &mut super::super::SyncStamp) {
+        let rows = &self.control.status.drains;
+        if !rows.is_empty() {
+            stamp.word(rows.len() as u32);
+            for link in rows {
+                stamp.word(link.attacker);
+                stamp.word(link.victim);
+                stamp.word(link.range as u32);
+                stamp.word(u32::from(link.stopping));
             }
         }
     }
@@ -2463,7 +2541,7 @@ impl Battle {
     }
 
     /// Completed drain visits as (payer, recipient, maximum amount).
-    pub fn take_refinery_transfers(&mut self) -> Vec<(u8, u8, u32)> {
+    pub fn take_refinery_transfers(&mut self) -> Vec<(EconomyAccount, EconomyAccount, u32)> {
         core::mem::take(&mut self.control.status.refinery_transfers)
     }
 
@@ -2479,7 +2557,7 @@ impl Battle {
                     (Some(ai), Some(ti))
                         if self.units[ai].hp > 0
                             && self.units[ti].hp > 0
-                            && self.units[ai].side != self.units[ti].side =>
+                            && self.hostile_contact(ai, ti) =>
                     {
                         let dist = chebyshev(
                             self.units[ai].x,
@@ -2504,29 +2582,25 @@ impl Battle {
             }
             let amount = self.control.status.combat.drain_money_amount;
             let delay = self.control.status.combat.drain_money_frame_delay;
-            if amount > 0 && delay > 0 && self.tick >= row.next_credit {
-                // Baseline: siphon only when victim is a refinery (drainable).
-                let ai = self.index_of(row.attacker).unwrap();
-                let ti = self.index_of(row.victim).unwrap();
-                let drainable = profile_of(&self.control.status.profiles, row.victim)
-                    .map(|p| p.drainable && p.refinery)
-                    .unwrap_or(false);
-                if drainable {
-                    let as_side = self.units[ai].side;
-                    let vs_side = self.units[ti].side;
-                    if !self.human_banks.is_empty() {
-                        self.control
-                            .status
-                            .refinery_transfers
-                            .push((vs_side, as_side, amount));
-                    } else if as_side == SIDE_PLAYER && vs_side == SIDE_ENEMY {
-                        self.grant(amount);
-                    } else if as_side == SIDE_ENEMY && vs_side == SIDE_PLAYER {
-                        let take = self.credits().min(amount);
-                        let _ = self.spend(take);
-                    }
-                    self.control.status.drains[i].next_credit = self.tick.saturating_add(delay);
-                }
+            // All refineries share the scenario clock. Attaching another
+            // ray changes the endpoints, never the phase of a payment.
+            if amount > 0
+                && delay > 0
+                && self.tick.is_multiple_of(delay)
+                && profile_of(&self.control.status.profiles, row.victim)
+                    .is_some_and(|p| p.drainable && p.refinery)
+                && let Some(payer) = self
+                    .index_of(row.victim)
+                    .and_then(|i| self.economy_account(i))
+                && let Some(recipient) = self
+                    .index_of(row.attacker)
+                    .and_then(|i| self.economy_account(i))
+                && payer != recipient
+            {
+                self.control
+                    .status
+                    .refinery_transfers
+                    .push((payer, recipient, amount));
             }
             i += 1;
         }

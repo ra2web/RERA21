@@ -398,3 +398,92 @@ fn a_finished_barracks_still_sends_the_squad_through_its_door() {
     assert_eq!(soldiers(&s).len(), 6);
     assert_ne!(door, BESIDE_CAMP);
 }
+
+#[test]
+fn ship_waves_share_the_entrance_but_keep_their_own_routes() {
+    for (profile, x) in [("ra2", 6), ("yuri", 18)] {
+        let start = json!({
+            "op": "start", "profileId": profile, "campaign": true,
+            "width": SIZE, "height": SIZE, "blocked": [], "faction": 0,
+            "units": [
+                {"id":1,"side":0,"kind":0,"x":14,"y":48,"hp":100},
+                {"id":2,"side":1,"kind":0,"x":44,"y":48,"hp":100}
+            ],
+            "types":{"1":"FOOT","2":"FOOT"},
+            "rules":{
+                "InfantryTypes":[["0","FOOT"]],
+                "FOOT":[["Strength","100"],["Speed","4"]],
+                "VehicleTypes":[["0","SHIP"]],
+                "SHIP":[["Strength","300"],["Locomotor","Ship"],["Naval","yes"],
+                        ["SpeedType","Float"],["Speed","6"]]
+            },
+            "scenario":{
+                "Basic":[["Player","West"]],
+                "Houses":[["0","West"],["1","Red"]],
+                "West":[["Country","Americans"],["PlayerControl","yes"]],
+                "Red":[["Country","Russians"]],
+                "Waypoints":[["0",format!("{}", 24000+x)],["1","14031"],["2","34031"]],
+                "TaskForces":[["0","pair"],["1","single"]],
+                "pair":[["0","2,SHIP"]],
+                "single":[["0","1,SHIP"]],
+                "ScriptTypes":[["0","upper"],["1","lower"]],
+                "upper":[["0","3,1"],["1","5,900"]],
+                "lower":[["0","3,2"],["1","5,900"]],
+                "TeamTypes":[["0","first"],["1","second"]],
+                "first":[["House","Red"],["TaskForce","pair"],["Script","upper"],["Waypoint","A"]],
+                "second":[["House","Red"],["TaskForce","single"],["Script","lower"],["Waypoint","A"]],
+                "Tags":[["tag","0,go,go"]],
+                "Triggers":[["go","Red,<none>,go,0,1,1,1,0"]],
+                "Events":[["go","1,13,0,1"]],
+                "Actions":[["go","2,7,1,first,0,0,0,0,A,7,1,second,0,0,0,0,A"]]
+            }
+        });
+        let open = || {
+            let mut s = BattleSession::new();
+            assert!(matches!(
+                s.handle(&serde_json::to_vec(&start).unwrap()),
+                BattleResponse::State { .. }
+            ));
+            let water = (0..SIZE * SIZE).map(|i| i / SIZE < 42).collect();
+            s.battle
+                .as_mut()
+                .unwrap()
+                .set_surfaces(water, vec![false; SIZE * SIZE]);
+            assert!(s.set_playable((0..SIZE * SIZE).map(|i| i % SIZE >= 10).collect()));
+            s
+        };
+        let (mut s, mut replay) = (open(), open());
+        arrival(&mut s);
+        let positions = |s: &BattleSession| {
+            s.battle
+                .as_ref()
+                .unwrap()
+                .units()
+                .iter()
+                .filter(|u| u.id > 2)
+                .map(|u| (u.x, u.y))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(&s), vec![(x, 24); 3]);
+        let at_entry = s.battle.as_ref().unwrap().tick_count();
+        assert!(replay.advance_saved(at_entry, &[]));
+        assert_eq!(s.sync_stamp(), replay.sync_stamp());
+        assert_eq!(s.save_stamp(), replay.save_stamp());
+        for _ in 0..90 {
+            assert!(matches!(
+                s.handle(br#"{"op":"step","ticks":8}"#),
+                BattleResponse::State { .. }
+            ));
+        }
+        assert!(replay.advance_saved(90 * 8, &[]));
+        assert_eq!(s.sync_stamp(), replay.sync_stamp());
+        assert_eq!(s.saved_state(), replay.saved_state());
+        let ships = positions(&s);
+        assert_eq!(ships.len(), 3);
+        assert!(
+            ships[0].1 < 20 && ships[1].1 < 20 && ships[2].1 > 28,
+            "{ships:?}"
+        );
+        assert_ne!(ships[0], ships[1]);
+    }
+}

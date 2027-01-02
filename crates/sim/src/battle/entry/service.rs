@@ -1,8 +1,8 @@
 //! Vehicles drive onto a live service pad. They retain their id, selectable
 //! body, ground occupancy and damage throughout the contact.
-use super::{Battle, BuildingUse, KIND_BASE, KIND_TANK, Order, SIDE_PLAYER};
+use super::{Battle, BuildingUse, KIND_BASE, KIND_TANK, Order};
 use crate::battle::{
-    AirfieldSlot, DebitRepair, FacilityCue, MOBILITY_AMPHIBIOUS, RepairAccount, SyncStamp, Unit,
+    AirfieldSlot, DebitRepair, EconomyAccount, FacilityCue, MOBILITY_AMPHIBIOUS, SyncStamp, Unit,
     abilities::AbilityPulse, barracks::exit_ring,
 };
 
@@ -313,19 +313,9 @@ impl Battle {
         let purchase = self.abilities.rows[ui].veteran.cost;
         let share = purchase / (self.unit_max_hp(ui) / heal).max(1) as u32;
         let cost = (u64::from(share) * u64::from(dock.percent_1000) / 1000).max(1) as u32;
-        let side = self.units[ui].side;
-        let paid = if self.campaign {
-            match self.controlling_house(ui) {
-                Some(slot) if Some(slot) != self.viewer_house(SIDE_PLAYER) => {
-                    debit(RepairAccount::CampaignHouse(slot), cost)
-                }
-                None if side != SIDE_PLAYER => false,
-                _ => self.spend_repair(SIDE_PLAYER, cost),
-            }
-        } else if side == SIDE_PLAYER || self.remote_human(side) {
-            self.spend_repair(side, cost)
-        } else {
-            debit(RepairAccount::ComputerSeat(side), cost)
+        let paid = match self.economy_account(ui)? {
+            EconomyAccount::Human(side) => self.spend_repair(side, cost),
+            EconomyAccount::External(account) => debit(account, cost),
         };
         paid.then_some(heal)
     }

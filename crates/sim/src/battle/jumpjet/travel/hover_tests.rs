@@ -230,3 +230,153 @@ fn firing_action_needs_the_approach_speed_and_full_windup() {
         assert_eq!(b.flight_infantry_ready(0, 2, (2, due)), b.tick == due);
     }
 }
+
+fn team_stop() -> Battle {
+    let mut b = flight(false, FAR);
+    b.set_infantry_guard_ticks(27, 27, 27, 27);
+    b.set_ground_move_ticks(14);
+    b.set_infantry_attack_ticks(14);
+    b.set_script_members(&[1]);
+    b.configure_mission_houses(Some(0), []);
+    b.assign_mission_house(1, 0);
+    b.assign_mission_house(2, 1);
+    for _ in 0..120 {
+        b.tick();
+        if b.units[0].x > 2 {
+            break;
+        }
+    }
+    b.script_guard(SIDE_PLAYER, &[1]);
+    assert!(b.centering_guard(0));
+    assert!(b.holds_hover_post(0));
+    b
+}
+
+#[test]
+fn a_team_hover_stop_uses_move_response_until_the_flight_settles() {
+    use crate::battle::{CombatDamage, MissionResponses, RecruitMission};
+    let mut b = team_stop();
+    let permits = |b: &mut Battle, player_return_fire, mission| {
+        b.set_combat_damage(CombatDamage {
+            player_return_fire,
+            mission_responses: MissionResponses::default().with(mission, true, false),
+            ..Default::default()
+        });
+        b.retaliation_source(0, 2, SIDE_ENEMY).is_some()
+    };
+    assert!(!permits(&mut b, false, RecruitMission::Guard));
+    assert!(!permits(&mut b, true, RecruitMission::Move));
+    assert!(permits(&mut b, true, RecruitMission::Guard));
+    for _ in 0..240 {
+        b.tick();
+        if !b.infantry_flight_leg(0) {
+            break;
+        }
+    }
+    assert!(!b.infantry_flight_leg(0));
+    assert!(permits(&mut b, false, RecruitMission::Move));
+    assert!(!permits(&mut b, true, RecruitMission::Guard));
+    b.set_script_members(&[]);
+    assert!(!b.holds_hover_post(0));
+    b.attack(&[1], 2);
+    assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+}
+
+#[test]
+fn a_team_reply_keeps_its_clock_and_yields_to_an_in_range_rally() {
+    let mut b = team_stop();
+    let visit = b.tick + 2;
+    b.agents[0].scan.visit = visit;
+    let sample = b.jumpjet_samples(0).unwrap()[0];
+    b.queue_hover_reply(0, 2);
+    assert_eq!(b.jumpjet_samples(0).unwrap()[0], sample);
+    assert_eq!(b.agents[0].scan.visit, visit);
+    assert_eq!(b.agents[0].scan.flight, FlightContact::Reply(2));
+    b.tick = visit - 1;
+    b.visit_ground_guard(0);
+    assert!(b.centering_guard(0));
+    b.tick = visit;
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+    let next = b.agents[0].scan.visit;
+    assert!((14..=16).contains(&(next - visit)));
+    b.maintain_script_guard(SIDE_PLAYER, &[1], 4 * CELL as u32);
+    assert!(b.centering_guard(0));
+    assert_eq!(b.agents[0].scan.visit, next);
+    let queued = b.sync_stamp();
+    let leg = b.agents[0].motion.jet_leg;
+    assert!(leg.turn.unwrap().next_spot.is_some());
+    b.agents[0].motion.jet_leg.turn.as_mut().unwrap().next_spot = None;
+    assert_ne!(queued, b.sync_stamp());
+    b.agents[0].motion.jet_leg = leg;
+    b.agents[0].motion.jet_leg.turn.as_mut().unwrap().stopping = false;
+    assert_ne!(queued, b.sync_stamp());
+    b.agents[0].motion.jet_leg = leg;
+    b.agents[0].motion.jet_leg.to_spot ^= 1;
+    assert_ne!(queued, b.sync_stamp());
+}
+
+#[test]
+fn a_hover_reply_cannot_outlive_its_target_or_a_superseding_command() {
+    for choice in 0..3 {
+        let mut b = team_stop();
+        b.queue_hover_reply(0, 2);
+        match choice {
+            0 => b.expire_tracked_target(2),
+            1 => b.script_stop(SIDE_PLAYER, &[1]),
+            _ => b.script_attack(SIDE_PLAYER, &[1], 2),
+        }
+        assert_eq!(b.agents[0].scan.flight, FlightContact::None);
+        b.maintain_script_guard(SIDE_PLAYER, &[1], 4 * CELL as u32);
+        assert_eq!(
+            b.agents[0].order == Order::Attack { target: 2 },
+            choice == 2
+        );
+    }
+}
+
+#[test]
+fn a_flying_team_member_retains_its_waypoint_and_move_visit_under_fire() {
+    use crate::battle::{CombatDamage, MissionResponses, RecruitMission};
+    let mut b = flight(false, FAR);
+    b.configure_mission_houses(Some(0), []);
+    b.assign_mission_house(1, 0);
+    b.assign_mission_house(2, 1);
+    b.set_script_members(&[1]);
+    b.set_ground_move_ticks(14);
+    b.set_infantry_attack_ticks(7);
+    b.set_infantry_guard_ticks(27, 27, 27, 27);
+    b.script_move(SIDE_PLAYER, &[1], FAR, ROW);
+    for _ in 0..120 {
+        b.tick();
+        if b.units[0].x > 2 {
+            break;
+        }
+    }
+    let visit = b.agents[0].scan.visit;
+    assert!(visit > b.tick);
+    let order = b.agents[0].order;
+    assert!(b.scripted_hover_move(0));
+    for (player_return_fire, retaliate) in [(false, true), (true, false), (true, true)] {
+        b.set_combat_damage(CombatDamage {
+            player_return_fire,
+            mission_responses: MissionResponses::default().with(
+                RecruitMission::Move,
+                true,
+                retaliate,
+            ),
+            ..Default::default()
+        });
+        assert_eq!(
+            b.script_answer_fire(SIDE_PLAYER, 1, 2, SIDE_ENEMY, false),
+            player_return_fire && retaliate
+        );
+        assert_eq!(b.agents[0].order, order);
+        assert_eq!(b.agents[0].scan.visit, visit);
+    }
+    assert_eq!(b.agents[0].scan.flight, FlightContact::Reply(2));
+    b.script_guard(SIDE_PLAYER, &[1]);
+    assert!(b.centering_guard(0));
+    assert_eq!(b.agents[0].scan.visit, visit);
+    assert_eq!(b.agents[0].scan.flight, FlightContact::None);
+}

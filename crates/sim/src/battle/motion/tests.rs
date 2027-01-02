@@ -372,6 +372,89 @@ fn a_turn_without_an_exit_crushes_on_its_corner() {
 }
 
 #[test]
+fn crushing_samples_feet_at_arrival_even_when_the_cell_was_empty() {
+    use crate::battle::{LocomotorKind, Order};
+
+    // Walk out of the tank's next cell, or reserve it from a cell away.
+    // In both cases the tank arrives before the walker reaches halfway.
+    for (from, to, stop, diagonal, shield) in [
+        (1, 2, false, false, false),
+        (2, 1, false, false, false),
+        (1, 2, true, false, false),
+        (1, 2, false, true, false),
+        (1, 2, false, true, true),
+    ] {
+        let y = i32::from(diagonal);
+        let mut b = Battle::new(
+            4,
+            4,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 0, 0),
+                u(2, SIDE_ENEMY, KIND_INFANTRY, from, from * y),
+            ],
+            open_map(4, 4),
+        );
+        b.set_campaign(true);
+        for (id, speed) in [(1, 14), (2, 1)] {
+            assert!(b.configure(
+                id,
+                UnitSpec {
+                    targets: 0,
+                    damage: 0,
+                    ..mobile_spec(speed)
+                }
+            ));
+            assert!(b.configure_motion(id, 100));
+        }
+        assert!(b.configure_locomotor(1, LocomotorKind::Drive));
+        assert!(b.configure_drive_accel(1, false, 30));
+        assert!(b.configure_loco_flags(1, true, false, false, false, false));
+        b.seed_infantry_spots(&[(2, 1)]);
+        b.agents[1].order = Order::Move { x: to, y: to * y };
+        b.tick();
+        assert_eq!((b.units[1].x, b.units[1].y), (to, to * y));
+        assert_eq!(b.order_force_move(&[1], 1, y, false), 1);
+        b.tick();
+        let remaining = b.agents[0].move_cooldown;
+        assert!(remaining > 1);
+        if shield {
+            assert!(b.status_set_invulnerable(2, 100));
+        }
+        if stop {
+            let in_flight = b.sync_stamp();
+            assert_eq!(b.agents[0].motion.crush_probe.take(), Some(false));
+            assert_ne!(b.sync_stamp(), in_flight);
+            b.agents[0].motion.crush_probe = Some(false);
+            assert!(b.interrupt_move(1));
+            assert_eq!(b.agents[0].motion.crush_probe, None);
+        }
+        for _ in 1..remaining {
+            b.tick();
+            assert!(b.index_of(2).is_some());
+        }
+        let [x, _, _] = b.surface_position_at(1).0;
+        assert!((x - from * 256).abs() < 128);
+        b.tick();
+        let killed = from == 1 && !stop && !shield;
+        assert_eq!(b.index_of(2).is_none(), killed);
+        if killed {
+            let event = b
+                .combat_visuals()
+                .iter()
+                .find(|v| v.kind == CombatVisualKind::Crushed)
+                .unwrap();
+            assert_eq!((event.target, event.x, event.y), (2, 1, y));
+            assert_eq!(b.deck_mark(b.cell_index(to, to * y).unwrap(), false), 0);
+        } else {
+            for _ in 0..140 {
+                b.tick();
+            }
+            assert!(b.index_of(2).is_some());
+        }
+    }
+}
+
+#[test]
 fn escaping_before_contact_releases_the_covered_mark() {
     let mut b = crush_leg(6);
     b.agents[1].order = super::super::Order::Move { x: 2, y: 0 };

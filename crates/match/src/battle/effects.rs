@@ -66,6 +66,7 @@ pub(super) struct ActionPass<'a> {
 pub(super) struct Changes {
     pub reveal: Vec<u32>,
     pub arrivals: bool,
+    sea_entries: super::reinforcement::SeaEntries,
 }
 
 impl ActionPass<'_> {
@@ -206,6 +207,7 @@ impl ActionPass<'_> {
                 self.support,
                 self.bindings,
                 std::mem::take(arrivals),
+                &mut changes.sea_entries,
             );
             let units = self.battle.units();
             let first = units.partition_point(|u| u.id <= max_before);
