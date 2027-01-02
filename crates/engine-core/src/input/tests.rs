@@ -2642,14 +2642,21 @@ fn demolition_feedback_keeps_the_forced_object_command() {
 }
 
 #[test]
-fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
+fn fixed_guns_inspect_only_selectable_targets_when_they_cannot_fire() {
     use crate::cursor::Icon;
-    for (weapon, air_only, expected) in [
-        ("105mm", false, Icon::Arrow),
-        ("105mm", true, Icon::Arrow),
-        ("none", false, Icon::Select),
+    for (weapon, air_only, selectable, expected) in [
+        ("105mm", false, true, Icon::Arrow),
+        ("105mm", true, true, Icon::Arrow),
+        ("105mm", false, false, Icon::Arrow),
+        ("none", false, true, Icon::Select),
     ] {
         let mut body = shelter_body(400);
+        if !selectable {
+            body["rules"]["HTK"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!(["Selectable", "no"]));
+        }
         body["rules"]["GACNST"] =
             serde_json::json!([["Strength", "1000"], ["Sight", "12"], ["Primary", weapon]]);
         body["units"][4]["side"] = serde_json::json!(0);
@@ -2710,7 +2717,7 @@ fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
                     )
                     .is_none()
             );
-            if weapon == "none" || !ctrl {
+            if selectable {
                 assert!(input.selected.is_empty());
                 assert_eq!(input.inspected, Some(2));
                 input.set_modifiers(false, false, false);
@@ -2729,6 +2736,117 @@ fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
             }
         }
     }
+}
+
+#[test]
+fn grouped_sentry_guns_keep_the_arrow_when_no_shot_is_available() {
+    for profile in ["ra2", "yuri"] {
+        check_grouped_sentry_guns(profile);
+    }
+}
+
+fn check_grouped_sentry_guns(profile: &str) {
+    use crate::cursor::Icon;
+    let body = serde_json::json!({
+        "op": "start", "profileId": profile, "width": 16, "height": 12,
+        "blocked": [], "credits": 10000,
+        "rules": {
+            "BuildingTypes": [["0", "NALASR"]],
+            "VehicleTypes": [["0", "HTNK"]],
+            "NALASR": [["Strength", "400"], ["Sight", "10"], ["Primary", "Gun"]],
+            "HTNK": [["Strength", "300"], ["Speed", "6"], ["Sight", "6"], ["Primary", "Gun"]],
+            "Gun": [["Damage", "40"], ["Range", "4"], ["ROF", "40"], ["Warhead", "AP"]],
+            "AP": [["Verses", "100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%"]]
+        },
+        "types": {"1": "NALASR", "2": "NALASR", "3": "HTNK", "4": "HTNK", "5": "HTNK"},
+        "foundations": {"1": [1, 1], "2": [1, 1]},
+        "units": [
+            {"id": 1, "side": 0, "kind": 2, "x": 2, "y": 2, "hp": 400},
+            {"id": 2, "side": 0, "kind": 2, "x": 5, "y": 2, "hp": 400},
+            {"id": 3, "side": 0, "kind": 1, "x": 5, "y": 8, "hp": 300},
+            {"id": 4, "side": 1, "kind": 1, "x": 8, "y": 2, "hp": 300},
+            {"id": 5, "side": 1, "kind": 1, "x": 11, "y": 2, "hp": 300}
+        ]
+    });
+    let mut session = BattleSession::new();
+    let state = session.handle(&serde_json::to_vec(&body).unwrap());
+    let BattleResponse::State { units, .. } = &state else {
+        panic!("{state:?}")
+    };
+    let unit = |id| units.iter().find(|u| u.id == id).unwrap();
+    let near = unit(4);
+    let far = unit(5);
+    let hover = |input: &Input, target: Option<&UnitDto>, cell| {
+        input
+            .pointer_override(target, &session, units, Some(cell))
+            .map(PointerOverride::icon)
+            .or_else(|| target.map(|u| input.target_action(u, &session, None).icon()))
+    };
+    let click = |input: &mut Input, target: Option<&UnitDto>, cell, ctrl| {
+        let pose = target.map(|u| pose(u.id, 200, 200));
+        input.down(200, 200);
+        input.release_with(
+            200,
+            200,
+            false,
+            ctrl,
+            &state,
+            pose.as_slice(),
+            Some(cell),
+            Some(&session),
+        )
+    };
+
+    for (target, cell, ctrl) in [
+        (Some(far), (far.x, far.y), false),
+        (Some(far), (far.x, far.y), true),
+        (None, (11, 4), true),
+    ] {
+        let mut input = Input {
+            selected: vec![1, 2],
+            ..Default::default()
+        };
+        input.set_modifiers(false, ctrl, false);
+        assert_eq!(
+            hover(&input, target, cell),
+            Some(Icon::Arrow),
+            "ctrl={ctrl}, cell={cell:?}"
+        );
+        assert!(click(&mut input, target, cell, ctrl).is_none());
+        if let Some(target) = target {
+            assert!(input.selected.is_empty());
+            assert_eq!(input.inspected, Some(target.id));
+        } else {
+            assert_eq!(input.selected, [1, 2]);
+            assert_eq!(input.inspected, None);
+        }
+    }
+    let mut input = Input {
+        selected: vec![1, 2],
+        ..Default::default()
+    };
+    let cell = (near.x, near.y);
+    assert_eq!(hover(&input, Some(near), cell), Some(Icon::Attack));
+    assert!(matches!(
+        click(&mut input, Some(near), cell, false),
+        Some(Request::GroupTarget { ids, target: 4 }) if ids == [1, 2]
+    ));
+    input.set_modifiers(false, true, false);
+    assert_eq!(hover(&input, Some(near), cell), Some(Icon::Attack));
+    assert!(matches!(
+        click(&mut input, Some(near), cell, true),
+        Some(Request::ForceAttack { ids, target: 4 }) if ids == [1, 2]
+    ));
+    let friendly = unit(3);
+    let cell = (friendly.x, friendly.y);
+    assert_eq!(hover(&input, Some(friendly), cell), Some(Icon::Select));
+    assert!(click(&mut input, Some(friendly), cell, true).is_none());
+    assert_eq!(input.selected, [friendly.id]);
+    assert_eq!(input.inspected, None);
+
+    input.selected = vec![2, 3];
+    input.set_modifiers(false, false, false);
+    assert_eq!(hover(&input, Some(far), (far.x, far.y)), Some(Icon::Attack));
 }
 
 #[test]
