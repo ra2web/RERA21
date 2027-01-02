@@ -1,5 +1,5 @@
 import {importFiles, cachedFiles, saveProfile, listLibrary, clearProfile} from './library.mjs';
-import {download, httpsURL, packageSpec} from './download.mjs';
+import {clearDownloads, download, httpsURL, packageSpec} from './download.mjs';
 
 const words = {
   choose:['选择游戏','Choose a game'],ra2:['红色警戒 2','Red Alert 2'], yuri:['尤里的复仇','Yuri’s Revenge'],
@@ -30,6 +30,7 @@ const words = {
   replace:['重新导入','Replace files'],purge:['清理未完成的下载','Clear partial downloads'],
   stored:['两版共用相同的文件。移除时仅清理浏览器缓存，不会删除本机原文件。','Identical files are shared. Removing a game only clears browser data.'],
   remove:['移除','Remove'],confirm:['确认移除本浏览器中该版本的资源？','Remove these game files from this browser?'],
+  inUse:['其他标签页正在下载，请稍后再清理。','A download is active in another tab. Try again later.'],
   cleared:['已清理未完成的下载。','Partial downloads cleared.'],files:['个文件','files'],
   missing:['缺少游戏资源','Missing game files'],duplicate:['有重名文件，请选择同一套资源。','Duplicate files. Choose a single installation.'],
   checksum:['下载校验失败，请重新下载。','Checksum mismatch. Download the pack again.'],
@@ -322,10 +323,9 @@ export async function launcher(start) {
   };
   $('#purge').onclick=async()=>{
     try {
-      const root=await navigator.storage.getDirectory();
-      await root.removeEntry('downloads',{recursive:true}).catch(e=>{if(e.name!=='NotFoundError') throw e;});
+      await clearDownloads();
       inlineError(t('cleared'));
-    } catch {inlineError(t('storage'));}
+    } catch (e) {inlineError(t(e.code==='inUse'?'inUse':'storage'));}
   };
   for(const id of ['files','folder']) {
     const el=$('#'+id);

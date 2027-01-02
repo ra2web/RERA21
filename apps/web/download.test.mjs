@@ -21,3 +21,12 @@ test('resume requires a matching range or a complete replacement', () => {
   assert.throws(()=>checkRange(r(200,90,''),10,100),{code:'range'});
   assert.throws(()=>checkRange(r(200,2**31,''),0),{code:'limit'});
 });
+
+test('clearing partial downloads respects a concurrent transfer in another tab', async () => {
+  const {clearDownloads} = await import('./download.mjs');
+  const {locks} = navigator;
+  if (!locks) return;
+  await locks.request('rera21-downloads', {mode:'shared'}, async () => {
+    await assert.rejects(clearDownloads(), {code:'inUse'});
+  });
+});

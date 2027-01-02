@@ -103,3 +103,12 @@ test('temporary import keeps large loose files lazy', async () => {
   const result = await importFiles([...loose(), file], 'ra2', temporary);
   assert.equal(result.at(-1), file);
 });
+
+test('a selected installation directory ignores backups and nested installations', async () => {
+  const root = [...loose(), new File(['broken'], 'backup.zip')];
+  const nested = loose();
+  for (const file of root) Object.defineProperty(file, 'webkitRelativePath', {value:'game/'+file.name});
+  for (const file of nested) Object.defineProperty(file, 'webkitRelativePath', {value:'game/old/'+file.name});
+  const files = await importFiles([...nested, ...root], 'ra2', temporary);
+  assert.deepEqual(files.map(x=>x.name), base);
+});

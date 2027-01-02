@@ -118,9 +118,26 @@ async function transfer(spec, profile, signal, progress, consume) {
   }
 }
 
+const directoryLock = 'rera21-downloads';
+
+export async function clearDownloads() {
+  const clear = async () => {
+    const root = await navigator.storage.getDirectory();
+    try { await root.removeEntry('downloads', {recursive:true}); }
+    catch (e) { if (e.name !== 'NotFoundError') throw e; }
+  };
+  if (!navigator.locks) return clear();
+  return navigator.locks.request(directoryLock, {ifAvailable:true}, lock => {
+    if (!lock) fail('inUse');
+    return clear();
+  });
+}
+
 export function download(spec, profile, signal, progress, consume) {
   const run = () => transfer(spec,profile,signal,progress,consume);
-  return spec.sha256 && navigator.locks ? navigator.locks.request('rera21-' + spec.sha256, {signal}, run) : run();
+  if (!spec.sha256 || !navigator.locks) return run();
+  return navigator.locks.request(directoryLock, {mode:'shared',signal}, () =>
+    navigator.locks.request('rera21-' + spec.sha256, {signal}, run));
 }
 
 // Keep hashing off the main thread and reuse the game's existing SHA-256 dependency.

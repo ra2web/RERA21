@@ -149,6 +149,12 @@ export async function importFiles(files, profile, { save = true, signal, onProgr
   checkProfile(profile);
   signal?.throwIfAborted();
   const entries = new Map();
+  // Directory pickers also return nested backups, unrelated ZIPs and other
+  // installations. Only mount the selected root. Explicit ZIP picks are separate.
+  if (files[0]?.webkitRelativePath) {
+    files = Array.from(files).filter(file =>
+      /^[^/]+\/[^/]+$/.test(file.webkitRelativePath) && !/\.zip$/i.test(file.name));
+  }
   if (files.length > maxFiles) fail('limit');
   let remaining = maxFiles;
   for (const file of files) {
