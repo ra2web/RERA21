@@ -46,9 +46,7 @@ const words = {
   limit:['文件过大或数量过多。','Too many files or file too large.'],
   verifyFailed:['无法启动校验，请重试。','Verification failed to start. Try again.'],
   screen:['游戏画面','Game screen'],
-  audio:['开启声音','Sound on'],mute:['关闭声音','Mute'],leave:['退出游戏','Exit game'],
   fullError:['浏览器未允许切换全屏。','Your browser did not allow fullscreen.'],
-  leaveConfirm:['退出当前游戏并返回启动页？','End this game and return to the launcher?'],
   back:['返回游戏','Back to game'],close:['关闭','Close'],
   blocked:['浏览器未打开新窗口，请点击下方网址。','Click below to open the website.'],
   worker:['未能启动游戏线程。','Could not start the game worker.'],
@@ -96,6 +94,35 @@ async function gameFont(font, signal) {
     signal.throwIfAborted();
     throw Object.assign(new Error('Font load failed',{cause:e}),{code:'fontError'});
   }
+}
+
+// A long import can outlast the browser's user activation. Open the audio
+// device on launch, before the first await. A file drop or an interruption
+// may still require a subsequent gesture on the canvas.
+export function openAudio(canvas, signal) {
+  const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
+  if (!Context) return;
+  let audio;
+  try {
+    audio = new Context();
+  } catch {
+    // A missing audio device must not prevent starting the game.
+    return;
+  }
+  function resume() {
+    if (audio.state === 'suspended' || audio.state === 'interrupted') {
+      audio.resume().catch(() => {}); // Retry on the next user gesture.
+    }
+  }
+  for (const event of ['pointerdown', 'touchend', 'keydown']) {
+    canvas.addEventListener(event, resume, { signal, passive: true });
+  }
+  signal.addEventListener('abort', () => {
+    audio.onstatechange = null;
+    if (audio.state !== 'closed') audio.close().catch(() => {});
+  }, { once: true });
+  resume();
+  return audio;
 }
 
 export async function launcher(start) {
@@ -223,6 +250,7 @@ export async function launcher(start) {
     if(!panel.open) panel.showModal();
   }
   function stop(message) {
+    pending?.abort();
     pending=null;
     body.hidden=false;
     status.hidden=true;
@@ -256,12 +284,14 @@ export async function launcher(start) {
       return;
     }
     panel.close();
-    const lock = createLock($('canvas'));
+    const canvas = $('canvas');
+    const lock = createLock(canvas);
     if (direct && mouse && document.hasFocus()) lock.prime();
     pending=new AbortController();
     const {signal}=pending;
     busy(true);error.hidden=true;warning=null;
     try {
+      const audio = openAudio(canvas, signal);
       let mount, save=false;
       report('font');
       // Mixed-language archives need a font covering both scripts.
@@ -288,7 +318,7 @@ export async function launcher(start) {
       signal.throwIfAborted();
       body.hidden=true;status.textContent=t('launch');status.hidden=false;
       const id=profile;
-      start({files:mount,font,profile,direct,locale,t,mouse,lock,stop,ready:()=>{
+      start({files:mount,font,profile,direct,locale,t,mouse,lock,audio,stop,ready:()=>{
         if(save) store(mount,id);
       }});
     } catch(e) {

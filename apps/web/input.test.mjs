@@ -477,3 +477,17 @@ test('input between browser unlock and the focus check cannot issue commands', a
   assert.equal(b.requests.length, 1);
   assert.deepEqual(b.packets, [{ leave: true }, { unlock: true }]);
 });
+
+test('only a painted battlefield hides the system cursor and menus keep hover input', t => {
+  const b = setup(t);
+  b.frame(false, true);
+  b.fire('pointermove');
+  assert.deepEqual(b.packets, [{ pointer: ['move', 200, 150, false, 0] }]);
+  assert.ok(!b.classes.has('playing'));
+  b.frame(true, false);
+  assert.ok(!b.classes.has('playing'));
+  b.frame(true, true);
+  assert.ok(b.classes.has('playing'));
+  b.frame(false, false);
+  assert.ok(!b.classes.has('playing'));
+});

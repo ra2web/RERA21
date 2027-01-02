@@ -148,6 +148,7 @@ struct PointerModifiers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PointerOverride {
     Fire(u32, crate::cursor::Icon),
+    Inspect(u32),
     Ground(i32, i32, bool),
     Terrain(i32, i32, bool),
     Move(i32, i32),
@@ -172,7 +173,7 @@ impl PointerOverride {
             Self::Advance(..) => Icon::AttackMove,
             Self::Guard(..) | Self::Escort(_) => Icon::Guard,
             Self::NoEnter => Icon::NoEnter,
-            Self::NoAction => Icon::Arrow,
+            Self::Inspect(_) | Self::NoAction => Icon::Arrow,
             Self::Reticle => Icon::AttackInRange,
             Self::Approach(..) | Self::Blocked => Icon::Blocked,
             Self::Gather(..) => Icon::Gather,
@@ -182,7 +183,7 @@ impl PointerOverride {
     fn request(self, selected: &[u32]) -> Option<Request> {
         if matches!(
             self,
-            Self::Blocked | Self::NoEnter | Self::NoAction | Self::Reticle
+            Self::Blocked | Self::NoEnter | Self::Inspect(_) | Self::NoAction | Self::Reticle
         ) {
             return None;
         }
@@ -201,7 +202,9 @@ impl PointerOverride {
             Self::Escort(target) => Request::Escort { ids, target },
             Self::Move(x, y) | Self::Approach(x, y) => Request::Move { ids, x, y },
             Self::Gather(x, y) => Request::Gather { ids, x, y },
-            Self::Blocked | Self::NoEnter | Self::NoAction | Self::Reticle => return None,
+            Self::Blocked | Self::NoEnter | Self::Inspect(_) | Self::NoAction | Self::Reticle => {
+                return None;
+            }
         })
     }
 }
@@ -973,7 +976,15 @@ impl Input {
                 }
                 match session.fixed_selection(ids) {
                     Some(FixedFire::Emplacement) => {
-                        return (!t.player_commands()).then_some(NoAction);
+                        if t.player_commands() {
+                            return None;
+                        }
+                        // An invalid shot can still inspect an enemy without issuing an order.
+                        return Some(if self.is_hostile(t.side) && session.inspectable(t.id) {
+                            Inspect(t.id)
+                        } else {
+                            NoAction
+                        });
                     }
                     Some(FixedFire::UnarmedBuilding) if self.is_hostile(t.side) => return None,
                     _ => {}
@@ -1045,6 +1056,10 @@ impl Input {
             && let Some(session) = world.session
             && let Some(action) = self.pointer_override(target, session, world.units, cell)
         {
+            if let PointerOverride::Inspect(id) = action {
+                self.inspect_target(id);
+                return None;
+            }
             return action.request(&self.selected);
         }
         let attack_move = ctrl && shift;
@@ -1094,10 +1109,7 @@ impl Input {
                         }
                         TargetAction::Boarding | TargetAction::Blocked(_) => return None,
                         TargetAction::Inspect(_) => {
-                            self.selected.clear();
-                            self.returning.clear();
-                            self.last_select = None;
-                            self.inspected = Some(t.id);
+                            self.inspect_target(t.id);
                             return None;
                         }
                         TargetAction::Select(_) => {
@@ -1231,6 +1243,11 @@ impl Input {
             self.last_select = Some(unit.id);
         }
         None
+    }
+
+    fn inspect_target(&mut self, id: u32) {
+        self.click_select_empty(false);
+        self.inspected = Some(id);
     }
 
     fn click_select_empty(&mut self, shift: bool) {

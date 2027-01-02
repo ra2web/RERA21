@@ -4,21 +4,20 @@ import { launcher } from './launcher.mjs';
 const $ = selector => document.querySelector(selector);
 const main = $('#stage');
 const status = $('output');
-const toolbar = $('#toolbar');
 const website = $('#website');
 const fullscreen = main.requestFullscreen || main.webkitRequestFullscreen;
 const exitFull = document.exitFullscreen || document.webkitExitFullscreen;
 const isFull = () => document.fullscreenElement || document.webkitFullscreenElement;
 $('#website button').onclick = () => website.close();
 
-function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) {
+function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,ready}) {
   const canvas = $('canvas');
   const worker = new Worker(new URL('./engine.mjs', import.meta.url), { type: 'module' });
   canvas.hidden=false;
   website.onclose=()=>canvas.focus();
-  let audio, nextSample = 0, enabled = false;
+  let nextSample = 0;
   function play(pcm, rate) {
-    if (!enabled || audio.state !== 'running' || document.hidden) return;
+    if (audio?.state !== 'running' || document.hidden || stopped) return;
     const count = pcm.length / 2;
     const buffer = audio.createBuffer(2, count, rate);
     const l = buffer.getChannelData(0), r = buffer.getChannelData(1);
@@ -35,7 +34,6 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
     source.start(nextSample);
     nextSample += buffer.duration;
   }
-
 
   const supported = Boolean(fullscreen && exitFull &&
     (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true));
@@ -63,10 +61,6 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
   document.addEventListener('webkitfullscreenerror', fullError);
   document.addEventListener('fullscreenchange', updateFull);
   document.addEventListener('webkitfullscreenchange', updateFull);
-  $('#leave').onclick = () => {
-    if (confirm(t('leaveConfirm'))) stop('');
-    else canvas.focus();
-  };
   let context, surface;
   let live = false, active = !document.hidden, busy = false, stopped = false;
   function send(m) {
@@ -81,16 +75,8 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
     live = false;
     input.dispose();
     worker.terminate();
-    if (audio) audio.close();
-    audio = null;
-    enabled = false;
-    nextSample = 0;
-    $('#audio').disabled = true;
-    $('#audio').textContent = t('audio');
-    $('#audio').setAttribute('aria-pressed', 'false');
     clearTimeout(noticeTimer);
     $('#notice').hidden = true;
-    toolbar.hidden=true;
     document.removeEventListener('fullscreenchange',updateFull);
     document.removeEventListener('webkitfullscreenchange',updateFull);
     document.removeEventListener('fullscreenerror', fullError);
@@ -100,7 +86,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
     fresh.hidden = true;
     canvas.replaceWith(fresh);
     // A new session gets its own worker, canvas and input listeners.
-    $('#audio').onclick = $('#leave').onclick = website.onclose = null;
+    website.onclose = null;
     done(message);
   }
   function paint() {
@@ -109,17 +95,15 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
     input.beforeFrame();
     send({ frame: true });
   }
-  $('#audio').disabled = false;
-  $('#audio').onclick = async () => {
-    audio ??= new AudioContext();
-    if (enabled) await audio.suspend();
-    else await audio.resume();
-    enabled = audio.state === 'running';
-    send({ sound: enabled });
-    $('#audio').textContent = t(enabled ? 'mute' : 'audio');
-    $('#audio').setAttribute('aria-pressed', String(enabled));
-    canvas.focus();
-  };
+  if (audio) {
+    const syncAudio = () => {
+      if (stopped) return;
+      nextSample = 0;
+      send({ sound: audio.state === 'running' });
+    };
+    audio.onstatechange = syncAudio;
+    syncAudio();
+  }
   worker.onerror = e => stop(e.message || t('worker'));
   worker.onmessage = ({ data: m }) => {
     if (m.error) {
@@ -158,7 +142,6 @@ function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) 
         ready();
         if (active) canvas.focus({ preventScroll: true });
       }
-      toolbar.hidden = m.eligible || (supported && !m.fullscreenRect);
       input.sync(m);
       busy = false;
       requestAnimationFrame(paint);
