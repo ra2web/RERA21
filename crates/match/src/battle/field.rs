@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use rera21_sim::battle::{
     Battle, CrateGrant, CrateRules, FieldGlobals, FieldOverlay, FieldSmudge, LightingState,
-    PowerupKind, PowerupWeight, RadiationRules,
+    PowerupKind, PowerupWeight, RadiationRules, WallSite,
 };
 
 use super::live::NewUnit;
@@ -189,6 +189,35 @@ pub struct MapPieces<'a> {
     pub smudges: &'a [(i32, i32, u16, u8, u8, bool, bool)],
     /// `(x, y, overlay id, strength)`
     pub bridges: &'a [(i32, i32, u16, u16)],
+    pub hidden_wall_sites: &'a [WallSite],
+    pub excluded_wall_owners: &'a [u32],
+}
+
+/// Resolve house slots after all campaign actors have been registered.
+pub(super) fn wall_sources(
+    mission: Option<&super::Mission>,
+    hidden: &[super::HiddenSite],
+) -> (Vec<WallSite>, Vec<u32>) {
+    let Some(mission) = mission else {
+        return Default::default();
+    };
+    let sites = hidden
+        .iter()
+        .filter_map(|site| {
+            Some(WallSite {
+                origin: site.origin,
+                foundation: site.foundation,
+                side: mission.house_effect_side(&site.owner),
+                house: mission.house_slot(&site.owner)?,
+                visit: site.visit,
+                source_row: site.source_row,
+            })
+        })
+        .collect();
+    (
+        sites,
+        mission.houses.excluded_wall_owners(mission).collect(),
+    )
 }
 
 /// Match-owned field driver.
@@ -259,7 +288,7 @@ impl FieldHost {
             };
             let _ = battle.field_add_overlay_with_crushability(overlay, crushable);
         }
-        battle.bind_map_walls();
+        battle.bind_map_walls_with(pieces.hidden_wall_sites, pieces.excluded_wall_owners);
         for &(x, y, kind, w, h, crater, burn) in pieces.smudges {
             let _ = battle.field_add_smudge(FieldSmudge {
                 x: x as i16,

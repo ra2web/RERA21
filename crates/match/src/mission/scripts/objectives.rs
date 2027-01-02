@@ -91,7 +91,7 @@ fn pick_follow_friendly(
     });
     let mut best: Option<(u32, i32, i32)> = None;
     for u in battle.units() {
-        if u.hp <= 0 || u.side != side {
+        if !u.has_combat_position() || u.side != side {
             continue;
         }
         if members.contains(&u.id) {

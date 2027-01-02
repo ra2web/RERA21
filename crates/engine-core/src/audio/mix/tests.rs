@@ -139,6 +139,152 @@ fn movie_finish_drains_but_skip_and_replacement_discard_pending_pcm() {
     assert!(mixer.movie.is_none());
 }
 
+const SELECT: usize = 0;
+const MOVE: usize = 1;
+const ATTACK: usize = 2;
+
+fn speakers(limit: &str, control: &str) -> Mixer {
+    use crate::audio::source::Clip;
+    let mut catalog = Catalog::default();
+    let mut bank = Bank::default();
+    for (id, name) in ["Select", "Move", "Attack"].into_iter().enumerate() {
+        let entries = [
+            ("Limit".into(), limit.into()),
+            ("Control".into(), control.into()),
+        ];
+        catalog
+            .specs
+            .push(Spec::read(name, &entries, &[], Bus::Voice, vec![id]));
+        bank.clips.push(Clip::silent(name));
+    }
+    Mixer::new(
+        44100,
+        Arc::new(catalog),
+        bank,
+        Settings::default(),
+        Arc::default(),
+    )
+}
+
+fn answer(unit: u32, id: usize) -> Play {
+    Play {
+        origin: Origin::Response(unit),
+        ..Play::ui(id)
+    }
+}
+
+fn talking(mixer: &Mixer) -> Vec<(Origin, usize)> {
+    mixer
+        .active
+        .iter()
+        .map(|v| (v.play.origin, v.play.id))
+        .collect()
+}
+
+/// Long enough for every silent sample to release its voice.
+fn finish(mixer: &mut Mixer) {
+    mixer.mix(&mut vec![[0.; 2]; 22050]);
+    assert!(mixer.active.is_empty());
+}
+
+#[test]
+fn a_speaking_unit_keeps_only_its_latest_different_answer() {
+    let mut m = speakers("5", "");
+    m.handle(Command::Respond(answer(1, MOVE)));
+    assert!(m.active.is_empty());
+    m.handle(Command::ServiceEffects);
+    assert_eq!(talking(&m), [(Origin::Response(1), MOVE)]);
+
+    for id in [ATTACK, MOVE, SELECT, ATTACK] {
+        m.handle(Command::Respond(answer(1, id)));
+        m.handle(Command::ServiceEffects);
+        assert_eq!(talking(&m), [(Origin::Response(1), MOVE)]);
+    }
+    finish(&mut m);
+    m.handle(Command::ServiceEffects);
+    assert_eq!(talking(&m), [(Origin::Response(1), ATTACK)]);
+    finish(&mut m);
+    m.handle(Command::ServiceEffects);
+    assert!(m.active.is_empty() && m.responses.is_empty());
+}
+
+#[test]
+fn repeating_the_current_answer_also_replaces_the_waiting_one() {
+    let mut m = speakers("5", "");
+    m.handle(Command::Respond(answer(1, MOVE)));
+    m.handle(Command::ServiceEffects);
+    m.handle(Command::Respond(answer(1, ATTACK)));
+    m.handle(Command::ServiceEffects);
+    m.handle(Command::Respond(answer(1, MOVE)));
+    m.handle(Command::ServiceEffects);
+    assert!(m.responses.is_empty());
+    finish(&mut m);
+    m.handle(Command::ServiceEffects);
+    assert!(m.active.is_empty());
+}
+
+#[test]
+fn units_of_one_type_answer_together_up_to_the_limit() {
+    for command in [Command::Play, Command::Respond] {
+        for (control, heard) in [("", [1, 2, 3]), ("interrupt", [3, 4, 5])] {
+            let mut m = speakers("3", control);
+            for unit in 1..=5 {
+                m.handle(command(answer(unit, SELECT)));
+            }
+            m.handle(Command::ServiceEffects);
+            assert_eq!(
+                talking(&m),
+                heard.map(|unit| (Origin::Response(unit), SELECT))
+            );
+            assert!(m.responses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn immediate_answers_of_one_unit_overlap() {
+    let mut m = speakers("2", "");
+    for id in [MOVE, ATTACK, MOVE, MOVE] {
+        m.handle(Command::Play(answer(1, id)));
+    }
+    assert_eq!(
+        talking(&m),
+        [MOVE, ATTACK, MOVE].map(|id| (Origin::Response(1), id))
+    );
+    // Any other source still leaves a playing voice alone.
+    let mut m = speakers("5", "");
+    for _ in 0..3 {
+        m.handle(Command::Play(Play::ui(MOVE)));
+    }
+    assert_eq!(talking(&m), [(Origin::Ui, MOVE)]);
+}
+
+#[test]
+fn a_waiting_answer_ends_with_its_unit_or_the_battle() {
+    for (stop, silent) in [
+        (Command::DropResponse(1), false),
+        (Command::StopAt(Origin::Response(1)), true),
+        (Command::Clear, true),
+    ] {
+        let mut m = speakers("5", "");
+        m.handle(Command::Respond(answer(1, MOVE)));
+        m.handle(Command::ServiceEffects);
+        m.handle(Command::Respond(answer(1, ATTACK)));
+        m.handle(stop);
+        assert_eq!(m.active.is_empty(), silent);
+        finish(&mut m);
+        m.handle(Command::ServiceEffects);
+        assert!(m.active.is_empty());
+    }
+    let mut m = speakers("5", "");
+    for unit in [1, 2] {
+        m.handle(Command::Respond(answer(unit, MOVE)));
+    }
+    m.handle(Command::DropResponse(1));
+    m.handle(Command::ServiceEffects);
+    assert_eq!(talking(&m), [(Origin::Response(2), MOVE)]);
+}
+
 #[test]
 fn stopped_device_cannot_accumulate_an_entire_soundtrack() {
     let mut mixer = Mixer::new(

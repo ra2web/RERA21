@@ -137,7 +137,17 @@ impl Game {
         } else if !down && !stroke.release {
             return;
         }
+        // A held finger must never confirm a different target mode, even
+        // when both modes use the same aiming cursor (e.g. repair to sell).
+        let previous = self
+            .contacts
+            .touch
+            .active()
+            .then(|| self.input.mode.clone());
         self.apply_command(stroke.command, stroke.shifted);
+        if previous.is_some_and(|mode| mode != self.input.mode) {
+            self.abort_field_gesture();
+        }
     }
 
     pub(super) fn run_command(&mut self, cmd: Command) {
@@ -222,13 +232,12 @@ impl Game {
             NextObject | PreviousObject | TypeSelect | CombatantSelect | HealthNav
             | VeterancyNav => {
                 self.nav.follow = None;
-                let before = (cmd == TypeSelect).then(|| self.input.selected.clone());
                 self.select_command(cmd, shifted);
                 self.expand_waypoint_group();
                 if !self.input.selected.is_empty() {
                     self.plan.deselect();
-                    // This key adds to the selection. Without a new unit it is silent.
-                    if before.as_ref() != Some(&self.input.selected) {
+                    // Bulk commands notify additions before ordering the group.
+                    if !matches!(cmd, TypeSelect | CombatantSelect) {
                         self.audio.selection(&self.input.selected);
                     }
                 }

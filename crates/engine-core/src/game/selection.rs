@@ -131,7 +131,9 @@ impl Game {
                             .filter(|u| repeated || visible(u))
                             .map(|u| u.id)
                             .collect();
+                        let start = self.input.selected.len();
                         self.input.extend_by_type(units, &ids);
+                        self.audio.selection_each(&self.input.selected[start..]);
                         notify(SelectionNotice::scope(
                             self.input.selected.is_empty(),
                             repeated,
@@ -162,7 +164,26 @@ impl Game {
                 let global = repeated || !unseen;
                 if !global {
                     ready.retain(|(_, here)| *here);
+                }
+                let append = by_type || shifted;
+                let answer = |ready: &[(&UnitDto, bool)]| {
+                    for (unit, _) in ready {
+                        if !append || !selected.contains(&unit.id) {
+                            self.audio.selection_each(std::slice::from_ref(&unit.id));
+                        }
+                    }
+                };
+                // The expansion dispatches responses in roster order. The
+                // selection itself still follows screen depth in both games.
+                let roster_order = self.lib.profile() == crate::library::ProfileId::Yuri;
+                if roster_order {
+                    answer(&ready);
+                }
+                if !global {
                     ready.sort_by_key(|(u, _)| (u.air_height > 0, i64::from(u.y) + i64::from(u.x)));
+                }
+                if !roster_order {
+                    answer(&ready);
                 }
                 if by_type || shifted {
                     let start = self.input.selected.len();

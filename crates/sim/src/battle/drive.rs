@@ -806,7 +806,8 @@ impl Battle {
 
     /// Physical position in leptons, with cell (0,0) centred at the origin.
     pub fn surface_position(&self, id: u32) -> Option<([i32; 3], bool)> {
-        Some(self.surface_position_at(self.index_of(id)?))
+        let i = self.index_of(id)?;
+        (!self.units[i].in_parasite_limbo()).then(|| self.surface_position_at(i))
     }
 
     /// Clocks are spent at the start of the tick. A vehicle whose turn

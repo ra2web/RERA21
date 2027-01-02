@@ -1,41 +1,130 @@
 <!doctype html>
-<html lang="zh-Hans">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#100f11">
   <title>RERA21 · Web</title>
+  <link rel="icon" href="./app-icon.png">
+  <link rel="manifest" href="./site.webmanifest">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <header>
-    <strong>RERA<span>21</span> <small>Web</small></strong>
-    <nav aria-label="游戏版本">
-      <a id="ra2">红警 2</a><a id="yuri">尤里的复仇</a>
-    </nav>
-    <nav aria-label="启动方式">
-      <a id="menu">主菜单</a><a id="battle">快速开局</a>
-    </nav>
-    <div>
-      <button id="lock" aria-pressed="true" title="点击战场锁定，按 Esc 释放并取消当前操作或暂停">锁定鼠标</button>
-      <button id="audio" aria-pressed="false">开启声音</button>
-      <button id="full">全屏</button>
-    </div>
-  </header>
-  <main>
-    <canvas width="1280" height="960" tabindex="0" aria-label="RERA21 游戏画面"></canvas>
-    <form>
-      <h1>选择本机游戏文件</h1>
-      <p>请选择同一套游戏的 MIX 文件。尤里的复仇还需包含红警 2 基础文件。可同时选择 BIK 影片和 subtitle.txt、subtitlemd.txt 字幕。文件仅在浏览器内读取。</p>
-      <p id="mount-error" role="alert" hidden></p>
-      <label>游戏资源 <input type="file" id="files" accept=".mix,.bik,.txt" multiple required></label>
-      <label>界面字体（请选择支持中文的字体） <input type="file" id="font" accept=".ttf,.ttc,.otf,.otc" required></label>
-      <button type="submit">开始游戏</button>
-    </form>
+  <main id="stage">
+    <canvas width="1280" height="960" tabindex="0" data-label="screen" hidden></canvas>
+    <div id="notice" role="status" hidden></div>
+    <div id="saving" role="status" hidden></div>
+    <section id="launcher">
+      <header>
+        <div class="version"><i></i><small>Web</small></div>
+        <nav id="languages" aria-label="Language"><button lang="zh" id="zh">中文</button><button lang="en" id="en">English</button></nav>
+      </header>
+      <div class="center">
+        <img class="wordmark" src="./brand.png" alt="RERA21">
+        <div class="panel">
+          <h1><span data-text="choose"></span></h1>
+          <div id="profiles">
+            <button id="ra2" class="edition" aria-pressed="true">
+              <svg class="art" viewBox="0 0 360 166" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="fire" x2="0" y2="1"><stop stop-color="#4d0909"/><stop offset=".67" stop-color="#e6491e"/><stop offset="1" stop-color="#ffac42"/></linearGradient>
+                  <pattern id="lines" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0H4" stroke="#040206" stroke-opacity=".36"/></pattern>
+                </defs>
+                <path fill="url(#fire)" d="M0 0H360V166H0Z"/>
+                <circle cx="236" cy="74" r="51" fill="#ffb249"/>
+                <path fill="#fca949" opacity=".46" d="M112 38l110 6-190 1zm126 16 122-14v13zm-22 12 102-3 42 4z"/>
+                <path fill="#6e1a12" d="M0 81l56-16 42 24 34-10 47 13 24-7 37 6 42-20 36 4 42-18v99H0"/>
+                <path fill="#341112" d="M0 87h74V66h9v17h18V71h23V50h5v24h13V28h4v46h8V53h4v41h24V76h9v15h87V80h10V66h9V46h4v20h5V35h4v36h16V60h20v21h14v85H0"/>
+                <g fill="#200b0b"><path id="jet" d="M0 0l17-5 5-8 3-1-1 8 14-1 6-4 3 1-3 6-18 2-8 9-3 1 3-9z"/><use href="#jet" transform="translate(121 26) scale(.7)"/><use href="#jet" transform="translate(167 17) scale(.46)"/><use href="#jet" transform="translate(156 39) scale(.38)"/></g>
+                <g fill="#160d0e" stroke="#160d0e" transform="translate(176 34) rotate(-6)">
+                  <path d="M-17 65h163l15 13-16 16H-8l-18-16zM-4 60l21-10h94l20 8 13 8H-6zM32 49l8-19h44l20 7 5 14zM50 29v-5h20v5zm28 3v-6h8v8z"/>
+                  <path d="M92 35l79-6 1 6-77 8zM163 29l15-2 2 8-16 1zM48 25V1M43 29 36 8M55 25v-6h13v5" stroke-width="1.6"/>
+                  <path d="M-6 72h152l-7 16H1z" fill="#53211a"/>
+                  <g fill="#160c0c"><circle id="tire" cx="9" cy="80" r="9"/><use href="#tire" x="23"/><use href="#tire" x="46"/><use href="#tire" x="69"/><use href="#tire" x="92"/><use href="#tire" x="115"/></g>
+                  <path d="M38 32h45l13 4m-86 20h97l19 3m-141 9h154" fill="none" stroke="#e06933" stroke-width="1.4"/>
+                </g>
+                <path d="M0 135l61-16 82 3 88-14 79 4 50-11v65H0z" fill="#170d0d"/>
+              </svg>
+              <span class="check" aria-hidden="true">✓</span><strong data-text="ra2"></strong><span class="badge"></span>
+            </button>
+            <button id="yuri" class="edition" aria-pressed="false">
+              <svg class="art" viewBox="0 0 360 166" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="violet" x2="0" y2="1"><stop stop-color="#22143b"/><stop offset=".65" stop-color="#9452cd"/><stop offset="1" stop-color="#ea86b1"/></linearGradient>
+                  <radialGradient id="glow"><stop stop-color="#fff"/><stop offset=".22" stop-color="#e7cbff"/><stop offset="1" stop-color="#cd60fa" stop-opacity="0"/></radialGradient>
+                </defs>
+                <path fill="url(#violet)" d="M0 0H360V166H0Z"/>
+                <circle cx="250" cy="52" r="73" fill="url(#glow)"/>
+                <g stroke="#e2affe" fill="none" opacity=".58"><ellipse cx="250" cy="49" rx="54" ry="18"/><ellipse cx="250" cy="49" rx="104" ry="36"/><ellipse cx="250" cy="49" rx="151" ry="57"/><circle cx="250" cy="49" r="38"/><circle cx="250" cy="49" r="62"/></g>
+                <path fill="#492768" d="M0 95l53-23 41 12 62-32 47 44 88-24 35 4 34-17v107H0Z"/>
+                <path fill="#251538" d="M0 120h56V84h10v26h21V65h9v37h21V80h12v17h6V65h15v35h21V70h9v26h23v28h120V76h18V60h6v25h13v81H0Z"/>
+                <g id="tower" fill="#170e28">
+                  <path d="M212 125l6-16 13-5 10-27-12-7-8-14 2-21 8-14-3 25 8 11 14 4 14-4 8-11-3-25 8 14 2 21-8 14-12 7 10 27 13 5 6 16z"/>
+                  <path d="M241 65l9-22 9 22-9 11zM233 116l17-38 17 38z"/>
+                  <path fill="#ba83ff" d="M249 82h2l4 26h-10zM227 52l6 11 16 5-16-9zM273 52l-6 11-16 5 16-9z"/>
+                  <circle cx="250" cy="45" r="26" fill="url(#glow)"/><path fill="#fff" d="M250 23l3 19 18 3-18 3-3 13-3-13-19-3 19-3z"/>
+                </g>
+                <use href="#tower" transform="translate(201 55) scale(.47)"/><use href="#tower" transform="translate(42 50) scale(.53)"/>
+                <path fill="#160f20" d="M0 126l71-32 84 20 65 2 46-10 49 6 45-16v70H0"/>
+              </svg>
+              <span class="check" aria-hidden="true">✓</span><strong data-text="yuri"></strong><span class="badge"></span>
+            </button>
+          </div>
+          <div class="modes">
+            <span data-text="mode"></span>
+            <div><button id="menu" data-text="menu"></button><button id="battle" data-text="battle"></button></div>
+          </div>
+          <button class="primary" id="play" disabled><span id="play-label" data-text="loading"></span></button>
+          <div id="progress" hidden><progress></progress><span></span><button id="cancel" data-text="cancel"></button></div>
+          <p id="hint"></p>
+          <p id="mount-error" role="alert" hidden></p>
+          <div class="links">
+            <button id="local" data-text="import"></button>
+            <button id="manage" data-text="manage"></button>
+            <button id="sources" data-text="sources"></button>
+          </div>
+        </div>
+      </div>
+      <footer>
+        <span data-text="about"></span>
+        <a href="https://rera21.org/" data-text="home" target="_blank" rel="noopener"></a>
+        <a href="https://github.com/ra2web/RERA21" target="_blank" rel="noopener">GitHub ↗</a>
+        <a id="license" target="_blank" rel="noopener" data-text="license" hidden></a>
+      </footer>
+    </section>
     <output role="status" hidden></output>
-    <dialog id="website" aria-label="访问官网">
-      <p>浏览器未打开新窗口。请点击链接或复制网址访问官网。</p>
+    <dialog id="settings" aria-labelledby="dialog-title">
+      <div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" data-label="close">×</button></div>
+      <section id="import-panel">
+        <p data-text="importHelp"></p>
+        <div class="buttons"><button id="pick" data-text="pick"></button><button id="pick-folder" data-text="folder"></button></div>
+        <input type="file" id="files" accept=".mix,.zip,.bik,.txt" multiple hidden>
+        <input type="file" id="folder" webkitdirectory multiple hidden>
+        <label class="save"><input type="checkbox" id="save" checked><span data-text="save"></span></label>
+      </section>
+      <section id="management">
+        <div id="storage"></div>
+        <p data-text="stored"></p>
+        <button id="replace" data-text="replace"></button>
+        <button id="purge" data-text="purge"></button>
+      </section>
+      <section id="source-panel">
+        <label for="url" data-text="urlLabel"></label>
+        <input id="url" type="url" dir="ltr" spellcheck="false" autocomplete="off" placeholder="https://">
+        <div class="buttons"><button id="paste" data-text="paste"></button><button id="restore" data-text="restore"></button></div>
+        <p data-text="urlHelp"></p><a id="download" rel="noreferrer" target="_blank" data-text="directLink"></a>
+        <button id="fetch" class="primary" data-text="fetch"></button>
+      </section>
+      <section id="font-panel" hidden>
+        <label for="font" data-text="fontHelp"></label>
+        <input type="file" id="font" accept=".ttf,.ttc,.otf,.otc">
+      </section>
+      <p class="warning" role="alert" hidden></p>
+    </dialog>
+    <dialog id="website" data-label="home">
+      <p data-text="blocked"></p>
       <a href="https://rera21.org/" target="_blank" rel="noopener noreferrer">https://rera21.org/</a>
-      <button type="button">返回游戏</button>
+      <button data-text="back"></button>
     </dialog>
   </main>
   <script type="module" src="./page.mjs"></script>

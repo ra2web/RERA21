@@ -199,6 +199,72 @@ fn second_contact_aborts_marquee_and_remaining_finger_cannot_attack() {
 }
 
 #[test]
+fn marquee_and_aim_yield_to_pinch_in_either_release_order() {
+    for zone in [Field, Aim] {
+        for first_up in [0, 1] {
+            let mut r = Replay::default();
+            r.event(0, Start, A, zone, 0);
+            r.event(0, Move, B, zone, 10);
+            r.event(1, Start, A, zone, 20);
+            if zone == Field {
+                r.expect(&[DragStart(A), Drag(B), Abort]);
+            } else {
+                r.expect(&[Preview(A), Preview(B), Abort]);
+            }
+
+            // The first finger anchors the pinch at its current position.
+            let spread = (200, 260);
+            r.event(1, Move, spread, zone, 30);
+            r.frame(32);
+            r.expect(&[Pan((400, 260), (350, 260)), Zoom((350, 260), 1.5)]);
+
+            let up = if first_up == 0 { B } else { spread };
+            r.event(first_up, End, up, zone, 40);
+            r.event(1 - first_up, Move, A, zone, 50);
+            r.event(1 - first_up, End, A, zone, 60);
+            r.frame(600);
+            r.expect(&[]);
+            r.event(0, Start, A, Field, 610);
+            r.event(0, End, A, Field, 620);
+            r.expect(&[Tap(A, None)]);
+        }
+    }
+}
+
+#[test]
+fn replacing_a_target_drops_its_press_but_not_a_camera_pair() {
+    let mut r = Replay::default();
+    r.event(1, Start, A, Aim, 0);
+    assert!(r.input.active());
+    r.input.cancel_field_press();
+    assert!(!r.input.active());
+    r.event(1, End, A, Aim, 20);
+    r.expect(&[Preview(A)]);
+    r.event(2, Start, A, Field, 30);
+    r.event(3, Start, B, Field, 40);
+    r.input.cancel_field_press();
+    assert!(r.input.active());
+    r.event(2, End, A, Field, 50);
+    r.event(3, End, B, Field, 60);
+    assert!(!r.input.active());
+    r.expect(&[]);
+}
+
+#[test]
+fn replacing_a_radar_order_invalidates_a_tap_but_keeps_radar_panning() {
+    let mut r = Replay::default();
+    r.event(1, Start, A, RadarAction, 0);
+    r.input.cancel_field_press();
+    r.event(1, End, A, RadarAction, 20);
+    r.expect(&[]);
+    r.event(2, Start, A, RadarAction, 25);
+    r.frame(600);
+    r.input.cancel_field_press();
+    r.event(2, Move, B, RadarAction, 620);
+    r.expect(&[Radar(A), Radar(B)]);
+}
+
+#[test]
 fn simultaneous_swipe_is_a_single_pan_without_intermediate_zoom() {
     for order in [[0, 1], [1, 0]] {
         let mut r = Replay::default();
@@ -431,6 +497,21 @@ fn aim_withdrawn_under_the_finger_cannot_become_a_click() {
     r.event(0, Start, A, Aim, 0);
     r.event(0, End, A, Field, 100);
     r.expect(&[Preview(A), Abort]);
+}
+
+#[test]
+fn targeting_started_under_a_pending_tap_or_marquee_requires_a_fresh_press() {
+    let mut r = Replay::default();
+    r.event(0, Start, A, Field, 0);
+    r.event(0, End, A, Aim, 10);
+    r.expect(&[]);
+    r.event(0, Start, A, Field, 20);
+    r.event(0, Move, B, Field, 30);
+    r.event(0, End, B, Aim, 40);
+    r.expect(&[DragStart(A), Drag(B), Abort]);
+    r.event(0, Start, B, Aim, 50);
+    r.event(0, End, B, Aim, 60);
+    r.expect(&[Preview(B), AimEnd(B)]);
 }
 
 #[test]

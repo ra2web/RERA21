@@ -875,6 +875,14 @@ impl Battle {
             .map(|i| &self.factory_exits[i])
     }
 
+    /// Once another controller takes the vehicle, the factory must neither
+    /// advance its ramp track nor issue a delayed parking or rally order.
+    pub(super) fn release_factory_product(&mut self, vi: usize) {
+        if let Some(producer) = self.agents[vi].factory_producer {
+            self.clear_factory_exit(producer);
+        }
+    }
+
     fn clear_factory_exit(&mut self, producer: u32) {
         if let Ok(i) = self
             .factory_exits

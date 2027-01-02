@@ -39,6 +39,11 @@ impl Battle {
                 self.service_arm(pending.building)
                     .is_some_and(|(active, _)| active),
             ));
+            if let Some((driver, depot)) = pending.service_houses {
+                state.word(5);
+                state.word(driver);
+                state.word(depot);
+            }
             match pending.next_service {
                 None => state.word(0),
                 Some(Visit::RepairAt { site, due }) => {
@@ -184,7 +189,9 @@ impl Battle {
     }
 
     fn depot_accepts_owner(&self, ti: usize, ui: usize) -> bool {
-        if self.entries.owner_only_depots {
+        // The armed vehicle's object action can preclude asking an allied
+        // depot for service. An unarmed driver still gets the invitation.
+        if self.entries.owner_only_depots && self.armed(ui) {
             self.same_owner(ti, ui)
         } else if self.campaign {
             self.declared_ally(ti, ui)
@@ -199,17 +206,36 @@ impl Battle {
                 || self.agents[ui].naval.naval == self.agents[ti].naval.naval)
     }
 
-    pub(super) fn service_vehicle(&self, ui: usize, ti: usize) -> bool {
-        self.compatible_hull(ui, ti) && self.depot_accepts_owner(ti, ui)
+    /// Once both houses agree on a repair, a later diplomatic change only
+    /// affects new requests. A change of owner ends the original agreement.
+    pub(super) fn service_agreement(&self, ui: usize, ti: usize) -> Option<(u32, u32)> {
+        if !self.campaign || !self.declared_ally(ui, ti) || !self.declared_ally(ti, ui) {
+            return None;
+        }
+        self.controlling_house(ui).zip(self.controlling_house(ti))
     }
 
-    /// A friendly depot that refuses the vehicle is still a movement target.
-    pub(in crate::battle) fn approach_refused_depot(&self, ui: usize, ti: usize) -> bool {
+    pub(super) fn service_vehicle(
+        &self,
+        ui: usize,
+        ti: usize,
+        agreement: Option<(u32, u32)>,
+    ) -> bool {
         self.compatible_hull(ui, ti)
+            && match agreement {
+                Some((driver, depot)) => {
+                    self.controlling_house(ui) == Some(driver)
+                        && self.controlling_house(ti) == Some(depot)
+                }
+                None => self.depot_accepts_owner(ti, ui),
+            }
+    }
+
+    pub(super) fn approach_refused_depot(&self, ui: usize, ti: usize) -> bool {
+        self.compatible_hull(ui, ti)
+            && self.armed(ui)
             && self.facility_structure_ok(ti, BuildingUse::Service)
             && !self.depot_accepts_owner(ti, ui)
-            && self.declared_ally(ui, ti)
-            && !self.entry_pending_unit(self.units[ui].id)
     }
 
     pub(in crate::battle) fn service_pad(&self, ti: usize) -> (i32, i32) {
@@ -222,6 +248,17 @@ impl Battle {
             base.x + (w * 128 + dx).div_euclid(256),
             base.y + (h * 128 + dy).div_euclid(256),
         )
+    }
+
+    /// A one-way invitation stops an unarmed driver at the closest edge
+    /// under the classic rules. The stricter armed-vehicle rules let the
+    /// unarmed driver reach the driveway itself.
+    pub(super) fn unarmed_service_approach(&mut self, ui: usize, ti: usize) -> Option<(i32, i32)> {
+        if self.entries.owner_only_depots {
+            self.service_goal(ui, ti)
+        } else {
+            self.capture_approach_cell(ui, ti)
+        }
     }
 
     pub(super) fn service_goal(&self, ui: usize, ti: usize) -> Option<(i32, i32)> {
@@ -265,7 +302,7 @@ impl Battle {
 
     /// Ground and air contacts buy the same full step, even when the
     /// remaining damage is smaller than that step.
-    fn pay_for_service(
+    pub(in crate::battle) fn pay_for_service(
         &mut self,
         ui: usize,
         ti: usize,
@@ -482,7 +519,10 @@ impl Battle {
         let active = matches!(self.abilities.rows[ti].dock.arm, Some((true, _)));
         // A one-way invitation gets a vehicle onto the pad. The vehicle
         // must also accept the facility before starting a paid repair.
-        let (paid, due) = if self.campaign && !self.declared_ally(ui, ti) {
+        let (paid, due) = if self.campaign
+            && self.entries.pending[index].service_houses.is_none()
+            && !self.declared_ally(ui, ti)
+        {
             let retry = self.abilities.rows[ti].dock.first_visit.max(1);
             (false, self.tick.saturating_add(retry))
         } else {

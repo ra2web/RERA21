@@ -105,7 +105,10 @@ pub struct Game {
     lan_panel: lan_panel::Panel,
     pub(crate) display: crate::display::DisplayState,
     viewport: viewport::Viewport,
+    contacts: mobile::Contacts,
     mobile: Option<Box<mobile::Controls>>,
+    #[cfg(target_os = "ios")]
+    input_source: tactum::InputSource,
     pub quit: bool,
     pub(crate) asset_page: Option<Box<Page>>,
     audio: crate::audio::Audio,
@@ -338,13 +341,16 @@ impl Game {
                 Some(Box::new(Page::startup(profile, interactive))),
             )
         } else {
+            // The browser owns file selection. Propagate mount failures to the
+            // worker before it can announce a playable client or persist a pack.
+            let can_recover = interactive && !cfg.direct && !cfg!(target_arch = "wasm32");
             match crate::mod_session::mount(&cfg) {
                 Ok(lib) => (lib, None),
-                Err(e) if interactive && !cfg.direct && cfg.mod_id.is_some() => (
+                Err(e) if can_recover && cfg.mod_id.is_some() => (
                     Library::empty(profile),
                     Some(Box::new(Page::new_mods(&cfg, Some(e)))),
                 ),
-                Err(e) if interactive && !cfg.direct => (
+                Err(e) if can_recover => (
                     Library::empty(profile),
                     Some(Box::new(Page::new(profile, &[], true, Some(e)))),
                 ),
@@ -373,6 +379,10 @@ impl Game {
         };
         let mut clock = LocalPace::default();
         clock.set_local_speed(cfg.local_speed());
+        #[cfg(target_os = "ios")]
+        let hardware = crate::host_hooks::hardware_input_present();
+        #[cfg(not(target_os = "ios"))]
+        let hardware = false;
         let mut game = Box::new(Self {
             #[cfg(not(target_arch = "wasm32"))]
             lan: Default::default(),
@@ -380,7 +390,19 @@ impl Game {
             lan_panel: Default::default(),
             display: crate::display::DisplayState::load(),
             viewport: viewport::Viewport::default(),
-            mobile: cfg!(any(target_os = "ios", target_os = "android")).then(Box::default),
+            contacts: mobile::Contacts::new(hardware),
+            #[cfg(target_os = "ios")]
+            mobile: (!hardware).then(Box::default),
+            #[cfg(target_os = "android")]
+            mobile: Some(Box::default()),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            mobile: None,
+            #[cfg(target_os = "ios")]
+            input_source: if hardware {
+                tactum::InputSource::Pointer
+            } else {
+                tactum::InputSource::Touch
+            },
             quit: false,
             asset_page,
             intro_pending: menu.is_some(),
@@ -467,7 +489,7 @@ impl Game {
 
     fn replace_game(&mut self, mut next: Box<Self>) {
         std::mem::swap(&mut self.display, &mut next.display);
-        if self.mobile.is_some() {
+        if self.mobile.is_some() && !next.contacts.hardware {
             self.cancel_contacts();
             next.mobile = self.mobile.take();
         }
@@ -565,6 +587,29 @@ impl Game {
         self.pointer_modifiers(false, false, false);
         self.input.hover = (-1, -1);
         self.body_hit = None;
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_active(&self) -> bool {
+        self.input_source == tactum::InputSource::Pointer
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn cancel_pointer(&mut self) {
+        if self.pointer_active() {
+            self.leave_canvas();
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn set_input_source(&mut self, source: tactum::InputSource) {
+        if self.input_source != source {
+            self.cancel_contacts();
+            self.input_source = source;
+        }
+        if source == tactum::InputSource::Touch {
+            self.mouse_scroll.stop();
+        }
     }
 
     /// A scripted right click is a complete down/up pair. Live input sends
@@ -1440,6 +1485,35 @@ impl Game {
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn set_browser_fullscreen(&mut self, active: bool, supported: bool) {
+        self.display.observe_browser_fullscreen(active, supported);
+        self.hud
+            .set_browser_fullscreen(self.display.browser_fullscreen());
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn browser_fullscreen_rect(&self) -> Option<crate::menu::dialogs::Rect> {
+        if !self.host_available || self.quit || self.is_loading() || self.asset_page.is_some() {
+            return None;
+        }
+        self.display.browser_fullscreen()?;
+        if self.in_shell() {
+            if self.intro_pending {
+                return None;
+            }
+            self.menu.as_ref()?.browser_fullscreen_rect()
+        } else if self.hud.menu
+            && self.results.is_none()
+            && self.debrief.is_none()
+            && !self.closing()
+        {
+            self.hud.browser_fullscreen_rect()
+        } else {
+            None
+        }
+    }
+
     fn shell_pointer(&mut self, action: &str, x: i32, y: i32) {
         if let Some(page) = &mut self.asset_page {
             return page.pointer(action, x, y);
@@ -2026,9 +2100,13 @@ impl Game {
         let (dx, dy) = match self.press_origin.as_mut() {
             Some(Capture::Right(drag)) => drag.step((x, y), &self.mouse_scroll),
             Some(_) => return,
-            // Touch hover previews a gesture. Only a mouse can pan by hovering.
+            // Touch hover previews a gesture. Only a mouse/trackpad can pan by hovering.
             None if self.mobile.is_some() => return,
             None => {
+                #[cfg(target_os = "ios")]
+                if self.input_source == tactum::InputSource::Touch {
+                    return;
+                }
                 let (limits, camera) = (self.cam_lim, self.cam);
                 self.mouse_scroll.step((x, y), dt_ms, |(dx, dy)| {
                     clamp_cam(limits, (camera.0 + dx, camera.1 + dy)) != camera
@@ -2066,6 +2144,7 @@ impl Game {
     }
 
     fn abort_field_gesture(&mut self) {
+        self.contacts.touch.cancel_field_press();
         #[cfg(not(target_arch = "wasm32"))]
         self.lan_panel.cancel_confirmation();
         self.press_origin = None;
@@ -2423,7 +2502,8 @@ impl Game {
                 self.dispatch_at(order, None);
             }
         } else if self.input.mode == Mode::Normal {
-            self.audio.selection(&self.input.selected);
+            self.audio
+                .selection(self.input.selection_speaker.as_slice());
             // Explicit click / marquee, including a repeat of the same selection.
             self.target_lines.restart(self.tick());
         }
@@ -3017,6 +3097,9 @@ impl Game {
             && session.in_tank_berth(*id)
         {
             return Icon::Blocked;
+        }
+        if session.grounded_emplacement(&self.input.selected) {
+            return Icon::Arrow;
         }
         if !scene::selection_has_mobile(&self.input.selected, units) {
             let [id] = self.input.selected.as_slice() else {

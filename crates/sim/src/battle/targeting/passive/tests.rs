@@ -423,6 +423,23 @@ fn foot_attack_exit_is_independent_of_initial_guard_and_yields_to_new_orders() {
 }
 
 #[test]
+fn magnetic_lift_follows_the_weapon_contact_until_it_is_released() {
+    let mut b = scene(None);
+    b.agents[0].scan.opportunity = 2;
+    b.configure_magnetic_motion(2, [500, 5, 14, 2, 5, 40, 150]);
+    assert_eq!(b.agents[0].order, Order::Idle);
+    assert_eq!(b.weapon_order(0), Order::Guard { target: 2 });
+    assert!(b.status_magnetic_acquire(0, 1, 5000));
+    b.tick_status();
+    assert_eq!(b.air_height(2), 5);
+    b.release_weapon_contact(0);
+    b.tick_status();
+    assert!(b.magnet_released(1, 2));
+    b.tick_status();
+    assert!(!b.is_magnet_lifted(2));
+}
+
+#[test]
 fn opportunity_fire_keeps_navigation_and_respects_search_deadlines() {
     for enabled in [false, true] {
         let mut b = scene(None);
@@ -459,6 +476,40 @@ fn opportunity_fire_keeps_navigation_and_respects_search_deadlines() {
         assert_eq!(b.agents[1].order, route);
         b.visit_opportunity(1);
         assert_eq!(b.weapon_order(1), route);
+    }
+}
+
+#[test]
+fn revisiting_the_same_mining_route_keeps_the_gun_contact() {
+    for campaign in [false, true] {
+        let mut b = scene(None);
+        b.set_campaign(campaign);
+        b.set_worker(2, true);
+        assert!(b.configure_abilities(
+            2,
+            crate::battle::UnitAbilityBind {
+                opportunity_fire: true,
+                ..Default::default()
+            }
+        ));
+        b.move_computer_worker(SIDE_ENEMY, 2, 6, 1);
+        b.tick = b.agents[1].scan.next;
+        b.visit_opportunity(1);
+        assert_eq!(b.weapon_order(1), Order::Guard { target: 1 });
+        let scan = b.agents[1].scan;
+        let rng = b.scenario_rng.clone();
+        b.tick += 15;
+        b.move_computer_worker(SIDE_ENEMY, 2, 6, 1);
+        b.visit_opportunity(1);
+        assert_eq!(b.agents[1].scan, scan);
+        assert_eq!(b.scenario_rng, rng);
+        b.resolve_combat();
+        assert!(b.shots().iter().any(|s| s.from == 2 && s.to == 1));
+        assert_eq!(b.agents[1].order, Order::Move { x: 6, y: 1 });
+
+        // A different deposit still replaces the drive and its contact.
+        b.move_computer_worker(SIDE_ENEMY, 2, 5, 2);
+        assert_eq!(b.weapon_order(1), Order::Move { x: 5, y: 2 });
     }
 }
 
@@ -1382,4 +1433,33 @@ fn interceptor_checks_supply_on_attack_visits_and_keeps_its_search_deadline() {
         assert_eq!(b.agents[0].scan.next, 59);
         assert_eq!(b.scenario_rng, expected);
     }
+}
+
+#[test]
+fn distributed_guard_shots_release_the_contact_but_keep_the_search_clock() {
+    let mut b = scene(None);
+    b.units[0].kind = KIND_TANK;
+    let guard = Order::Guard { target: 2 };
+    let attack = Order::Attack { target: 2 };
+    b.agents[0].order = guard;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].order, guard);
+    b.agents[0].distribution = Some(Default::default());
+    b.agents[0].scan.next = 125;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].scan.next, 125);
+    assert_eq!(b.agents[0].order, Order::Idle);
+    let cycle = b.agents[0].distribution.as_mut().unwrap();
+    cycle.record(4);
+    cycle.record(3);
+    assert!(cycle.visited(4));
+    assert!(cycle.visited(2));
+    cycle.finish_scan(false);
+    assert!(!cycle.visited(3));
+    assert!(cycle.visited(2));
+    cycle.finish_scan(true);
+    assert!(!cycle.visited(2));
+    b.agents[0].order = attack;
+    b.finish_distributed_shot(0, 2);
+    assert_eq!(b.agents[0].order, attack);
 }

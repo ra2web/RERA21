@@ -128,6 +128,89 @@ fn factory_ramp_uses_fractional_track_speed_and_handles_blocked_staging() {
     assert!(b.factory_delivery(1).is_none());
 }
 
+fn contested_ramp(rally: Option<(i32, i32)>) -> Battle {
+    let mut b = factory_battle();
+    assert!(b.spawn_factory_vehicle_on_ramp(
+        u(2, SIDE_PLAYER, KIND_TANK, 3, 2),
+        MOBILITY_LAND,
+        1,
+        [0; 3],
+        (0, 0),
+        rally,
+    ));
+    assert!(b.reinforce_exact(u(3, SIDE_ENEMY, KIND_TANK, 6, 2), MOBILITY_LAND));
+    b.configure_magnetic_motion(2, [24, 8, 32, 8, 4, 0, 0]);
+    b.agents[2].order = Order::Attack { target: 2 };
+    b.tick_factory_exits();
+    b
+}
+
+#[test]
+fn magnetic_lift_takes_over_the_ramp_position_and_releases_the_lane() {
+    let mut b = contested_ramp(Some((8, 4)));
+    let position = b.surface_position(2).unwrap();
+    let cell = b.cell_index(b.units[1].x, b.units[1].y).unwrap();
+    assert_eq!(b.occ_covered.get(&cell), Some(&1));
+    assert!(b.status_magnetic_acquire(2, 1, 5000));
+    assert_eq!(b.surface_position(2).unwrap(), position);
+    assert_eq!(b.layer_mark(cell, MOBILITY_LAND), 1);
+    assert_eq!(b.layer_mark(cell, MOBILITY_FLY), 2);
+    for _ in 0..80 {
+        b.tick_status();
+        b.tick_factory_exits();
+        b.finish_factory_arrivals();
+    }
+    assert_eq!((b.units[1].x, b.units[1].y), (7, 2));
+    assert_eq!(b.agents[1].mobility, MOBILITY_LAND);
+    assert!(!b.awaiting_factory_exit(2));
+    assert!(b.factory_delivery(1).is_none());
+    assert!(b.spawn_factory_vehicle(
+        u(4, SIDE_PLAYER, KIND_TANK, 3, 2),
+        MOBILITY_LAND,
+        1,
+        5,
+        0,
+        None
+    ));
+}
+
+#[test]
+fn magnetic_lift_cancels_pending_parking_after_the_ramp_ends() {
+    let mut b = contested_ramp(None);
+    // Keep the apron sealed after the last track sample.
+    for (id, x, y) in [(4, 5, 1), (5, 5, 3), (6, 6, 1), (7, 6, 3)] {
+        assert!(b.reinforce_exact(u(id, SIDE_ENEMY, KIND_TANK, x, y), MOBILITY_LAND));
+    }
+    for _ in 0..=Ramp::ALIGN * Ramp::COST {
+        b.tick += 1;
+        b.tick_factory_exits();
+        b.finish_factory_arrivals();
+    }
+    let exit = b.factory_exit_by_producer(1).unwrap();
+    assert!(Ramp::complete(exit.ramp.unwrap().paid));
+    assert!(exit.pending_goal.is_some());
+    assert!(b.status_magnetic_acquire(2, 1, 5000));
+    assert!(!b.awaiting_factory_exit(2));
+    assert!(b.factory_delivery(1).is_none());
+    b.finish_factory_arrivals();
+    assert!(b.order_idle(2));
+}
+
+#[test]
+fn rejected_magnetic_lift_preserves_the_ramp_and_rally_order() {
+    let mut b = contested_ramp(Some((8, 4)));
+    let stamp = b.sync_stamp();
+    assert!(!b.status_magnetic_acquire(2, 1, 1));
+    assert_eq!(b.sync_stamp(), stamp);
+    for _ in 0..=Ramp::ALIGN * Ramp::COST {
+        b.tick_factory_exits();
+        b.finish_factory_arrivals();
+    }
+    assert_eq!((b.units[1].x, b.units[1].y), (5, 2));
+    assert_eq!(b.agents[1].order, Order::Move { x: 8, y: 4 });
+    assert!(b.factory_delivery(1).is_none());
+}
+
 #[test]
 fn unassigned_delivery_uses_the_nearest_ring_beyond_the_bib() {
     // Two production cadences reach the same door at different frames.

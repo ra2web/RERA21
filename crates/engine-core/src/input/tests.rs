@@ -734,6 +734,11 @@ fn shift_box_appends_union_and_drag_needs_drag_threshold() {
     assert!(input.selected.contains(&1), "shift box must not toggle off");
     assert!(input.selected.contains(&2), "shift box appends new hit");
     assert_eq!(input.selected, vec![1, 2]);
+    assert_eq!(input.selection_speaker, Some(2));
+    input.down(40, 40);
+    input.motion(100, 70);
+    let _ = input.up(100, 70, true, false, &st, &poses, None);
+    assert_eq!(input.selection_speaker, None);
 }
 
 #[test]
@@ -2057,6 +2062,86 @@ fn neutral_shelter_with_health(hp: i32) -> (BattleSession, BattleResponse) {
 }
 
 #[test]
+fn one_depot_click_sends_both_the_engineer_and_the_damaged_vehicle() {
+    use rera21_match::battle::OrderTarget;
+
+    for profile in ["ra2", "yuri"] {
+        let mut body = shelter_body(400);
+        body["profileId"] = profile.into();
+        body["rules"]["CIVH"] = serde_json::json!([
+            ["Strength", "800"],
+            ["UnitRepair", "yes"],
+            ["NumberImpassableRows", "1"],
+            ["Repairable", "yes"]
+        ]);
+        body["foundations"]["3"] = serde_json::json!([3, 3]);
+        body["units"][1]["side"] = 0.into();
+        body["units"][1]["hp"] = 180.into();
+        body["units"][2]["side"] = 0.into();
+        let mut session = BattleSession::new();
+        let state = session.handle(&serde_json::to_vec(&body).unwrap());
+        let BattleResponse::State { units, .. } = &state else {
+            panic!("{state:?}")
+        };
+        let depot = units.iter().find(|u| u.id == 3).unwrap();
+        let mut input = Input {
+            selected: vec![4, 2],
+            ..Default::default()
+        };
+        assert!(matches!(
+            input.target_action(depot, &session, None),
+            TargetAction::Group(crate::cursor::Icon::Enter)
+        ));
+        let order = input
+            .unit_order_on_map(Some(3), Some((5, 3)), &state, &session)
+            .unwrap();
+        assert!(matches!(&order, Request::GroupTarget { ids, target: 3 } if ids == &[4, 2]));
+        assert!(matches!(
+            session.dispatch(order),
+            BattleResponse::State { .. }
+        ));
+        for id in [2, 4] {
+            assert_eq!(
+                session.player_order_target(id),
+                Some(OrderTarget::Approach { target: 3 }),
+                "{profile}, actor {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tank_approaches_an_allied_bunker_without_gaining_entry() {
+    let mut body = shelter_body(400);
+    body["profileId"] = "yuri".into();
+    body["campaign"] = true.into();
+    body["rules"]["CIVH"] = serde_json::json!([
+        ["Strength", "400"],
+        ["Bunker", "yes"],
+        ["NumberImpassableRows", "0"]
+    ]);
+    body["units"][1]["side"] = 0.into();
+    body["units"][2]["side"] = 2.into();
+    let mut session = BattleSession::new();
+    let state = session.handle(&serde_json::to_vec(&body).unwrap());
+    let BattleResponse::State { units, .. } = &state else {
+        panic!("{state:?}")
+    };
+    let bunker = units.iter().find(|u| u.id == 3).unwrap();
+    let mut input = Input {
+        selected: vec![2],
+        ..Default::default()
+    };
+    assert!(session.contextual_order(&[2], 3).is_none());
+    assert!(matches!(
+        input.target_action(bunker, &session, None),
+        TargetAction::Group(crate::cursor::Icon::Blocked)
+    ));
+    let order = input.unit_order_on_map(Some(3), Some((4, 2)), &state, &session);
+    assert!(matches!(order, Some(Request::GroupTarget { ids, target: 3 }) if ids == [2]));
+}
+
+#[test]
 fn enemy_depot_keeps_tank_and_engineer_actions_in_the_same_order() {
     for profile in ["ra2", "yuri"] {
         let mut body = shelter_body(400);
@@ -2740,10 +2825,12 @@ fn grouped_sentry_guns_keep_the_arrow_when_no_shot_is_available() {
         Some(Request::ForceAttack { ids, target: 4 }) if ids == [1, 2]
     ));
     let friendly = unit(3);
-    assert_eq!(
-        hover(&input, Some(friendly), (friendly.x, friendly.y)),
-        Some(Icon::Blocked)
-    );
+    let cell = (friendly.x, friendly.y);
+    assert_eq!(hover(&input, Some(friendly), cell), Some(Icon::Select));
+    assert!(click(&mut input, Some(friendly), cell, true).is_none());
+    assert_eq!(input.selected, [friendly.id]);
+    assert_eq!(input.inspected, None);
+
     input.selected = vec![2, 3];
     input.set_modifiers(false, false, false);
     assert_eq!(hover(&input, Some(far), (far.x, far.y)), Some(Icon::Attack));
@@ -3205,4 +3292,51 @@ fn unload_checks_visible_carrier_ids_and_skips_empty_seats() {
         assert_eq!(carrier_has_cargo(Some(&entries), id), matches!(id, 2 | 99));
     }
     assert!(!carrier_has_cargo(None, 2));
+}
+
+#[test]
+fn selected_guns_agree_on_force_fire_without_masking_an_in_range_shot() {
+    use crate::cursor::Icon;
+    use serde_json::json;
+    for profile in ["ra2", "yuri"] {
+        let mut body = shelter_body(400);
+        body["profileId"] = json!(profile);
+        body["rules"]["GACNST"] =
+            json!([["Strength", "1000"], ["Sight", "12"], ["Primary", "105mm"]]);
+        body["units"][4]["side"] = json!(0);
+        body["types"]["10"] = json!("GACNST");
+        body["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":10,"side":0,"kind":2,"x":13,"y":10,"hp":1000}));
+        for (x, icon) in [(5, Icon::Arrow), (10, Icon::Attack)] {
+            body["units"][1]["x"] = json!(x);
+            let mut session = BattleSession::new();
+            let state = session.handle(&serde_json::to_vec(&body).unwrap());
+            let BattleResponse::State { units, .. } = &state else {
+                panic!("{state:?}")
+            };
+            let target = units.iter().find(|u| u.id == 2).unwrap();
+            let mut input = Input {
+                selected: vec![10, 9],
+                ..Default::default()
+            };
+            let cell = Some((target.x, target.y));
+            assert_eq!(input.target_action(target, &session, None).icon(), icon);
+            input.set_modifiers(false, true, false);
+            let over = input
+                .pointer_override(Some(target), &session, units, cell)
+                .unwrap();
+            assert_eq!(over.icon(), icon);
+            assert_eq!(over.request(&input.selected).is_some(), x == 10);
+            if x == 5 {
+                assert_eq!(
+                    input
+                        .pointer_override(None, &session, units, cell)
+                        .map(PointerOverride::icon),
+                    Some(Icon::Arrow)
+                );
+            }
+        }
+    }
 }

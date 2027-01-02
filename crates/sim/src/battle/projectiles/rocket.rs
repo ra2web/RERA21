@@ -274,9 +274,19 @@ impl Rocket {
     }
 
     fn sample(self, tick: u32, from: u32, slot: u8) -> MissileSample {
+        // At vertical pitch the axial heading is independent of motion.
+        // Preserve it without adding horizontal drift to the flight sample.
+        let velocity = self.direction().map(|n| {
+            (n * i64::from(self.speed.max(MOTOR_SCALE)) / SCALE * 4096 / i64::from(MOTOR_SCALE))
+                as i32
+        });
+        let drop_facing = (velocity[0] == 0 && velocity[1] == 0).then(|| {
+            let heading = self.yaw.sample(self.heading);
+            (heading.wrapping_neg().wrapping_add(1024) >> 11) as u8
+        });
         MissileSample {
             motor_age: self.motor_age(tick),
-            drop_facing: None,
+            drop_facing,
             takeoff_puffs: self.takeoff_puffs(tick),
             trail: self.last_trail == Some(tick),
             from,
@@ -284,12 +294,7 @@ impl Rocket {
             tick,
             slot,
             position: self.position,
-            // During tilt the motor is off. Keep the nose direction for the
-            // same pose consumer that handles a moving round.
-            velocity: self.direction().map(|n| {
-                (n * i64::from(self.speed.max(MOTOR_SCALE)) / SCALE * 4096 / i64::from(MOTOR_SCALE))
-                    as i32
-            }),
+            velocity,
         }
     }
 
@@ -791,6 +796,21 @@ mod tests {
         assert!((100_000..=250_000).contains(&roll.abs()));
         assert!((0..=100_000).contains(&pitch));
         assert_eq!(b.wreck_poses().count(), 0);
+    }
+
+    #[test]
+    fn vertical_rockets_keep_their_heading_without_drifting() {
+        let mut r = descending_round();
+        for (heading, facing) in [(0, 0), (16384, 24), (32768, 16), (49152, 8), (65535, 0)] {
+            r.heading = heading;
+            r.pitch_q8 = 2048 * 256;
+            let s = r.sample(1, 1, 0);
+            assert_eq!(s.drop_facing, Some(facing));
+            assert_eq!(&s.velocity[..2], &[0, 0]);
+            assert!(s.velocity[2] > 0);
+            r.pitch_q8 /= 2;
+            assert_eq!(r.sample(2, 1, 0).drop_facing, None);
+        }
     }
 
     #[test]

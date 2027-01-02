@@ -148,7 +148,15 @@ impl Flight {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Launch {
+    Silo(u32, (i32, i32)),
+    Gift,
+    Waypoint,
+}
+
 enum Stage {
+    Strike(Flight),
     Rise(Flight),
     Fall(Flight),
     Intro(u32),
@@ -241,20 +249,21 @@ pub(super) fn launch_silo(
 }
 
 impl NukeEffect {
-    /// A missile that rises from `silo`, or a payload that falls at once.
+    /// Select the launch sequence before the first projectile visit.
     pub(super) fn new(
         battle: &Battle,
         rules: &Rules,
         owner: super::PowerOwner,
         (x, y): (i32, i32),
         profile: &Arc<MissileRules>,
-        silo: Option<(u32, (i32, i32))>,
+        launch: Launch,
         intro: u32,
     ) -> Option<Self> {
         rules.warhead(&profile.warhead)?;
-        let (firer, stage) = match silo {
-            None => (0, Stage::Fall(Flight::at(battle, (x, y), 100, 20_000))),
-            Some((id, origin)) => {
+        let (firer, stage) = match launch {
+            Launch::Waypoint => (0, Stage::Strike(Flight::at(battle, (x, y), 100, 20_000))),
+            Launch::Gift => (0, Stage::Fall(Flight::at(battle, (x, y), 100, 20_000))),
+            Launch::Silo(id, origin) => {
                 profile.up.as_ref()?;
                 (id, Stage::Rise(Flight::at(battle, origin, 10, 0)))
             }
@@ -262,9 +271,10 @@ impl NukeEffect {
         Some(Self {
             side: owner.side,
             // Both stages keep the launch colours if the silo changes hands.
-            house: owner
-                .house
-                .or_else(|| silo.and_then(|(id, _)| battle.mission_house(id))),
+            house: owner.house.or_else(|| match launch {
+                Launch::Silo(id, _) => battle.mission_house(id),
+                _ => None,
+            }),
             x,
             y,
             firer,
@@ -308,7 +318,16 @@ impl NukeEffect {
             }
             self.stage = Stage::Fall(Flight::at(battle, (self.x, self.y), 1, up.altitude));
         }
-        if let Stage::Fall(flight) = &mut self.stage {
+        if let Stage::Strike(flight) = &mut self.stage {
+            // The waypoint action supplies a downward velocity already above
+            // its speed limit. It arms the target fuse on the new position,
+            // unlike a carrier payload which crosses the ground first.
+            flight.advance(0, -1);
+            const HALF_CELL: i32 = 128;
+            if flight.z.saturating_sub(flight.floor) >= HALF_CELL {
+                return false;
+            }
+        } else if let Stage::Fall(flight) = &mut self.stage {
             if trailer.visit(&mut self.trail, released) {
                 return false;
             }
@@ -319,6 +338,8 @@ impl NukeEffect {
                     return false;
                 }
             }
+        }
+        if !matches!(self.stage, Stage::Intro(_)) {
             battle.power_visual(self.side, self.x, self.y, PowerPhase::WarheadIntro);
             if self.intro != 0 {
                 self.stage = Stage::Intro(self.intro);
@@ -354,7 +375,7 @@ impl NukeEffect {
     pub(super) fn sample(&self) -> Option<NuclearSample<'_>> {
         let (flight, profile) = match &self.stage {
             Stage::Rise(f) => (f, self.profile.up.as_ref()?),
-            Stage::Fall(f) => (f, &self.profile.down),
+            Stage::Strike(f) | Stage::Fall(f) => (f, &self.profile.down),
             Stage::Intro(_) => return None,
         };
         (flight.age != 0).then_some(NuclearSample {

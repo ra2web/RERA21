@@ -288,7 +288,7 @@ fn find_facility_target(
 ) -> Option<u32> {
     let units = battle.units();
     let ui = units.binary_search_by_key(&unit_id, |u| u.id).ok()?;
-    if units[ui].hp <= 0 {
+    if !units[ui].has_combat_position() {
         return None;
     }
     let origin = super::rescue_center(battle, &units[ui]);

@@ -63,13 +63,13 @@ impl DefenseBlock {
         }
     }
 
-    pub(super) fn choose(&self, battle: &Battle, ui: usize) -> Option<Option<u32>> {
+    pub(super) fn choose(&self, battle: &mut Battle, ui: usize) -> Option<Option<u32>> {
         let i = ui - self.start;
         let (start, scan) = self.scans[i];
         let end = self
             .scans
             .get(i + 1)
             .map_or(self.contacts.len(), |next| next.0);
-        Some(battle.choose_guard_contact(ui, &self.contacts[start..end], scan?, None))
+        Some(battle.resolve_guard_scan(ui, &self.contacts[start..end], scan?, None))
     }
 }

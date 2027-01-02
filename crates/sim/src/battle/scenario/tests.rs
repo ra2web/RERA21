@@ -497,6 +497,49 @@ fn blocked_regroup_uses_the_first_field_member_and_keeps_patrol_routes() {
 }
 
 #[test]
+fn drop_guard_uses_stray_and_leaves_sleep_and_active_movement_alone() {
+    let mut b = Battle::new(
+        24,
+        16,
+        vec![
+            u(1, SIDE_ALLY, KIND_TANK, 4, 5),
+            u(2, SIDE_ALLY, KIND_TANK, 10, 5),
+        ],
+        open_map(24, 16),
+    );
+    b.set_campaign(true);
+    let released = [1, 2];
+    b.units[1].side = SIDE_ENEMY;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 2 * 256);
+    assert!(b.order_idle(1) && b.order_idle(2));
+    b.units[1].side = SIDE_ALLY;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 3 * 256);
+    assert!(b.order_idle(1) && b.order_idle(2));
+    b.scenario_sleep(&[2]);
+    b.agents[0].move_cooldown = 1;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 2 * 256);
+    assert!(b.order_idle(1) && b.agents[1].sleeping && b.order_idle(2));
+    b.agents[0].move_cooldown = 0;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 2 * 256);
+    assert_eq!(b.agents[0].order, Order::Move { x: 7, y: 5 });
+    b.agents[0].move_cooldown = 2;
+    b.agents[0].cooldown = 11;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 3 * 256);
+    assert!(b.order_idle(1));
+    assert_eq!(b.agents[0].move_cooldown, 2);
+    assert_eq!(b.agents[0].cooldown, 11);
+    b.agents[0].move_cooldown = 0;
+    b.script_move(SIDE_ALLY, &[1], 1, 5);
+    b.agents[0].outside_source = super::super::MoveSource::Player;
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 3 * 256);
+    assert_eq!(b.agents[0].order, Order::Move { x: 1, y: 5 });
+    b.script_move(SIDE_ALLY, &[1], 1, 5);
+    b.maintain_drop_guard(SIDE_ALLY, &released, &[1, 2], 2 * 256);
+    assert_eq!(b.agents[0].order, Order::Move { x: 1, y: 5 });
+    assert!(b.agents[1].sleeping && b.order_idle(2));
+}
+
+#[test]
 fn guarding_maintains_local_posts_without_resetting_weapon_clocks_or_other_orders() {
     let mut b = Battle::new(
         24,

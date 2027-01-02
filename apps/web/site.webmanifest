@@ -1,0 +1,13 @@
+{
+  "id": "/",
+  "name": "RERA21 Web",
+  "short_name": "RERA21",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090b0e",
+  "theme_color": "#170708",
+  "icons": [
+    { "src": "./app-icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }
+  ]
+}

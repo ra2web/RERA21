@@ -261,13 +261,13 @@ fn resumed_search_dispatches_on_the_due_drive_visit() {
         } else {
             harvest.interrupt(&[1], b.tick_count());
         }
-        harvest.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        harvest.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert!(b.order_idle(1));
         b.tick();
         harvest.tick(&mut b, &rules, &meta);
         assert!(b.order_idle(1));
 
-        harvest.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        harvest.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(harvest.miners[&1].target_ore, Some((9, 0)));
         assert_eq!(harvest.miners[&1].last_move_tick, Some(2));
         assert!(!b.order_idle(1));
@@ -300,7 +300,7 @@ fn cutter_exhaustion_starts_the_next_drive_without_a_second_pickup() {
     h.bind_player_miners(&mut b, &rules, &meta, &[]);
     h.tick(&mut b, &rules, &meta);
     for tick in 1..=38 {
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         if tick == 38 {
             assert_eq!(h.miners[&1].target_ore, Some((7, 4)));
             assert_eq!(h.miners[&1].last_move_tick, Some(tick));
@@ -334,7 +334,7 @@ fn player_order_on_the_restart_tick_keeps_control() {
     harvest.interrupt(&[1], b.tick_count());
     b.tick();
     b.move_to(&[1], 0, 9);
-    harvest.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+    harvest.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
     assert!(harvest.miners[&1].target_ore.is_none());
     b.tick();
     assert_eq!((b.units()[0].x, b.units()[0].y), (0, 1));
@@ -573,7 +573,7 @@ fn placed_ai_miner_guards_until_its_own_house_can_receive_ore() {
         h.set_map_ore(&[[5, 2, 1, 25]]);
         h.bind_player_miners(&mut b, &rules, &meta, &[1]);
         assert_eq!(h.miners[&1].phase, Phase::Stationed);
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         b.tick();
         h.visit_missions(&mut b, &rules, &meta);
         h.tick(&mut b, &rules, &meta);
@@ -592,7 +592,7 @@ fn placed_ai_miner_guards_until_its_own_house_can_receive_ore() {
                 WorkClock::PlacedGuard
             }
         );
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(h.miners[&1].target_ore, harvest.then_some((5, 2)));
     }
 }
@@ -628,7 +628,7 @@ fn placed_harvest_waits_for_a_compatible_dock_of_the_same_house() {
         h.set_map_ore(&[[3, 2, 1, 25]]);
         h.bind_player_miners(&mut b, &rules, &meta, &[]);
         h.start_harvesting(&mut b, &rules, &meta, &[1]);
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(h.miners[&1].target_ore, (owner == 17).then_some((3, 2)));
         if transfer {
             let _ = b.scenario_transfer(&[1, 2], SIDE_PLAYER);
@@ -637,7 +637,7 @@ fn placed_harvest_waits_for_a_compatible_dock_of_the_same_house() {
             h.reconcile_sides(&b);
             assert_eq!(h.miners[&1].side, SIDE_PLAYER);
             for _ in 0..3 {
-                h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+                h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
                 b.tick();
                 h.visit_missions(&mut b, &rules, &meta);
                 h.tick(&mut b, &rules, &meta);
@@ -648,9 +648,9 @@ fn placed_harvest_waits_for_a_compatible_dock_of_the_same_house() {
             assert_eq!(h.miners[&1].target_ore, Some((3, 2)));
         } else if owner != 17 {
             b.assign_mission_house(2, 17);
-            h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+            h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
             b.tick();
-            h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+            h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
             assert_eq!(h.miners[&1].target_ore, Some((3, 2)));
         }
     }
@@ -682,7 +682,7 @@ fn placed_harvest_dispatches_before_drive_but_never_replaces_a_player_target() {
         if manual {
             h.gather_at(&mut b, &[1], 9, 3, 0);
         }
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(h.miners[&1].target_ore, expected);
         if !manual {
             assert_eq!(b.order_idle(1), expected.is_none());
@@ -736,7 +736,7 @@ fn redirected_cutter_rescans_near_the_contested_patch_after_settling() {
         if cancel {
             h.stop(&mut b, &[1], rules.general.guard_ground_ticks);
         }
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(h.miners[&1].target_ore, (!cancel).then_some((5, 5)));
         assert_eq!(h.miners[&1].cargo, 25);
         assert!(h.presentation(1, 1).unwrap().gathering.is_none());
@@ -770,7 +770,7 @@ fn partial_load_returns_on_the_next_visit_when_only_distant_stock_remains() {
     h.set_map_ore(&[[3, 6, 1, 50], [9, 6, 11, 25]]);
     h.bind_player_miners(&mut b, &rules, &meta, &[]);
     for _ in 1..=39 {
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         b.tick();
         h.visit_missions(&mut b, &rules, &meta);
         h.tick(&mut b, &rules, &meta);
@@ -790,11 +790,18 @@ fn partial_load_returns_on_the_next_visit_when_only_distant_stock_remains() {
 fn pick_ore_is_deterministic_for_equal_distance() {
     let mut b = open_battle(vec![]);
     let h = Harvest::new(&[[5, 0, 1], [0, 5, 1], [3, 4, 1]]);
+    let step = MinerStep {
+        id: 1,
+        tick: 0,
+        pos: (0, 0),
+        side: SIDE_PLAYER,
+        sight: None,
+    };
     // From origin, (3,4) and (5,0)/(0,5) — chebyshev 4 vs 5; prefer (3,4).
-    assert_eq!(h.pick_ore(&mut b, 1, (0, 0), 6, None), Some((3, 4)));
+    assert_eq!(h.pick_ore(&mut b, step, 6, None), Some((3, 4)));
     // At offset zero the lower edge precedes the right edge.
     let h2 = Harvest::new(&[[5, 0, 1], [0, 5, 1]]);
-    assert_eq!(h2.pick_ore(&mut b, 1, (0, 0), 6, None), Some((0, 5)));
+    assert_eq!(h2.pick_ore(&mut b, step, 6, None), Some((0, 5)));
 }
 
 /// Release repro: miner at (27,3) must not lock onto ore under GAREFN pad
@@ -944,6 +951,7 @@ fn only_a_returning_truck_approaches_a_stocked_patch_under_a_vehicle() {
         pos: (2, 4),
         side: SIDE_PLAYER,
         tick: 1,
+        sight: None,
     };
     for (kind, side, river, can_return) in [
         (KIND_TANK, SIDE_PLAYER, false, true),
@@ -2379,6 +2387,7 @@ fn harvest_search_visit_is_idempotent_and_waits_after_arrival() {
         tick: 1,
         side: SIDE_PLAYER,
         pos: (3, 4),
+        sight: None,
     };
     h.visit_harvest(&mut b, &rules, departing);
     let WorkClock::Search(due) = h.miners[&1].clock else {
@@ -2433,7 +2442,7 @@ fn a_search_due_on_the_arrival_stride_still_observes_the_drive() {
     // Put the deadline exactly on the step that reaches the cell center.
     for _ in 0..=b.stride_ticks(1) {
         h.miners.get_mut(&1).unwrap().clock = WorkClock::Search(b.tick_count() + 1);
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         b.tick();
         if !b.worker_in_transit(1) {
             break;
@@ -2446,6 +2455,7 @@ fn a_search_due_on_the_arrival_stride_still_observes_the_drive() {
         tick: b.tick_count(),
         side: SIDE_PLAYER,
         pos: (4, 4),
+        sight: None,
     };
     assert!(!h.drive_to_ore(&mut b, &rules, step));
     assert!(matches!(h.miners[&1].clock,
@@ -2524,7 +2534,7 @@ fn automatic_contact_uses_the_worker_type_and_stages_before_movement() {
         m.add_portion(ResourceKind::Ore, 25);
         m.clock = WorkClock::Cutting(0);
         m.finish_cut(0);
-        h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+        h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
         assert_eq!(b.worker_move_active(1, false), stage);
         assert!(h.docks.holders.is_empty());
         b.tick();
@@ -2575,16 +2585,16 @@ fn truck_starts_enter_before_drive_and_uses_one_mission_timer() {
     m.add_portion(ResourceKind::Ore, 25);
     m.finish_cut(0);
     m.clock = WorkClock::Returning(2);
-    h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+    h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
     assert!(!b.worker_move_active(1, false));
     b.tick();
     h.visit_missions(&mut b, &rules, &meta);
     assert!(h.docks.try_reserve((2, 2), 9));
-    h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+    h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
     assert!(!b.worker_move_active(1, false));
     assert_eq!(h.miners[&1].clock, WorkClock::Returning(2));
     h.docks.release_for(9);
-    h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+    h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
     assert_eq!(h.miners[&1].phase, Phase::MovingToRefinery);
     assert_eq!(h.miners[&1].clock, WorkClock::Entering(2));
     assert_eq!(h.docks.holders.get(&(2, 2)), Some(&1));
@@ -2595,7 +2605,7 @@ fn truck_starts_enter_before_drive_and_uses_one_mission_timer() {
     assert!(matches!(clock, WorkClock::Entering(due)
         if due >= 2 + rules.general.enter_ticks && due <= 4 + rules.general.enter_ticks));
     h.visit_missions(&mut b, &rules, &meta);
-    h.tick_miner(&mut b, &rules, &meta, 1, 2);
+    h.tick_miner(&mut b, &rules, &meta, 1, 2, None);
     assert_eq!(h.miners[&1].clock, clock);
     h.interrupt_ordered(&[1], 2);
     assert_eq!(h.miners[&1].phase, Phase::Interrupted);
@@ -5135,7 +5145,7 @@ fn campaign_miners_drive_and_settle_only_with_their_own_house() {
         let mut moved = false;
         let mut return_trip = false;
         for _ in 0..900 {
-            h.dispatch_harvest_routes(&mut b, &rules, &meta, |_, _| false);
+            h.dispatch_harvest_routes(&mut b, &rules, &meta, None, |_, _| false);
             b.tick();
             h.visit_missions(&mut b, &rules, &meta);
             h.tick_with_slaves(

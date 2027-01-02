@@ -1,21 +1,22 @@
-//! Shared pointer lock eligibility and relative motion for macOS and the browser.
+//! Shared pointer lock eligibility and relative motion for macOS, iOS, and the browser.
 use crate::present::fit_for;
 
 type Point = (f64, f64);
 
 /// A browser press provides its own position before the next paint.
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn available(running: bool, has_cursor: bool) -> bool {
-    running && has_cursor
+    tactum::pointer_lock_available(running, has_cursor)
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn eligible(running: bool, painted: bool, has_position: bool) -> bool {
-    available(running, painted) && has_position
+    tactum::pointer_lock_eligible(running, painted, has_position)
 }
 
-/// NSEvent / browser deltas are in points, but the renderer and input share a
-/// physical (possibly letterboxed) viewport. Discard overshoot so reversing at
-/// a map edge moves the cursor immediately, even after a long push against it.
+/// NSEvent / browser / GCMouse deltas are in points, but the renderer and input
+/// share a physical (possibly letterboxed) viewport. Discard overshoot so
+/// reversing at a map edge moves the cursor immediately, even after a long push.
 pub(crate) fn advance(
     size: (u32, u32),
     canvas: (u32, u32),
@@ -23,21 +24,19 @@ pub(crate) fn advance(
     at: Point,
     delta: Point,
 ) -> Option<Point> {
-    let (x, y, w, h) = fit_for(size.0, size.1, canvas)?;
-    if w == 0 || h == 0 || !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let axis = |origin: u32, length: u32, pixels: u32, p: f64, d: f64| {
-        let pos = d.mul_add(scale, p);
-        let min = f64::from(origin);
-        // Center of the last canvas pixel, even in a scaled-down window.
-        let max = min + f64::from(length) * (1.0 - 0.5 / f64::from(pixels));
-        pos.is_finite().then(|| pos.clamp(min, max))
-    };
-    Some((
-        axis(x, w, canvas.0, at.0, delta.0)?,
-        axis(y, h, canvas.1, at.1, delta.1)?,
-    ))
+    let (x, y, width, height) = fit_for(size.0, size.1, canvas)?;
+    tactum::clamp_advance(
+        tactum::ViewportRect {
+            x,
+            y,
+            width,
+            height,
+        },
+        canvas,
+        scale,
+        at,
+        delta,
+    )
 }
 
 #[cfg(test)]

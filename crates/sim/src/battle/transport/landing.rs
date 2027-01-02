@@ -1,8 +1,7 @@
 //! A landed or parked transport owns its unload mission. Scripts and repeated orders
 //! only observe the hold, so they cannot accelerate the next passenger's exit.
-use super::{Battle, KIND_INFANTRY, MOBILITY_FLY, Order, Unit};
+use super::{Agent, Battle, KIND_INFANTRY, MOBILITY_FLY, Order, Unit};
 use crate::battle::{
-    MOBILITY_LAND,
     infantry_scatter::{scatter_delta, scatter_octant},
     neighbors4,
     turret::{YAW_CIRCLE, yaw32_from_delta},
@@ -243,6 +242,7 @@ impl Battle {
     /// Choose the highest-scoring open rear door, preserving compass order
     /// for ties. The facing difference is measured in signed compass bytes.
     fn unload_heading(&self, host: Unit) -> Option<u16> {
+        let (rider, agent) = self.next_passenger(host.id)?;
         let circle = i32::from(YAW_CIRCLE);
         let yaw = i32::from(self.body_yaw32(host.id).unwrap_or(0));
         let rear = (circle + circle / 2 - yaw).rem_euclid(circle);
@@ -252,12 +252,7 @@ impl Battle {
         for dir in 0..8 {
             let (dx, dy) = scatter_delta(dir, 0);
             let (x, y) = (host.x + dx, host.y + dy);
-            let Some(cell) = self.cell_index(x, y) else {
-                continue;
-            };
-            if !self.terrain_passable(x, y, MOBILITY_LAND)
-                || !self.walk_cell_open(cell, false, host.id, host.side)
-            {
+            if !self.unload_step_open(rider, agent, x, y) {
                 continue;
             }
             // South is disfavored even with a clear door directly aft.
@@ -271,13 +266,20 @@ impl Battle {
         heading
     }
 
-    fn unload_step_open(&self, rider: Unit, mode: u8, x: i32, y: i32) -> bool {
+    /// The door and the stride beyond it both belong to the passenger.
+    /// A carrier may sit on a surface that its riders cannot enter.
+    fn unload_step_open(&self, rider: Unit, agent: &Agent, x: i32, y: i32) -> bool {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
+        let mode = agent.mobility;
+        let infantry = rider.kind == KIND_INFANTRY;
         self.cell_playable(x, y)
-            && self.terrain_passable(x, y, mode)
-            && if rider.kind == KIND_INFANTRY {
+            && self.terrain_passable_at(cell, mode)
+            && self.terrain_grid().is_none_or(|grid| {
+                grid.passable_speed(x, y, agent.loco_speed_class(), infantry, false, false) != 0
+            })
+            && if infantry {
                 self.walk_cell_open(cell, false, rider.id, rider.side)
             } else {
                 self.exit_layer_free(cell, mode)
@@ -288,7 +290,6 @@ impl Battle {
         let Some((rider, agent)) = self.next_passenger(host.id) else {
             return;
         };
-        let mode = agent.mobility;
         let rear = (scatter_octant(self.body_yaw32(host.id).unwrap_or(0)) + 4) % 8;
         // Prefer an exit with room for the first outward stride. The second
         // sweep starts one octant past the door and admits an adjacent stop.
@@ -297,8 +298,8 @@ impl Battle {
                 let (dx, dy) = scatter_delta(rear, offset);
                 let (x, y) = (host.x + dx, host.y + dy);
                 let (tx, ty) = (x + dx, y + dy);
-                if (onward && !self.unload_step_open(rider, mode, tx, ty))
-                    || !self.unload_step_open(rider, mode, x, y)
+                if (onward && !self.unload_step_open(rider, agent, tx, ty))
+                    || !self.unload_step_open(rider, agent, x, y)
                 {
                     continue;
                 }
@@ -331,6 +332,7 @@ impl Battle {
 mod tests {
     use super::*;
     use crate::battle::{KIND_TANK, LocomotorKind, SIDE_ENEMY, SIDE_PLAYER, default_hp};
+    use crate::map::terrain::{Grid, LandKind, LandSpeeds, SpeedClass};
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -338,6 +340,10 @@ mod tests {
 
     /// A car of the player with `riders` soldiers inside, on an open field.
     fn loaded_car(riders: u32, facing: u8) -> Battle {
+        loaded_car_with(riders, facing, KIND_INFANTRY, None)
+    }
+
+    fn loaded_car_with(riders: u32, facing: u8, kind: u8, class: Option<SpeedClass>) -> Battle {
         let unit = |id, side, kind, x, y| Unit {
             id,
             side,
@@ -347,7 +353,7 @@ mod tests {
             kind,
         };
         let mut units: Vec<_> = (1..=riders)
-            .map(|id| unit(id, SIDE_PLAYER, KIND_INFANTRY, id as i32, 1))
+            .map(|id| unit(id, SIDE_PLAYER, kind, id as i32, 1))
             .collect();
         units.push(unit(CAR, SIDE_PLAYER, KIND_TANK, 8, 8));
         units.push(unit(99, SIDE_ENEMY, KIND_INFANTRY, 17, 17));
@@ -355,8 +361,14 @@ mod tests {
         b.set_campaign(true);
         b.set_unload_ticks(14);
         for id in 1..=riders {
-            assert!(b.configure_locomotor(id, LocomotorKind::Foot));
-            assert!(b.configure_motion(id, 100));
+            let (motor, scale) = if kind == KIND_INFANTRY {
+                (LocomotorKind::Foot, 100)
+            } else {
+                (LocomotorKind::Drive, 65)
+            };
+            assert!(b.configure_locomotor(id, motor));
+            assert!(b.configure_motion(id, scale));
+            assert!(b.configure_speed_class(id, class));
             assert!(b.configure_lift(id, 0, 1, 1));
         }
         assert!(b.configure_locomotor(CAR, LocomotorKind::Drive));
@@ -490,6 +502,85 @@ mod tests {
         assert!(b.recruit_mission(CAR, true) == Some(RecruitMission::Guard));
         b.script_move(SIDE_ENEMY, &[CAR], 4, 4);
         assert_eq!(b.agents[i].order, Order::Move { x: 4, y: 4 });
+    }
+
+    #[test]
+    fn landing_craft_checks_the_passengers_door_and_first_stride() {
+        let mut b = loaded_car(2, 128);
+        assert!(b.configure_locomotor(CAR, LocomotorKind::Hover));
+        let mut grid = Grid::default();
+        grid.resize(18, 18);
+        let mut speeds = LandSpeeds::default();
+        speeds.set(LandKind::Beach, SpeedClass::Foot, 0);
+        grid.set_land_speeds(speeds);
+        for cell in grid.cells_mut() {
+            cell.land = LandKind::Beach;
+        }
+        assert!(b.bind_terrain(grid));
+        assert!(!b.unload(CAR), "no foot passenger can use the beach");
+        assert_eq!(b.cargo_count(CAR), 2);
+
+        // The rear door has room for only one step. Everyone takes the
+        // longer dry strip to the west, even before the hull finishes turning.
+        for (x, y) in [(8, 7), (7, 8), (6, 8)] {
+            b.terrain_grid_mut().unwrap().get_mut(x, y).unwrap().land = LandKind::Rough;
+        }
+        assert!(!b.script_unload(SIDE_PLAYER, &[CAR]));
+        let out = exits(&mut b, 35);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|entry| entry.2 == (7, 8)));
+    }
+
+    #[test]
+    fn a_script_rechecks_access_for_each_passenger_without_losing_blocked_cargo() {
+        let mut b = loaded_car(2, 128);
+        b.transport.cargo.rider_mut(2).unwrap().agent.speed_class = Some(SpeedClass::Amphibious);
+        let mut grid = Grid::default();
+        grid.resize(18, 18);
+        let mut speeds = LandSpeeds::default();
+        speeds.set(LandKind::Beach, SpeedClass::Foot, 0);
+        speeds.set(LandKind::Beach, SpeedClass::Amphibious, 1000);
+        grid.set_land_speeds(speeds);
+        for c in grid.cells_mut() {
+            c.land = LandKind::Beach;
+        }
+        assert!(b.bind_terrain(grid));
+        for _ in 0..40 {
+            assert!(!b.script_unload(SIDE_PLAYER, &[CAR]));
+            b.tick();
+        }
+        assert_eq!(b.cargo_count(CAR), 1);
+        assert_eq!(b.cargo_head(CAR).unwrap().id, 1);
+        for y in [7, 6] {
+            b.terrain_grid_mut().unwrap().get_mut(8, y).unwrap().land = LandKind::Rough;
+        }
+        for _ in 0..20 {
+            if b.script_unload(SIDE_PLAYER, &[CAR]) {
+                break;
+            }
+            b.tick();
+        }
+        assert_eq!(b.cargo_count(CAR), 0);
+        assert!(b.script_unload(SIDE_PLAYER, &[CAR]));
+    }
+
+    #[test]
+    fn a_vehicle_passenger_uses_its_own_speed_class_at_the_door() {
+        let mut b = loaded_car_with(1, 128, KIND_TANK, Some(SpeedClass::Wheel));
+        let mut grid = Grid::default();
+        grid.resize(18, 18);
+        let mut speeds = LandSpeeds::default();
+        speeds.set(LandKind::Rough, SpeedClass::Wheel, 0);
+        grid.set_land_speeds(speeds);
+        for cell in grid.cells_mut() {
+            cell.land = LandKind::Rough;
+        }
+        assert!(b.bind_terrain(grid));
+        assert!(!b.unload(CAR));
+        speeds.set(LandKind::Rough, SpeedClass::Wheel, 500);
+        b.terrain_grid_mut().unwrap().set_land_speeds(speeds);
+        assert!(b.unload(CAR));
+        assert_eq!(exits(&mut b, 5)[0].2, (8, 7));
     }
 
     #[test]

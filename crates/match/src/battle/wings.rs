@@ -182,6 +182,18 @@ struct Airborne {
     pass_size: u8,
 }
 
+impl Airborne {
+    /// A lost target ends a pass that has already released ordnance. A
+    /// recall before the first release leaves the entire magazine available.
+    fn abandon_pass(&mut self, battle: &mut Battle) {
+        if self.pass_left < self.pass_size {
+            self.pass_left = self.pass_size;
+            self.ammo = self.ammo.saturating_sub(1);
+            let _ = battle.spend_craft_ammo(self.craft, 1);
+        }
+    }
+}
+
 impl Wings {
     /// Resolve pending orders before aircraft move or release ordnance.
     /// Weapons and completed berth transfers still settle after combat.
@@ -854,19 +866,20 @@ impl Wings {
                         // Touchdown leaves the aircraft in the world until the
                         // hangar services its berth. Only then can the hull
                         // show a parked aircraft and begin rearming it.
-                        battle.recover_deck_flight(craft_id) && service
+                        let docked = battle.recover_deck_flight(craft_id);
+                        if !legal {
+                            // Take the direct return route before closing an
+                            // interrupted pass. Only a completed run flies on.
+                            slot.abandon_pass(battle);
+                        }
+                        docked && service
                     } else {
                         chebyshev(hx, hy, cx, cy) <= 1
                     };
                     if over_deck {
                         dock_ids.push(craft_id);
                         clear_meta.push(craft_id);
-                        if carrier.flight_level != 0 && slot.ammo < carrier.ammo_max {
-                            let ready = tick.saturating_add(u32::from(carrier.reload));
-                            carrier.servicing.push_back(ready);
-                        } else {
-                            carrier.hangar.push_back(slot.ammo);
-                        }
+                        carrier.recover(slot, tick);
                         self.deck.push(DeckEvent::Recovery(host));
                         continue;
                     }
@@ -915,6 +928,18 @@ impl Wings {
 }
 
 impl Carrier {
+    fn recover(&mut self, slot: Airborne, tick: u32) {
+        // An interrupted strafing pass still has a magazine in flight.
+        // Replenish its missing rounds at the berth before the next launch.
+        if self.flight_level != 0 && (slot.ammo < self.ammo_max || slot.pass_left < slot.pass_size)
+        {
+            self.servicing
+                .push_back(tick.saturating_add(u32::from(self.reload)));
+        } else {
+            self.hangar.push_back(slot.ammo);
+        }
+    }
+
     /// Both a weapon dispatch and a new command during reload nominate
     /// the same objective. The next hangar visit passes it to active craft.
     fn designate(&mut self, battle: &mut Battle, host: u32, target: u32, tick: u32) {

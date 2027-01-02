@@ -13,6 +13,7 @@ mod resource_economy;
 mod teams;
 mod weapons;
 mod wing;
+pub(crate) mod zone;
 
 pub use abilities::{AbilityProfile, CostBonus, Country, CountrySide, ProduceCash, veteran_bit};
 pub use build_rate::BuildRate;
@@ -1760,7 +1761,7 @@ fn parse_techno(lookup: &SectionIndex<'_>, id: String, kind: u8, from_aircraft: 
                     .value(section, "Accelerates")
                     .is_none_or(|s| parse_bool(s, true))
             {
-                naval.ship = Some(throttle());
+                naval.ship = Some(throttle().with_wall_braking(lookup.base_game));
             }
             if harvester { 0 } else { 10 }
         }

@@ -118,6 +118,7 @@ pub struct Entry {
 /// Browse / commit map selection for skirmish or campaign.
 #[derive(Debug)]
 pub struct Catalog {
+    pub(super) ui: crate::config::UiLanguage,
     captions: HashMap<&'static str, String>,
     pub campaign: bool,
     pub opened: bool,
@@ -202,6 +203,7 @@ impl Catalog {
         // Always seed the skirmish directory + committed pick first. A campaign
         // launch cfg must not poison the skirmish lobby after returning to menu.
         let mut cat = Self {
+            ui: cfg.lobby_launch.ui,
             captions,
             campaign: false,
             opened: false,
@@ -309,6 +311,16 @@ impl Catalog {
             .unwrap_or(fallback)
     }
 
+    /// Only shell controls have a host-language alternative. Mission names,
+    /// voice, map titles and other game data keep their own language.
+    pub(super) fn control<'a>(&'a self, key: &str, zh: &'a str, en: &'a str) -> &'a str {
+        if self.ui == crate::config::UiLanguage::Automatic {
+            self.caption(key, zh)
+        } else {
+            self.ui.text(zh, en)
+        }
+    }
+
     pub(super) fn committed_dialog(&self) -> &[(String, String)] {
         self.dialogs
             .get(&self.committed_name)
@@ -381,7 +393,7 @@ impl Catalog {
         let label = super::font::label;
         label(
             c,
-            "選擇地圖",
+            self.ui.text("選擇地圖", "Select Map"),
             (mode_x + mx + w) / 2 - 100,
             top - 93,
             200,
@@ -389,8 +401,26 @@ impl Catalog {
             true,
             YELLOW,
         );
-        label(c, "遊戲類型", mode_x, top - 27, w, TEXT_SIZE, true, YELLOW);
-        label(c, "遊戲地圖", mx, top - 27, w, TEXT_SIZE, true, YELLOW);
+        label(
+            c,
+            self.ui.text("遊戲類型", "Game Type"),
+            mode_x,
+            top - 27,
+            w,
+            TEXT_SIZE,
+            true,
+            YELLOW,
+        );
+        label(
+            c,
+            self.ui.text("遊戲地圖", "Game Map"),
+            mx,
+            top - 27,
+            w,
+            TEXT_SIZE,
+            true,
+            YELLOW,
+        );
 
         for (rect, scrolling, first, selected, count) in [
             (layout.mode, false, 0, self.mode, self.modes.len()),
@@ -544,7 +574,13 @@ impl Catalog {
                 draft.push_str(text);
                 self.manager.notice.clear();
             } else {
-                self.manager.notice = "種子僅接受 10 位以內的十進位數字".into();
+                self.manager.notice = self
+                    .ui
+                    .text(
+                        "種子僅接受 10 位以內的十進位數字",
+                        "Enter up to 10 decimal digits.",
+                    )
+                    .into();
             }
         }
     }
@@ -579,7 +615,12 @@ impl Catalog {
                     },
                     None,
                 ),
-                Err(_) => self.manager.notice = "請輸入有效的種子".into(),
+                Err(_) => {
+                    self.manager.notice = self
+                        .ui
+                        .text("請輸入有效的種子", "Enter a valid seed.")
+                        .into()
+                }
             },
             _ => {}
         }
@@ -611,7 +652,13 @@ impl Catalog {
                     .iter()
                     .position(|mode| mode_matches(&installed.entry.modes, &mode.filter))
                 else {
-                    self.manager.notice = "此地圖沒有可用的遊戲模式".into();
+                    self.manager.notice = self
+                        .ui
+                        .text(
+                            "此地圖沒有可用的遊戲模式",
+                            "No game modes available for this map.",
+                        )
+                        .into();
                     return;
                 };
                 if !mode_matches(&installed.entry.modes, &self.modes[self.mode].filter) {
@@ -622,7 +669,13 @@ impl Catalog {
                 self.park_random();
                 self.apply_name(&name, false);
                 self.manager.close();
-                self.manager.notice = "已選取，按「使用地圖」返回房間".into();
+                self.manager.notice = self
+                    .ui
+                    .text(
+                        "已選取，按「使用地圖」返回房間",
+                        "Map selected. Choose Use Map to return.",
+                    )
+                    .into();
             }
             Some(manager::Change::Removed(name)) => {
                 self.skirmish.retain(|e| e.name != name);

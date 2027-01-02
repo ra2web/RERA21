@@ -53,6 +53,37 @@ impl Battle {
             }
     }
 
+    /// Only automatic charging yields to a threat. Keep the chosen receiver
+    /// across visits, including when another building becomes available.
+    pub(in crate::battle) fn visit_electric_guard(&mut self, i: usize) -> bool {
+        if !self.abilities.rows[i].electric_charger {
+            return false;
+        }
+        let receiver = match self.agents[i].order {
+            Order::Idle => self.adjacent_receiver(i),
+            Order::Guard { target }
+                if self
+                    .index_of(target)
+                    .is_some_and(|ti| self.charging_contact(i, ti)) =>
+            {
+                Some(target)
+            }
+            _ => None,
+        };
+        let Some(target) = receiver else {
+            return false;
+        };
+        // The charging mission checks weapon reach independently of the
+        // passive search timer. Keep tracking an acquired enemy if it moves.
+        if let Some(enemy) = self.nearest_hostile_in_weapon_range(i) {
+            self.begin_counterattack(i, enemy);
+        } else if self.agents[i].order == Order::Idle {
+            self.agents[i].order = Order::Guard { target };
+            self.watch_new_contact(i, target);
+        }
+        true
+    }
+
     /// A repeated bolt from the same source sustains one contact.
     pub fn overpower_charge(&mut self, building: u32, charger: u32) -> bool {
         let (Some(bi), Some(ci)) = (self.index_of(building), self.index_of(charger)) else {

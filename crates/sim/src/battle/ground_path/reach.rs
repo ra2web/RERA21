@@ -98,11 +98,11 @@ impl MoverFacts {
         }
     }
 
-    fn zone_key(&self, crush_walls: WallPass) -> IslandKey<WallPass> {
+    fn zone_key(&self) -> IslandKey<WallPass> {
         IslandKey {
             speed: self.speed,
             infantry: self.infantry,
-            crush_walls,
+            crush_walls: self.zone_walls,
         }
     }
 }
@@ -136,7 +136,7 @@ impl Battle {
     /// Zone of the unit if the goal lies in it. The slots of a group stay there.
     pub(in crate::battle) fn goal_zone(&mut self, ui: usize, goal: Cell) -> Option<u16> {
         let mover = self.ground_mover_at(self.units[ui].id, self.agents[ui].mobility, Some(ui));
-        self.shared_zone(ui, goal, mover.zone_key(mover.crush_walls), false)
+        self.shared_zone(ui, goal, mover.zone_key(), false)
             .and_then(|(zone, joined)| joined.then_some(zone))
     }
 
@@ -161,13 +161,14 @@ impl Battle {
         };
         let class = GoalClass {
             mode: mover.mode,
-            key: mover.zone_key(WallPass::All),
+            key: mover.zone_key(),
             zone,
         };
         if let Some(&(_, cell)) = search.found.iter().find(|(key, _)| *key == class) {
             return cell;
         }
-        let cell = self.nearest_in_zone(goal, &mover, zone);
+        // Orders arrive between steps, before the next tick increments the counter.
+        let cell = self.nearest_in_zone(goal, &mover, zone, self.tick);
         search.found.push((class, cell));
         cell
     }
@@ -188,14 +189,10 @@ impl Battle {
             return None;
         }
         let mover = self.ground_mover_at(self.units[ui].id, a.mobility, Some(ui));
-        // Most cells already pass on the plane that the path search uses.
-        // Walls only delay a unit, so the final answer leaves them out.
-        let apart = |b: &mut Self, walls| {
-            let (zone, joined) = b.shared_zone(ui, goal, mover.zone_key(walls), surface_order)?;
-            (!joined).then_some(zone)
-        };
-        apart(self, mover.crush_walls)?;
-        apart(self, WallPass::All).map(|zone| (mover, zone))
+        let (zone, joined) = self.shared_zone(ui, goal, mover.zone_key(), surface_order)?;
+        // Wall cells may be used in transit, but cannot be parking places.
+        let wall = self.terrain_grid()?.get(goal.0, goal.1)?.wall;
+        (!joined || wall).then_some((mover, zone))
     }
 
     /// The units that a move to the cell leads anywhere. The others keep their
@@ -216,15 +213,23 @@ impl Battle {
         });
     }
 
-    fn nearest_in_zone(&mut self, goal: Cell, mover: &MoverFacts, zone: u16) -> Option<Cell> {
+    fn nearest_in_zone(
+        &mut self,
+        goal: Cell,
+        mover: &MoverFacts,
+        zone: u16,
+        frame: u32,
+    ) -> Option<Cell> {
         self.ensure_occupancy();
         let grid = self.terrain_grid()?;
         let plane = self.ground_path.islands.active();
         let tile = grid.get(goal.0, goal.1)?;
         let level = tile.height(tile.is_high_bridge());
-        let frame = self.tick.saturating_sub(1);
         self.nearby_ground_for(goal, mover, Some(level), 0, frame, |cell, x, y| {
             let deck = grid.cells()[cell].has_bridge();
+            if !deck && grid.cells()[cell].wall {
+                return None;
+            }
             let upper = deck && self.high_deck_at(cell);
             let free = if upper {
                 self.deck_mark(cell, true) == 0
@@ -277,7 +282,8 @@ impl Battle {
         if near {
             return false;
         }
-        let goal = self.nearest_in_zone((t.x, t.y), &mover, zone);
+        // The attack visit runs inside the step, after its counter advanced.
+        let goal = self.nearest_in_zone((t.x, t.y), &mover, zone, self.tick.saturating_sub(1));
         let agent = &mut self.agents[ui];
         agent.order = goal.map_or(Order::Idle, |(x, y)| Order::Move { x, y });
         agent.explicit_fire = None;

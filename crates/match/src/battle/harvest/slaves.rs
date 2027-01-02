@@ -148,7 +148,7 @@ impl SlaveNode {
         match self.phase {
             Phase::Searching => {
                 let scan = rules.general.slave_miner.slave_scan;
-                let sight = pass.sight_of(worker.side);
+                let sight = super::ore_sight(b, pass.vision, worker.side);
                 let mut island = None;
                 let ore = pass.field.scan(at, scan, None, |x, y| {
                     sight.is_none_or(|v| v.is_explored(x, y))
@@ -281,11 +281,11 @@ pub(super) struct OrePass<'a> {
     pub docks: &'a super::DockBook,
     pub smoke: &'a mut super::smoke::Smoke,
     pub income: super::OreIncome<'a>,
-    /// What the player has explored. None if it does not limit the search.
+    /// What the player has explored.
     pub vision: Option<&'a VisionState>,
 }
 
-impl<'a> OrePass<'a> {
+impl OrePass<'_> {
     /// A depot that is a refinery opens its vents for every load.
     fn deposit(&mut self, b: &mut Battle, rules: &Rules, master: &Unit, name: &str, raw: u32) {
         if raw == 0 {
@@ -296,11 +296,6 @@ impl<'a> OrePass<'a> {
             .docks
             .settle_purifiers(rules, master.side, master.id, raw);
         self.income.credit(b, master.id, master.side, amount);
-    }
-
-    /// Computer houses do not use the human seat's exploration plane.
-    fn sight_of(&self, side: u8) -> Option<&'a VisionState> {
-        self.vision.filter(|_| side == SIDE_PLAYER)
     }
 }
 
@@ -657,7 +652,7 @@ impl Master {
             config.long_scan
         };
         self.guard_elapsed = 0;
-        let sight = pass.sight_of(unit.side);
+        let sight = super::ore_sight(b, pass.vision, unit.side);
         let Some(ore) = find_ore_within(pass.field, sight, (unit.x, unit.y), range) else {
             return;
         };

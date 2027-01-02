@@ -250,6 +250,81 @@ fn script_transport_lands_unloads_detaches_and_flies_back() {
 }
 
 #[test]
+fn hunt_refresh_keeps_an_attached_member_until_it_returns() {
+    use rera21_sim::battle::{RecruitMission, WarheadEffects};
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "hunt")]),
+        ("hunt", &[("0", "11,15")]),
+        ("TeamTypes", &[("0", "team")]),
+        ("team", &[("Script", "hunt")]),
+    ]));
+    let mut battle = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+        unit(2, SIDE_PLAYER, KIND_TANK, 1, 2),
+        unit(3, SIDE_ENEMY, KIND_TANK, 3, 2),
+        unit(4, SIDE_PLAYER, KIND_TANK, 4, 2),
+    ]);
+    let group = teams.start("team", SIDE_ENEMY);
+    teams.attach(group, 1);
+    teams.attach(group, 3);
+    let mut locals = HashMap::new();
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+    battle.warhead_hit(
+        0,
+        1,
+        1,
+        0,
+        Some(WarheadEffects {
+            parasite: true,
+            paralyzes: 1,
+            ..Default::default()
+        }),
+    );
+    assert!(battle.is_infested(2));
+    battle.script_stop(SIDE_ENEMY, &[3]);
+    for _ in 0..ASSIGN_REFRESH_TICKS {
+        teams.tick(&mut battle, &mut locals);
+    }
+    assert!(battle.order_idle(1));
+    assert_eq!(teams.unit_group.get(&1), Some(&group));
+    assert!(matches!(
+        battle.inventory_mission(3),
+        Some(RecruitMission::Hunt)
+    ));
+    assert_eq!(team_leader(&battle, &[1, 3]), Some((3, 3, 2)));
+    assert_eq!(team_leader(&battle, &[1]), None);
+
+    battle.warhead_hit(
+        3,
+        1,
+        0,
+        0,
+        Some(WarheadEffects {
+            sonic: true,
+            ..Default::default()
+        }),
+    );
+    assert!(!battle.is_infested(2));
+    for _ in 1..ASSIGN_REFRESH_TICKS {
+        teams.tick(&mut battle, &mut locals);
+    }
+    assert!(!matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+}
+
+#[test]
 fn interrupted_waypoint_resumes_after_release_instead_of_advancing() {
     use rera21_sim::battle::WarheadEffects;
     for (line, already_moving) in [
@@ -656,6 +731,84 @@ fn airborne_team_reserves_each_post_at_release_and_preserves_individual_orders()
 }
 
 #[test]
+fn timed_drop_guard_rechecks_the_first_landing_against_its_released_team() {
+    use rera21_sim::battle::{MOBILITY_LAND, OrderTarget};
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "sc")]),
+        ("sc", &[("0", "5,10")]),
+        ("TeamTypes", &[("0", "tm")]),
+        ("tm", &[("Script", "sc")]),
+    ]));
+    teams.stray = 2 * 256;
+    let group = teams.start_airlift("tm", SIDE_PLAYER);
+    let mut b = campaign_battle(vec![unit(1, SIDE_ENEMY, KIND_INFANTRY, 30, 30)]);
+    let mut locals = HashMap::new();
+    teams.tick(&mut b, &mut locals);
+    let deadline = teams.groups[&group].phase;
+    let mut reports = b.board_airlift(3);
+    let mut released = Vec::new();
+    for (id, x) in [(2, 4), (3, 10), (4, 21)] {
+        assert!(
+            b.release_paratrooper(
+                unit(id, SIDE_PLAYER, KIND_INFANTRY, x, 4),
+                MOBILITY_LAND,
+                0,
+                1024,
+                false,
+                &mut reports,
+            )
+            .is_some()
+        );
+        assert!(b.configure(id, mobile_spec(6)));
+        b.assign_drop_mission(id, true);
+        released.push(id);
+        teams.bind_air_member(group, "TM", &released, &mut b);
+    }
+    let landing = b.player_order_target(3);
+    assert!(b.drop_rally_pending(2) && b.drop_rally_pending(3));
+    // A player taking over a descending passenger also removes its influence
+    // on the guard's centre. The other descending passenger still counts.
+    assert_eq!(b.order_move(&[4], 24, 4, false), 1);
+    teams.detach(&[4]);
+    assert!(!b.advance_paratrooper(2, 0));
+    teams.land_airlift_member(group, 2, &mut b);
+    b.tick();
+    assert!(b.order_idle(2));
+    teams.tick(&mut b, &mut locals);
+    assert_eq!(
+        b.player_order_target(2),
+        Some(OrderTarget::Move { x: 7, y: 4 })
+    );
+    assert_eq!(b.player_order_target(3), landing);
+    assert!(b.drop_rally_pending(3));
+    assert_eq!(
+        b.player_order_target(4),
+        Some(OrderTarget::Move { x: 24, y: 4 })
+    );
+    assert_eq!(teams.groups[&group].phase, deadline);
+
+    // Expiry must not reissue a move just before the next script line.
+    b.stop(&[2]);
+    teams.groups.get_mut(&group).unwrap().phase = Phase::Guarding {
+        end_tick: b.tick_count() + 1,
+    };
+    b.tick();
+    teams.tick(&mut b, &mut locals);
+    assert!(b.order_idle(2));
+    assert!(teams.groups[&group].guard_drops.is_empty());
+    assert_eq!(teams.groups[&group].phase, Phase::JumpPending { index: 1 });
+
+    teams.detach(&[2]);
+    b.stop(&[2]);
+    b.tick();
+    teams.tick(&mut b, &mut locals);
+    assert!(b.order_idle(2));
+    teams.release_team_through("TM", group, &mut b);
+    assert!(b.drop_rally_pending(3));
+}
+
+#[test]
 fn team_airlift_guard_takes_over_a_late_drop_without_resetting_the_clock() {
     use rera21_sim::battle::{MOBILITY_LAND, TARGETS_GROUND, UnitSpec};
     let mut teams = Teams::new(&sections(&[
@@ -868,6 +1021,50 @@ fn attack_quarry_keeps_the_line_until_the_last_eligible_target() {
 }
 
 #[test]
+fn boarding_does_not_exhaust_the_last_member_of_an_attack_line() {
+    use rera21_sim::battle::WarheadEffects;
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "sc")]),
+        ("sc", &[("0", "0,5"), ("1", "39,7")]),
+        ("TeamTypes", &[("0", "tm")]),
+        ("tm", &[("Script", "sc")]),
+    ]));
+    let group = teams.start("tm", SIDE_ENEMY);
+    let mut b = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+        unit(2, SIDE_PLAYER, KIND_TANK, 1, 2),
+    ]);
+    teams.attach(group, 1);
+    let mut locals = HashMap::new();
+    teams.tick(&mut b, &mut locals);
+    assert!(matches!(
+        teams.groups[&group].phase,
+        Phase::Attacking {
+            target: Some(2),
+            issued: true,
+            ..
+        }
+    ));
+
+    b.warhead_hit(
+        0,
+        1,
+        1,
+        0,
+        Some(WarheadEffects {
+            parasite: true,
+            paralyzes: 1,
+            ..Default::default()
+        }),
+    );
+    assert!(b.is_infested(2));
+    teams.tick(&mut b, &mut locals);
+    assert!(locals.is_empty());
+    assert_eq!(teams.groups[&group].index, 0);
+}
+
+#[test]
 fn attack_quarry_has_no_movement_timeout() {
     let mut teams = Teams::new(&sections(&[
         ("ScriptTypes", &[("0", "sc")]),
@@ -887,6 +1084,77 @@ fn attack_quarry_has_no_movement_timeout() {
     }
     assert!(locals.is_empty());
     assert_eq!(teams.groups[&group].index, 0);
+}
+
+#[test]
+fn vehicle_quarry_attacks_the_wing_host_and_skips_the_aircraft() {
+    let secs = sections(&[
+        ("VehicleTypes", &[("0", "Host")]),
+        ("AircraftTypes", &[("0", "Plane")]),
+        (
+            "Host",
+            &[
+                ("Primary", "Launch"),
+                ("Spawns", "Plane"),
+                ("SpawnsNumber", "1"),
+            ],
+        ),
+        (
+            "Launch",
+            &[("Spawner", "yes"), ("Range", "8"), ("Damage", "1")],
+        ),
+        ("Plane", &[("Spawned", "yes"), ("Primary", "Gun")]),
+        ("Gun", &[("Damage", "20"), ("Range", "5")]),
+        ("ScriptTypes", &[("0", "route")]),
+        ("route", &[("0", "0,5"), ("1", "39,7")]),
+        ("TeamTypes", &[("0", "squad")]),
+        ("squad", &[("Script", "route")]),
+    ]);
+    let rules = crate::rules::Rules::new(&secs);
+    assert!(rules.get("Host").unwrap().wing.is_some());
+    let mut teams = Teams::new(&secs);
+    teams.bind_patrol(&secs, &rules);
+    let group = teams.start("squad", SIDE_ENEMY);
+    teams.attach(group, 1);
+    let mut battle = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 6, 10),
+        unit(2, SIDE_PLAYER, KIND_TANK, 14, 10),
+        unit(3, SIDE_PLAYER, KIND_TANK, 26, 10),
+    ]);
+    for (id, name) in [(2, "Plane"), (3, "Host")] {
+        let index = rules.get(name).unwrap().index;
+        assert!(battle.configure_catalog_unit(id, Some(index), mobile_spec(5)));
+    }
+    fighter(&mut battle, 2);
+    assert!(!battle.aircraft_airborne(2));
+    // The same aircraft qualifies while parked and leaves the vehicle
+    // roster on takeoff. Its host remains a surface target.
+    assert_eq!(
+        teams.pick_quarry_target(&mut battle, SIDE_ENEMY, &[1], 5),
+        Some(2)
+    );
+    battle.script_move(SIDE_PLAYER, &[2], 32, 20);
+    assert!((0..120).any(|_| {
+        battle.tick();
+        battle.air_height(2) >= rera21_sim::battle::AIR_TARGET_HEIGHT
+    }));
+    let mut locals = HashMap::new();
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        teams.groups[&group].phase,
+        Phase::Attacking {
+            target: Some(3),
+            issued: true,
+            ..
+        }
+    ));
+    assert!(locals.is_empty());
+    battle.scenario_destroy(&[3]);
+    assert_eq!(
+        teams.pick_quarry_target(&mut battle, SIDE_ENEMY, &[1], 1),
+        Some(2)
+    );
+    wait_local(&mut teams, &mut battle, &mut locals, 7);
 }
 
 #[test]

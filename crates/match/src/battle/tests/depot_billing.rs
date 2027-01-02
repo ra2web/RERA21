@@ -2,11 +2,13 @@ use super::*;
 
 #[test]
 fn a_controlled_house_pays_for_its_vehicle_and_resumes_after_a_credit() {
-    for (profile, depot_owner, admitted) in [
-        ("ra2", "Armor", true),
-        ("yuri", "Armor", true),
-        ("ra2", "Workshop", true),
-        ("yuri", "Workshop", false),
+    for (profile, depot_owner, primary, admitted) in [
+        ("ra2", "Armor", "Gun", true),
+        ("yuri", "Armor", "Gun", true),
+        ("ra2", "Workshop", "Gun", true),
+        ("yuri", "Workshop", "Gun", false),
+        ("ra2", "Workshop", "none", true),
+        ("yuri", "Workshop", "none", true),
     ] {
         // Distinct houses share a country and tactical side. Their map order
         // deliberately differs from the order of their population slots.
@@ -26,7 +28,9 @@ fn a_controlled_house_pays_for_its_vehicle_and_resumes_after_a_credit() {
                 "General":[["RepairPercent","15%"],["RepairStep","8"],["URepairRate",".016"]],
                 "BuildingTypes":[["0","Depot"]],"VehicleTypes":[["0","Tank"]],"InfantryTypes":[["0","Scout"]],
                 "Depot":[["Strength","800"],["UnitRepair","yes"],["NumberImpassableRows","1"]],
-                "Tank":[["Strength","240"],["Speed","7"],["Cost","2400"]],
+                "Tank":[["Strength","240"],["Speed","7"],["Cost","2400"],["Primary",primary]],
+                "Gun":[["Damage","25"],["Range","4"],["ROF","45"],["Warhead","AP"]],
+                "AP":[["Verses","100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%"]],
                 "Scout":[["Strength","100"],["Sight","8"],["Speed","4"]]
             },
             "types":{"1":"Depot","2":"Tank","3":"Scout"},

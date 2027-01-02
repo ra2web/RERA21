@@ -114,18 +114,14 @@ impl Mission {
                 false
             }
             8 => true, // AnyEvent
-            13 => {
+            13 | 47 => {
                 let threshold = (ev.param.max(0) as u64).saturating_mul(TICKS_PER_SECOND as u64);
-                let elapsed = tick.saturating_sub(t.timer_origin) as u64;
-                elapsed >= threshold
+                let origin = if ev.kind == 13 { t.timer_origin } else { 0 };
+                self.event_elapsed(tick, origin) >= threshold
             }
-            51 => u64::from(tick.saturating_sub(t.timer_origin)) >= t.random_ticks,
+            51 => self.event_elapsed(tick, t.timer_origin) >= t.random_ticks,
             17 | 30 | 58 => self.grid_matches(idx, ev.kind, ev.param),
             15 | 16 | 55 | 56 => self.loss_matches(idx, ev.kind, ev.param),
-            47 => {
-                let threshold = (ev.param.max(0) as u64).saturating_mul(TICKS_PER_SECOND as u64);
-                (tick as u64) >= threshold
-            }
             27 => {
                 let id = ev.param.max(0) as u32;
                 self.globals.get(&id).copied().unwrap_or(false)

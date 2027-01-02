@@ -14,6 +14,7 @@ const MIN_APPROACH: u64 = ((3 * (1u64 << 25) + 5) / 10) << 28;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShipRules {
     accelerates: bool,
+    brake_on_walls: bool,
     acceleration_ppm: u32,
     braking_ppm: u32,
     slowdown: u32,
@@ -23,10 +24,17 @@ impl ShipRules {
     pub fn new(accelerates: bool, acceleration_ppm: u32, braking_ppm: u32, slowdown: u32) -> Self {
         Self {
             accelerates,
+            brake_on_walls: false,
             acceleration_ppm: acceleration_ppm.min(1_000_000),
             braking_ppm: braking_ppm.min(1_000_000),
             slowdown,
         }
+    }
+
+    /// Ordinary crushers in the base game slow down while climbing a wall.
+    pub fn with_wall_braking(mut self, enabled: bool) -> Self {
+        self.brake_on_walls = enabled;
+        self
     }
 }
 
@@ -72,6 +80,7 @@ pub(super) struct Sailing {
     curve_offset: (i16, i16),
     sample: u8,
     phase: Phase,
+    climbing_wall: bool,
 }
 
 impl Sailing {
@@ -150,6 +159,8 @@ impl Sailing {
         };
         self.throttle = if !rules.accelerates {
             limit
+        } else if self.climbing_wall {
+            self.limit.min(DRIVE_FULL.div_ceil(5))
         } else if mode == Throttle::Approach {
             self.throttle.saturating_sub(braking).max(floor.min(limit))
         } else if self.throttle < limit {
@@ -170,7 +181,8 @@ impl Sailing {
         self.phase = Phase::Crossing;
     }
 
-    fn advance_line(&mut self, diagonal: bool) {
+    /// Report the last fully paid position before interpolating the remainder.
+    fn advance_line(&mut self, diagonal: bool) -> u16 {
         while self.balance > SAMPLE {
             self.balance -= SAMPLE;
             let Some(point) = self.sample_distance(diagonal) else {
@@ -178,11 +190,12 @@ impl Sailing {
                 self.balance += (11 - gap) * SAMPLE / 11;
                 self.distance = 256;
                 self.phase = Phase::Handoff;
-                return;
+                return self.distance;
             };
             self.distance = point;
             self.sample += 1;
         }
+        let paid = self.distance;
         // Only the untravelled part of the next interval is interpolated.
         // A terminal point requires full payment, even across a short gap.
         if self.balance > 0
@@ -190,6 +203,7 @@ impl Sailing {
         {
             self.distance += (i32::from(point - self.distance) * self.balance / SAMPLE) as u16;
         }
+        paid
     }
 
     fn advance_bend(&mut self, bend: Bend, exiting: bool) {
@@ -260,6 +274,10 @@ impl Battle {
         };
         let goal = match agent.order {
             Order::Move { x, y } => (x, y),
+            // Bombardment stops at the firing position short of the target.
+            Order::AttackGround { x, y, .. } => agent
+                .firing_goal
+                .map_or((x, y), |(gx, gy)| (i32::from(gx), i32::from(gy))),
             Order::Attack { target } | Order::Repair { target } => contact(target),
             // Only area sentries pursue a contact. A passive contact during
             // a scatter belongs to the gun while the hull finishes its cell.
@@ -278,7 +296,12 @@ impl Battle {
         let end = self
             .terrain_grid()
             .and_then(|g| g.get(goal.0, goal.1))
-            .map_or(z, |cell| cell.surface_z(false, 0, 0));
+            .map_or(z, |cell| {
+                let deck = cell.is_high_bridge()
+                    && (agent.motion.flags & super::FLAG_ON_BRIDGE != 0
+                        || self.needs_deck(i, goal));
+                cell.surface_z(deck, 0, 0)
+            });
         let dz = u64::from(z.abs_diff(end));
         (dx * dx).saturating_add(dy * dy).saturating_add(dz * dz) < r * r
     }
@@ -307,7 +330,18 @@ impl Battle {
         if let Some(bend) = track.bend {
             sail.advance_bend(bend, track.exiting());
         } else {
-            sail.advance_line(step.0 != 0 && step.1 != 0);
+            let old = sail.distance;
+            let paid = sail.advance_line(step.0 != 0 && step.1 != 0);
+            if rules.brake_on_walls && a.motion.crush_layer == Some(false) {
+                // Only a whole track sample entering the wall engages the
+                // climb. If interpolation already crossed the boundary,
+                // the next sample stays in the same cell.
+                let boundary = if step.0 < 0 || step.1 < 0 { 129 } else { 128 };
+                let u = &self.units[i];
+                if old < boundary && paid >= boundary && self.can_crush_wall_at(i, u.x, u.y) {
+                    sail.climbing_wall = true;
+                }
+            }
         }
         sail
     }
@@ -330,6 +364,7 @@ impl Battle {
         } else {
             sail.sample = 0;
             sail.distance = 0;
+            sail.climbing_wall = false;
             sail.curve_offset = track.bend.map_or((0, 0), |bend| bend.offset(0));
             sail.limit = if self.is_ground_drive(i) {
                 let (rate, scale) = self.drive_surface_ratio(i);

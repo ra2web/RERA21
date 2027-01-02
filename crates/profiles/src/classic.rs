@@ -104,7 +104,7 @@ pub struct ClassicRts {
     /// YR-style garrison admission (construction ready + center playable).
     /// Independent of [`Economy`]; RA2 keeps the looser CanBeOccupiedBy path.
     pub strict_garrison: bool,
-    /// Service depots require a vehicle of the same house, even among allies.
+    /// Armed vehicles can request service only from their own house.
     pub owner_only_depots: bool,
     /// A pad aircraft expends its ammunition on an individual release rather
     /// than on the entire configured weapon burst.

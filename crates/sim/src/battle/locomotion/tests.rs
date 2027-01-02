@@ -60,6 +60,87 @@ fn drive_rounds_the_land_rate_before_multiplying_the_rated_speed() {
 }
 
 #[test]
+fn drive_grade_combines_with_damage_and_surface_before_the_rated_limit() {
+    use crate::map::terrain::{Grid, LandSpeeds};
+
+    let mut battle = Battle::new(
+        3,
+        2,
+        vec![u(1, SIDE_PLAYER, KIND_TANK, 1, 1)],
+        open_map(3, 2),
+    );
+    let mut grid = Grid::default();
+    grid.resize(3, 2);
+    for x in 0..3 {
+        grid.get_mut(x, 1).unwrap().z = x as u8;
+    }
+    grid.get_mut(1, 0).unwrap().z = 1;
+    assert!(battle.bind_terrain(grid));
+    assert!(battle.configure_locomotor(1, LocomotorKind::Drive));
+    assert!(battle.configure_motion(1, 65));
+    let mut speeds = LandSpeeds::default();
+    let pace = |b: &mut Battle, from: (i16, i16)| {
+        let motion = &mut b.agents[0].motion;
+        (motion.from_x, motion.from_y) = from;
+        motion.flags |= FLAG_STEP_PENDING;
+        b.ground_track_pace(0, 7)
+    };
+    for class in [SpeedClass::Track, SpeedClass::Wheel] {
+        assert!(battle.configure_speed_class(1, Some(class)));
+        assert_eq!(pace(&mut battle, (1, 0)), 17);
+        assert_eq!(pace(&mut battle, (0, 1)), 17);
+        assert_eq!(pace(&mut battle, (2, 1)), 17);
+        battle.units[0].hp = default_hp(KIND_TANK) * 39 / 100;
+        assert_eq!(pace(&mut battle, (1, 0)), 12);
+        assert_eq!(pace(&mut battle, (2, 1)), 15);
+        battle.units[0].hp = default_hp(KIND_TANK);
+        speeds.set(LandKind::Clear, class, 750);
+        battle.terrain_grid_mut().unwrap().set_land_speeds(speeds);
+        assert_eq!(pace(&mut battle, (2, 1)), 15);
+        speeds.set(LandKind::Clear, class, 1000);
+    }
+    speeds.tracked_uphill = 500;
+    speeds.tracked_downhill = 800;
+    speeds.wheeled_uphill = 600;
+    speeds.wheeled_downhill = 900;
+    battle.terrain_grid_mut().unwrap().set_land_speeds(speeds);
+    for (class, up, down) in [(SpeedClass::Track, 8, 13), (SpeedClass::Wheel, 10, 15)] {
+        assert!(battle.configure_speed_class(1, Some(class)));
+        assert_eq!(pace(&mut battle, (0, 1)), up);
+        assert_eq!(pace(&mut battle, (2, 1)), down);
+        assert_eq!(pace(&mut battle, (1, 0)), 17);
+    }
+    // Same base level as the flat neighbor, different centers.
+    battle
+        .terrain_grid_mut()
+        .unwrap()
+        .get_mut(1, 1)
+        .unwrap()
+        .ramp = 1;
+    assert_eq!(pace(&mut battle, (1, 0)), 10);
+    battle
+        .terrain_grid_mut()
+        .unwrap()
+        .get_mut(1, 1)
+        .unwrap()
+        .ramp = 0;
+    battle
+        .terrain_grid_mut()
+        .unwrap()
+        .get_mut(1, 0)
+        .unwrap()
+        .ramp = 3;
+    assert_eq!(pace(&mut battle, (1, 0)), 15);
+    speeds.wheeled_downhill = 0;
+    battle.terrain_grid_mut().unwrap().set_land_speeds(speeds);
+    assert_eq!(
+        pace(&mut battle, (2, 1)),
+        8,
+        "zero product on an admitted step"
+    );
+}
+
+#[test]
 fn can_crush_gates_match_baseline() {
     let src = CrushProfile {
         crusher: true,

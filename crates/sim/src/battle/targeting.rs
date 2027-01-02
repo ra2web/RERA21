@@ -8,6 +8,61 @@
 //! combat visibility from [`super::detection`]. Limbo / OpenTopped passive
 //! acquire uses [`Battle::nearest_hostile_from_cell`] with the same cloak gate.
 
+/// Only distributed weapons keep a history. Membership survives until
+/// the next scan rejects that contact, or every eligible target was served.
+#[derive(Clone, Default, Debug)]
+pub(super) struct FireCycle {
+    served: Vec<(u32, bool)>,
+}
+
+impl FireCycle {
+    fn record(&mut self, id: u32) {
+        if let Err(index) = self.served.binary_search_by_key(&id, |row| row.0) {
+            self.served.insert(index, (id, false));
+        }
+    }
+
+    fn visited(&mut self, id: u32) -> bool {
+        if let Ok(index) = self.served.binary_search_by_key(&id, |row| row.0) {
+            self.served[index].1 = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish_scan(&mut self, wrap: bool) {
+        if wrap {
+            self.served.clear();
+        } else {
+            self.served
+                .retain_mut(|(_, present)| core::mem::take(present));
+        }
+    }
+}
+
+impl super::Battle {
+    pub(super) fn finish_distributed_shot(&mut self, ui: usize, target: u32) {
+        let building = self.units[ui].kind == super::KIND_BASE;
+        let agent = &mut self.agents[ui];
+        // An explicit Attack mission keeps its target. Passive shots
+        // release only the weapon contact, leaving travel and reload intact.
+        if matches!(agent.order, super::Order::Attack { .. }) && !building {
+            return;
+        }
+        if let Some(cycle) = agent.distribution.as_mut() {
+            cycle.record(target);
+            if matches!(
+                agent.order,
+                super::Order::Guard { .. } | super::Order::Attack { .. }
+            ) {
+                agent.order = super::Order::Idle;
+            }
+            agent.scan.clear_opportunity();
+        }
+    }
+}
+
 mod approach;
 mod area;
 mod candidates;
@@ -334,7 +389,7 @@ impl Battle {
     ) -> Option<Option<u32>> {
         contacts.clear();
         let scan = self.collect_guard_contacts(attacker, side, contacts, source, area)?;
-        Some(self.choose_guard_contact(attacker, contacts, scan, area))
+        Some(self.choose_guard_contact(attacker, contacts, scan, area, None))
     }
 
     /// Append one observation to the caller's arena. No order or estimate
@@ -600,6 +655,20 @@ impl Battle {
         })
     }
 
+    fn resolve_guard_scan(
+        &mut self,
+        attacker: usize,
+        contacts: &[Contact],
+        scan: Scan,
+        area: Option<area::Search>,
+    ) -> Option<u32> {
+        let mut cycle = self.agents[attacker].distribution.take();
+        let result =
+            self.choose_guard_contact(attacker, contacts, scan, area, cycle.as_deref_mut());
+        self.agents[attacker].distribution = cycle;
+        result
+    }
+
     fn choose_guard_contact(
         &self,
         attacker: usize,
@@ -610,10 +679,17 @@ impl Battle {
             patrol_guard,
         }: Scan,
         area: Option<area::Search>,
+        mut cycle: Option<&mut FireCycle>,
     ) -> Option<u32> {
+        // Unavailable actors (including carried parasites) have no world
+        // position. An empty scan also retires every previous contact.
         if contacts.is_empty() {
+            if let Some(cycle) = cycle {
+                cycle.finish_scan(true);
+            }
             return None;
         }
+        let mut repeat = None;
         let guard = self.agents[attacker].guard_range_256;
         let origin = self.units[attacker];
         let center = self.object_center_256(attacker);
@@ -623,7 +699,7 @@ impl Battle {
         for contact in contacts.iter() {
             let cell = contact.cell;
             if cell.ring > boundary {
-                if best.is_some() {
+                if best.is_some() || repeat.is_some() {
                     break;
                 }
                 boundary = if cell.ring <= rings / 2 {
@@ -694,11 +770,23 @@ impl Battle {
             let Some(score) = self.scan_score(attacker, i, score) else {
                 continue;
             };
-            if best.is_none_or(|(s, _)| score > s) {
-                best = Some((score, u.id));
+            let choice = if cycle
+                .as_mut()
+                .is_some_and(|c| c.visited(self.attack_subject(attacker, u.id)))
+            {
+                &mut repeat
+            } else {
+                &mut best
+            };
+            if choice.is_none_or(|(s, _)| score > s) {
+                *choice = Some((score, u.id));
             }
         }
-        best.map(|(_, id)| self.attack_subject(attacker, id))
+        if let Some(cycle) = cycle {
+            cycle.finish_scan(best.is_none());
+        }
+        best.or(repeat)
+            .map(|(_, id)| self.attack_subject(attacker, id))
     }
 
     fn script_leader(
@@ -774,7 +862,7 @@ impl Battle {
         let origin = self.object_center_256(leader);
         let mut best = None;
         for (ti, u) in self.units.iter().enumerate() {
-            if u.hp <= 0
+            if !u.has_combat_position()
                 // Jumpjets leave the ground roster on ascent without
                 // joining the aircraft roster. A fresh team search skips
                 // them, but existing orders and local AA keep tracking.
@@ -1003,11 +1091,20 @@ fn acquire(
         .as_mut()
         .map(|s| core::mem::take(&mut s.contacts))
         .unwrap_or_default();
-    let found = battle
-        .scan_guard_contacts(attacker, side, &mut contacts, ContactSource::Spatial, area)
+    contacts.clear();
+    let scan = battle
+        .collect_guard_contacts(attacker, side, &mut contacts, ContactSource::Spatial, area)
         .or_else(|| {
-            battle.scan_guard_contacts(attacker, side, &mut contacts, ContactSource::Roster, area)
+            contacts.clear();
+            battle.collect_guard_contacts(
+                attacker,
+                side,
+                &mut contacts,
+                ContactSource::Roster,
+                area,
+            )
         });
+    let found = scan.map(|s| battle.resolve_guard_scan(attacker, &contacts, s, area));
     if let Some(state) = battle.targeting.as_mut() {
         state.contacts = contacts;
     }

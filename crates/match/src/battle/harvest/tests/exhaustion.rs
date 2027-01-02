@@ -44,7 +44,9 @@ impl Scene {
     fn advance(&mut self, end: u32, shortage: bool) {
         while self.b.tick_count() < end {
             self.h
-                .dispatch_harvest_routes(&mut self.b, &self.rules, &self.meta, |_, _| shortage);
+                .dispatch_harvest_routes(&mut self.b, &self.rules, &self.meta, None, |_, _| {
+                    shortage
+                });
             self.b.tick();
             self.h.visit_missions(&mut self.b, &self.rules, &self.meta);
             self.h.tick(&mut self.b, &self.rules, &self.meta);

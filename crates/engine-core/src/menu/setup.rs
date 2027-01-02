@@ -60,7 +60,7 @@ pub(crate) const COUNTRY_NAMES: &[&str] = &[
     "???",
 ];
 
-const CPU_LABELS: &[&str] = &["開放", "簡單的敵人", "中等", "困難"];
+pub(super) const CPU_LABELS: &[&str] = &["開放", "簡單的敵人", "中等", "困難"];
 
 const FLAG_LABELS: &[&str] = &[
     "快速遊戲",
@@ -320,7 +320,10 @@ impl Panel {
     /// Paint headers, seats, flags, checkboxes, and sliders into an 800×600 canvas.
     pub fn draw(&mut self, c: &mut Canvas, cfg: &Config, players: usize, hover: (i32, i32)) {
         let n = seat_count(players).min(cfg.setup.rows.len());
-        let english = self.room.is_some() && self.english_room;
+        let english = cfg
+            .lobby_launch
+            .ui
+            .english_or(self.room.is_some() && self.english_room);
         for (index, &(x, title)) in HEADERS.iter().enumerate() {
             let title = if english {
                 ["Player", "Country", "Color", "Start", "Team"][index]
@@ -398,7 +401,7 @@ impl Panel {
                 let player_text = if row == 0 {
                     self.local_name.as_str()
                 } else {
-                    self.cpu_label(seat.cpu.min(3) as usize)
+                    Self::cpu_label(seat.cpu.min(3) as usize, english)
                 };
                 fill_if_hot(c, COL_PLAYER, y, hover, self.open_is(row, Field::Cpu));
                 super::font::label(
@@ -782,8 +785,8 @@ impl Panel {
         x < PANEL_RIGHT
     }
 
-    fn cpu_label(&self, index: usize) -> &'static str {
-        if self.room.is_some() && self.english_room {
+    pub(super) fn cpu_label(index: usize, english: bool) -> &'static str {
+        if english {
             ["Open", "Easy AI", "Medium AI", "Hard AI"][index]
         } else {
             CPU_LABELS[index]
@@ -820,7 +823,12 @@ impl Panel {
                 Field::Cpu => {
                     super::font::label(
                         c,
-                        self.cpu_label(i),
+                        Self::cpu_label(
+                            i,
+                            cfg.lobby_launch
+                                .ui
+                                .english_or(self.room.is_some() && self.english_room),
+                        ),
                         x0 + 4,
                         iy + 2,
                         w - 8,

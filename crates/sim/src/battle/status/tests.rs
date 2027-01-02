@@ -151,6 +151,34 @@ fn magnetic_lift_moves_air_reservation_and_restores_original_drive() {
 }
 
 #[test]
+fn magnetic_transit_shares_air_columns_without_taking_parked_slots() {
+    let mut b = Battle::new(10, 4, vec![u(1, SIDE_PLAYER, KIND_TANK, 2, 1)], open(10, 4));
+    for (id, x) in [(2, 6), (3, 5)] {
+        assert!(b.reinforce_as(u(id, SIDE_ENEMY, KIND_TANK, x, 1), MOBILITY_FLY));
+    }
+    assert!(b.reinforce(u(4, SIDE_ENEMY, KIND_TANK, 6, 1)));
+    let start = b.cell_index(6, 1).unwrap();
+    let cross = b.cell_index(5, 1).unwrap();
+    assert!(!b.set_mobility(4, MOBILITY_FLY));
+    b.configure_magnetic_motion(4, [24, 8, 32, 8, 4, 0, 0]);
+    b.agents[0].order = Order::Attack { target: 4 };
+    assert!(b.status_magnetic_acquire(0, 3, 5000));
+    assert_eq!(b.layer_mark(start, MOBILITY_FLY), 2);
+    assert!(!b.status_magnetic_acquire(0, 3, 5000));
+    let mut passed = false;
+    for _ in 0..80 {
+        b.tick_status();
+        passed |= b.units[3].x == 5 && b.air_height(4) > 0;
+        assert_eq!(b.layer_mark(start, MOBILITY_FLY), 2);
+        assert_eq!(b.layer_mark(cross, MOBILITY_FLY), 3);
+    }
+    assert!(passed);
+    assert!(b.air_transit.is_empty());
+    assert_eq!((b.units[3].x, b.units[3].y, b.air_height(4)), (1, 1, 0));
+    assert_eq!(b.layer_mark(b.cell_index(1, 1).unwrap(), MOBILITY_LAND), 4);
+}
+
+#[test]
 fn magnetic_pull_accelerates_while_climbing_and_crosses_the_emitter() {
     let mut b = Battle::new(
         10,
@@ -671,6 +699,71 @@ fn an_attached_parasite_has_no_recruitment_order_or_world_position() {
     assert!(b.recruit_mission(1, false).is_none());
     assert_eq!(b.script_recruit_center(&[1]), None);
     assert_eq!(b.script_team_center(&[1, 3]), b.script_team_center(&[3]));
+}
+
+#[test]
+fn team_orders_and_rally_skip_attached_members() {
+    let mut b = infested_vehicle(8);
+    b.set_campaign(true);
+    assert!(b.script_regroup(SIDE_PLAYER, &[1, 3], 1));
+    assert_eq!(b.surface_position(1), None);
+    assert_eq!(b.script_shroud_escape(1), None);
+    assert_eq!(b.script_chrono_destination(1), None);
+    b.script_move(SIDE_PLAYER, &[1], 6, 3);
+    assert!(b.order_idle(1));
+    assert!(b.configure_lift(1, 0, 1, 1));
+    assert!(b.configure_lift(3, 2, 1, 1));
+    assert!(b.script_load(SIDE_PLAYER, &[1, 3], true));
+    assert!(!b.is_carried(1));
+    b.scenario_hunt(&[1, 3]);
+    assert!(!b.agents[0].hunting);
+    assert!(b.agents[2].hunting);
+    assert!(b.is_infested(2));
+}
+
+#[test]
+fn a_hunter_in_flight_skips_its_retry_without_losing_the_mission() {
+    let mut b = Battle::new(
+        8,
+        4,
+        vec![
+            u(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+            u(2, SIDE_PLAYER, KIND_TANK, 2, 1),
+            u(3, SIDE_PLAYER, KIND_TANK, 4, 1),
+        ],
+        open(8, 4),
+    );
+    b.set_campaign(true);
+    b.scenario_hunt(&[1]);
+    assert!(b.agents[0].hunting);
+    b.start_boarding(0, 2, false);
+    b.tick = 1;
+    b.tick_hunters(&|_, _, _| true);
+    assert!(b.agents[0].hunting);
+    assert!(b.order_idle(1));
+    assert!(b.units[0].in_parasite_limbo());
+}
+
+#[test]
+fn group_pointers_skip_a_member_that_left_the_map_after_selection() {
+    let b = infested_vehicle(8);
+    assert_eq!(b.cell_pointer_member(&[1], 2, 1), None);
+    assert_eq!(b.cell_pointer_member(&[1, 3], 2, 1), Some(3));
+    assert_eq!(b.group_pointer(&[1, 3], 2), b.group_pointer(&[3], 2));
+    assert_eq!(b.group_pointer(&[3], 1), None);
+    assert_eq!(b.attack_pointer(&[1, 3], 1), None);
+    assert!(!b.attack_in_reach(&[1], 2));
+}
+
+#[test]
+fn radiation_skips_a_boarder_but_still_damages_its_host() {
+    let mut b = infested_vehicle(8);
+    let boarder = b.units[0].hp;
+    let host = b.units[1].hp;
+    assert!(b.create_rad_site(3, 2, 100, 1));
+    b.tick_radiation(1);
+    assert_eq!(b.units[0].hp, boarder);
+    assert!(b.units[1].hp < host);
 }
 
 #[test]

@@ -1484,12 +1484,11 @@ fn road_seal_and_wall_edit_drop_stale_speed_facts() {
     let mover = b.ground_mover_facts(1, 0);
     b.ground_path.begin_facts(b.cell_count(), true);
     let cell = b.cell_index(1, 0).unwrap();
-    let (ok, speed) = b.ground_fact_get(cell, false, &mover);
+    let (ok, cost) = b.ground_fact_get(cell, false, &mover);
     assert!(ok);
-    assert_eq!(speed, 500);
-    assert_eq!(super::terrain_cost(speed), 2000);
+    assert_eq!(cost, 2000);
     let again = b.ground_fact_get(cell, false, &mover);
-    assert_eq!(again, (ok, speed));
+    assert_eq!(again, (ok, cost));
 }
 
 #[test]
@@ -2003,4 +2002,155 @@ fn a_blocked_corner_accepts_the_last_floor_edge_across_regions_but_not_a_cliff()
     assert!(
         (9..=11).any(|y| { b.ground_path.seen[pack_deck(at(30, y), true)] == b.ground_path.stamp })
     );
+}
+
+#[test]
+fn friendly_wall_cost_tracks_the_issuing_house_without_changing_contact() {
+    use crate::battle::FieldOverlay;
+    let mut b = Battle::new(
+        7,
+        5,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 1, 2),
+            u(2, SIDE_ENEMY, KIND_BASE, 4, 0),
+        ],
+        open_map(7, 5),
+    );
+    let mut grid = crate::map::Grid::default();
+    grid.resize(7, 5);
+    assert!(b.bind_terrain(grid));
+    assert!(b.configure_loco_flags(1, true, false, false, false, false));
+    assert!(b.field_add_overlay_with_crushability(
+        FieldOverlay {
+            x: 2,
+            y: 2,
+            overlay_id: 1,
+            value: 0,
+            wall_hp: 50,
+        },
+        true
+    ));
+    b.bind_map_walls();
+    b.rebuild_occupancy();
+    let mover = b.ground_mover_facts(1, super::MOBILITY_LAND);
+    let at = (2, 2);
+    let tile = b.cell_index(2, 2).unwrap();
+    for (friendly, cost) in [(false, 1000), (true, 60000), (false, 1000)] {
+        b.set_campaign_alliance(SIDE_PLAYER, SIDE_ENEMY, friendly);
+        assert_eq!(b.ground_cell_probe(tile, at, false, &mover), (true, cost));
+        let first = b.ground_step((1, 2), (5, 2), 1).unwrap();
+        assert_eq!(first == at, !friendly);
+        assert!(b.can_crush_wall_at(0, 2, 2));
+    }
+}
+
+#[test]
+fn order_zone_and_transit_power_are_independent() {
+    use super::{GoalSearch, WallPass};
+    let mut b = Battle::new(
+        7,
+        5,
+        vec![u(1, SIDE_PLAYER, KIND_TANK, 1, 2)],
+        open_map(7, 5),
+    );
+    let mut grid = crate::map::Grid::default();
+    grid.resize(7, 5);
+    for y in 0..5 {
+        assert!(grid.set_wall_with_crushability(3, y, 50, true));
+    }
+    assert!(b.bind_terrain(grid));
+    assert!(b.configure_loco_flags(1, true, false, false, false, false));
+    let goal = (5, 2);
+    let mut search = GoalSearch::default();
+    for zone in [WallPass::Blocked, WallPass::Crushable, WallPass::All] {
+        assert!(b.set_wall_zone(1, zone));
+        let target = b.reachable_goal(0, goal, &mut search, true).unwrap();
+        if zone == WallPass::Blocked {
+            assert!(target.0 < 3);
+        } else {
+            assert_eq!(target, goal);
+        }
+        let next = b
+            .reachable_goal(0, (3, 2), &mut GoalSearch::default(), true)
+            .unwrap();
+        assert_ne!(next.0, 3);
+        assert!(b.can_crush_wall_at(0, 3, 2));
+    }
+    assert!(b.set_wall_zone(1, WallPass::Blocked));
+    assert!(b.damage_terrain_wall(3, 0, 50));
+    assert_eq!(
+        b.reachable_goal(0, goal, &mut GoalSearch::default(), true),
+        Some(goal)
+    );
+    assert!(b.can_crush_wall_at(0, 3, 2));
+}
+
+#[test]
+fn wall_order_uses_the_completed_step_for_adjacent_parking() {
+    use super::{GoalSearch, WallPass};
+    let mut b = Battle::new(
+        7,
+        5,
+        vec![u(1, SIDE_PLAYER, KIND_TANK, 1, 2)],
+        open_map(7, 5),
+    );
+    let mut grid = crate::map::Grid::default();
+    grid.resize(7, 5);
+    for y in 1..=3 {
+        assert!(grid.set_wall_with_crushability(3, y, 50, true));
+    }
+    assert!(b.bind_terrain(grid));
+    assert!(b.configure_loco_flags(1, true, false, false, false, false));
+    assert!(b.set_wall_zone(1, WallPass::Blocked));
+    let spots = [(2, 1), (2, 3), (4, 1), (4, 3), (2, 2), (4, 2)];
+    for (frame, spot) in spots.into_iter().enumerate() {
+        b.tick = frame as u32;
+        assert_eq!(
+            b.reachable_goal(0, (3, 2), &mut GoalSearch::default(), true),
+            Some(spot)
+        );
+    }
+}
+
+#[test]
+fn hidden_and_regular_buildings_compete_in_original_placement_order() {
+    use crate::battle::{FieldOverlay, WallSite};
+    let claim = |visit, excluded: &[u32]| {
+        let mut b = Battle::new(
+            7,
+            5,
+            vec![u(1, SIDE_PLAYER, KIND_BASE, 1, 2)],
+            open_map(7, 5),
+        );
+        b.set_campaign(true);
+        b.start_object_visits(&[(1, 0)]);
+        b.assign_mission_house(1, 6);
+        let mut grid = crate::map::Grid::default();
+        grid.resize(7, 5);
+        assert!(b.bind_terrain(grid));
+        assert!(b.field_add_overlay(FieldOverlay {
+            x: 3,
+            y: 2,
+            overlay_id: 1,
+            value: 0,
+            wall_hp: 50,
+        }));
+        b.bind_map_walls_with(
+            &[WallSite {
+                origin: [5, 2],
+                foundation: [1, 1],
+                side: SIDE_ENEMY,
+                house: 7,
+                visit,
+                source_row: 0,
+            }],
+            excluded,
+        );
+        b.wall_house(3, 2)
+    };
+    assert_eq!(claim(0, &[]), Some((SIDE_ENEMY, Some(7))));
+    assert_eq!(claim(1, &[]), Some((SIDE_PLAYER, Some(6))));
+    assert_eq!(claim(1, &[6]), Some((SIDE_ENEMY, Some(7))));
+    assert_eq!(claim(0, &[7]), Some((SIDE_PLAYER, Some(6))));
+    assert_eq!(claim(0, &[6, 7]), None);
 }

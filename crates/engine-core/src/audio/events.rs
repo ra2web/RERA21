@@ -278,6 +278,9 @@ pub(super) struct Cues {
     observer: bool,
     building_drop_on_unfold: bool,
     classic_tech_capture: bool,
+    /// A speaking unit finishes before its next answer. Otherwise answers
+    /// start at once and can overlap, even from the same unit.
+    responses_wait: bool,
     units: HashMap<String, Arc<UnitSounds>>,
     silent: Arc<UnitSounds>,
     condition_red: f64,
@@ -339,6 +342,7 @@ impl Cues {
         let mut me = Self {
             building_drop_on_unfold: lib.uses_building_drop_for_unfold(),
             classic_tech_capture: lib.profile() == crate::library::ProfileId::Ra2,
+            responses_wait: lib.profile() == crate::library::ProfileId::Yuri,
             animation_section: lib.profile().animation_section(),
             ..Default::default()
         };
@@ -850,13 +854,34 @@ impl Audio {
         }
     }
 
-    pub fn selection(&self, ids: &[u32]) {
-        if let Some(id) = ids
-            .iter()
-            .rev()
-            .find_map(|id| self.cues.actors.get(id)?.selection())
-        {
-            self.send(Command::Play(Play::ui(id)));
+    fn respond(&self, unit: u32, id: Id) {
+        let play = Play {
+            id,
+            origin: Origin::Response(unit),
+            gain: 1.,
+            pan: 0,
+        };
+        self.send(if self.cues.responses_wait {
+            Command::Respond(play)
+        } else {
+            Command::Play(play)
+        });
+    }
+
+    /// One unit answers for a click, a band or a team. `joined` lists the units
+    /// this action added, in the order it reached them. The first one speaks
+    /// for the group, and nobody takes over when it has no voice.
+    pub fn selection(&self, joined: &[u32]) {
+        self.selection_each(joined.get(..1).unwrap_or_default());
+    }
+
+    /// Every unit added by a select-all key answers. The Limit of each sound
+    /// decides how many are heard together.
+    pub fn selection_each(&self, joined: &[u32]) {
+        for &unit in joined {
+            if let Some(id) = self.cues.actors.get(&unit).and_then(Actor::selection) {
+                self.respond(unit, id);
+            }
         }
     }
     pub fn receipt(
@@ -1028,27 +1053,23 @@ impl Audio {
         if let Some(key) = r.eva {
             self.eva(key);
         }
-        let mut voice = r.voice;
+        let mut answer = r.voice.map(|id| (r.actor, id));
         if let Some(f) = feedback.first()
             && let Some(s) = self.cues.actors.get(&f.unit)
         {
-            voice = match f.kind {
+            let voice = match f.kind {
                 OrderFeedback::SpecialAttack => s.special.or(s.attack),
-                OrderFeedback::Capture => s.capture.or(voice),
-                OrderFeedback::Enter => s.enter.or(voice),
-                OrderFeedback::Attack if f.unit == r.actor => voice.or(s.attack),
+                OrderFeedback::Capture => s.capture,
+                OrderFeedback::Enter => s.enter,
+                OrderFeedback::Attack if f.unit == r.actor => r.voice.or(s.attack),
                 OrderFeedback::Attack => s.attack,
-                _ => voice,
-            }
-            .or(voice);
+                _ => None,
+            };
+            // The unit whose voice is used also owns the answer.
+            answer = voice.map(|id| (f.unit, id)).or(answer);
         }
-        if let Some(id) = voice {
-            self.send(Command::Play(Play {
-                id,
-                origin: Origin::Actor(r.actor),
-                gain: 1.,
-                pan: 0,
-            }));
+        if let Some((unit, id)) = answer {
+            self.respond(unit, id);
         }
     }
     pub(crate) fn set_listener(&mut self, (width, height): (i32, i32)) {
@@ -1879,6 +1900,12 @@ impl Audio {
         }
     }
 
+    /// The unit left the field. A change of type keeps its waiting answer.
+    fn retire_actor(&mut self, id: u32) {
+        self.remove_actor(id);
+        self.send(Command::DropResponse(id));
+    }
+
     fn remove_actor(&mut self, id: u32) {
         if self
             .cues
@@ -2248,7 +2275,7 @@ impl Audio {
         let mut prev = past.iter().peekable();
         for u in units.iter() {
             while let Some(p) = prev.next_if(|p| p.id < u.id) {
-                self.remove_actor(p.id);
+                self.retire_actor(p.id);
             }
             let old = prev.next_if(|p| p.id == u.id);
             let changed = old.is_none_or(|p| p.type_id != u.type_id);
@@ -2348,7 +2375,7 @@ impl Audio {
             self.eva("eva_robottanksbackonline");
         }
         for p in prev {
-            self.remove_actor(p.id);
+            self.retire_actor(p.id);
         }
         // Commands can produce a fresh snapshot of the same step. Consume
         // each motor edge once, retaining simultaneous launches in the batch.

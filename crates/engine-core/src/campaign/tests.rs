@@ -606,6 +606,76 @@ fn three_authored_spots_share_one_ground_cell_without_displacing_a_vehicle() {
 }
 
 #[test]
+fn authored_spots_share_high_and_low_bridge_cells() {
+    let map = ini("[Basic]\nPlayer=Greece\n[Greece]\nAllies=\n[Infantry]\n\
+            0=Greece,E1,256,2,2,4,Guard,0,None,0,-1,1\n\
+            1=Greece,E1,256,2,2,2,Guard,0,None,0,-1,1\n\
+            2=Greece,E1,256,2,2,0,Guard,0,None,0,-1,1\n\
+            3=Greece,E1,256,3,2,3,Guard,0,None\n\
+            4=Greece,E1,256,3,2,1,Guard,0,None\n\
+            5=Greece,E1,256,3,2,4,Guard,0,None\n");
+    let mut req = base_req(tiny_rules());
+    populate_layers(
+        &mut req,
+        &map,
+        8,
+        8,
+        |_, _| SURFACE_LAND,
+        &HashMap::from([((2, 2), true), ((3, 2), false)]),
+        Placement::Campaign,
+    )
+    .unwrap();
+
+    assert_eq!(req.units.iter().filter(|u| (u.x, u.y) == (2, 2)).count(), 3);
+    assert_eq!(req.units.iter().filter(|u| (u.x, u.y) == (3, 2)).count(), 3);
+    assert_eq!(req.units.len(), 6);
+    assert_eq!(
+        req.infantry_spots,
+        [(1, 4), (2, 2), (3, 0), (4, 3), (5, 1), (6, 4)]
+    );
+    assert_eq!(req.bridge_units, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn bridge_vehicle_keeps_exclusive_deck_cell_from_spot_infantry() {
+    let map = ini("[Basic]\nPlayer=Greece\n[Greece]\nAllies=\n[Infantry]\n\
+            0=Greece,E1,256,2,2,4,Guard,0,None,0,-1,1\n\
+            1=Greece,E1,256,3,2,2,Guard,0,None\n\
+            [Units]\n\
+            0=Greece,MTNK,256,2,2,0,Guard,None,0,-1,1,0\n\
+            1=Greece,MTNK,256,3,2,0,Guard,None,0,-1,0,0\n\
+            2=Greece,MTNK,256,2,2,0,Guard,None,0,-1,0,0\n");
+    let mut req = base_req(tiny_rules());
+    populate_layers(
+        &mut req,
+        &map,
+        8,
+        8,
+        |_, _| SURFACE_LAND,
+        &HashMap::from([((2, 2), true), ((3, 2), false)]),
+        Placement::Campaign,
+    )
+    .unwrap();
+
+    let tanks: Vec<_> = req
+        .units
+        .iter()
+        .filter(|u| u.kind == KIND_TANK)
+        .map(|u| (u.x, u.y, req.bridge_units.contains(&u.id)))
+        .collect();
+    assert!(tanks.contains(&(2, 2, true)), "high-deck vehicle stays");
+    assert!(
+        tanks.contains(&(2, 2, false)),
+        "ground under high deck stays"
+    );
+    assert!(tanks.contains(&(3, 2, true)), "low-bridge vehicle stays");
+    assert_eq!(
+        req.units.iter().filter(|u| u.kind == KIND_INFANTRY).count(),
+        0
+    );
+}
+
+#[test]
 fn placed_infantry_and_vehicle_facings_keyed_by_final_id() {
     let map = ini(r#"
 [Basic]

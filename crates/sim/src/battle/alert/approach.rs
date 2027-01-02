@@ -209,7 +209,7 @@ impl Battle {
     }
 
     fn hunt_surface(&self, ai: usize, (x, y): Cell) -> Option<([i32; 3], bool)> {
-        let mode = if self.hover_patrol(ai) || self.needs_clear_hover(ai) {
+        let mode = if self.agents[ai].motion.jet != 0 {
             crate::battle::MOBILITY_FLY
         } else {
             self.agents[ai].mobility
@@ -226,11 +226,10 @@ impl Battle {
     /// the regular edge search and rechecks occupancy when committing a step.
     pub(in crate::battle) fn hunt_cell_open(&mut self, ai: usize, (x, y): Cell) -> bool {
         let a = self.units[ai];
-        let clear_hover = self.needs_clear_hover(ai);
-        if self.hover_patrol(ai) || clear_hover {
+        if self.agents[ai].motion.jet != 0 {
             return self.cell_playable(x, y)
                 && self.spawn_cell_open_ready(x, y, crate::battle::MOBILITY_FLY)
-                && (!clear_hover || self.hover_ground_open(ai, x, y));
+                && (!self.needs_clear_hover(ai) || self.hover_ground_open(ai, x, y));
         }
         let Some((cell, deck)) = self.move_surface(x, y, self.agents[ai].mobility, Some(a.id))
         else {
@@ -387,13 +386,7 @@ impl Battle {
                 .ground_weapon_reach_from(origin, target, self.air_target(ai))
                 .allows_gun(range, &gun, &self.elevation)
                 && (!(gun.subject_to_cliffs || gun.subject_to_walls)
-                    || self.clear_to_cell(
-                        point.0,
-                        point.1,
-                        deck,
-                        cell_at(target[0], target[1]),
-                        gun,
-                    ));
+                    || self.clear_to_cell(origin, deck, cell_at(target[0], target[1]), gun));
         };
         let reaches = if self.agents[ai].close_range
             && !gun.cell_rangefinding
@@ -407,7 +400,7 @@ impl Battle {
         };
         reaches
             && (!(gun.subject_to_cliffs || gun.subject_to_walls)
-                || self.clear_from(point.0, point.1, deck, ti, gun))
+                || self.clear_from(ai, origin, deck, ti, gun))
     }
 
     /// Whether `ui` could fire at `ti` from another cell with the weapon that

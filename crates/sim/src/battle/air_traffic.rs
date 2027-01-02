@@ -20,6 +20,27 @@ impl Membership {
 }
 
 impl Battle {
+    /// In transit, aircraft share the map column but retain independent
+    /// positions and altitude. Exclusive berths are reserved separately.
+    pub(super) fn move_airframe_column(&mut self, i: usize, x: i32, y: i32) -> bool {
+        let unit = self.units[i];
+        if (unit.x, unit.y) == (x, y) {
+            return true;
+        }
+        let Some(new) = self.cell_index(x, y) else {
+            return false;
+        };
+        let Some(old) = self.cell_index(unit.x, unit.y) else {
+            return false;
+        };
+        let mark = i as u32 + 1;
+        self.release_air_mark(old, mark);
+        self.claim_air_mark(new, mark);
+        self.units[i].x = x;
+        self.units[i].y = y;
+        true
+    }
+
     pub(super) fn air_sector(&self, cell: (i32, i32)) -> (i32, i32) {
         // The grid includes the unused zero coordinate.
         let axis = |pos: i32, size: i32| {
@@ -57,7 +78,12 @@ impl Battle {
         let key = |m: u32| {
             let a = &self.agents[m as usize - 1];
             (
-                a.motion.air_height == 0 && a.motion.jet == 0 && a.naval.rocket_key == 0,
+                a.motion.air_height == 0
+                    && a.motion.jet == 0
+                    && a.naval.rocket_key == 0
+                    && !self
+                        .control
+                        .in_magnetic_transit(self.units[m as usize - 1].id),
                 m,
             )
         };

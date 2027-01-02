@@ -359,6 +359,26 @@ fn action_lines_enabled(options: &Ini) -> bool {
 }
 
 #[test]
+fn hidden_markers_distinguish_missing_settings_from_explicit_opt_out() {
+    for (value, expected) in [
+        ("", None),
+        ("invalid", None),
+        ("0", Some(false)),
+        ("No", Some(false)),
+        ("Off", Some(false)),
+        ("false", Some(false)),
+        ("1", Some(true)),
+        ("YES", Some(true)),
+    ] {
+        let text = format!("[Options]\nShowHidden={value}\n");
+        let ini = Ini::parse(text.as_bytes()).unwrap();
+        assert_eq!(Library::show_hidden_setting(&ini), expected);
+    }
+    let other = Ini::parse(b"[Options]\nScrollRate=3\n[Other]\nShowHidden=no").unwrap();
+    assert_eq!(Library::show_hidden_setting(&other), None);
+}
+
+#[test]
 fn unit_action_lines_default_to_visible_and_accept_profile_overrides() {
     for (value, visible) in [
         ("No", false),
@@ -495,6 +515,10 @@ impl Library {
     pub(crate) fn hidden_preference(&self) -> Option<bool> {
         let data = std::fs::read(self.hidden_path().ok()?).ok()?;
         let ini = Ini::parse(&data).ok()?;
+        Self::show_hidden_setting(&ini)
+    }
+
+    pub(crate) fn show_hidden_setting(ini: &Ini) -> Option<bool> {
         match ini
             .get("Options", "ShowHidden")?
             .trim()

@@ -6,6 +6,17 @@ use crate::battle::rings::spread_offsets;
 /// Clockwise, in the low-bit order used by the wall art.
 const DIRECTIONS: [(i16, i16); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 
+/// Map building that participates in initial ownership without a tactical unit.
+#[derive(Clone, Copy, Debug)]
+pub struct WallSite {
+    pub origin: [i32; 2],
+    pub foundation: [i32; 2],
+    pub side: u8,
+    pub house: u32,
+    pub visit: u64,
+    pub source_row: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WallMaterial {
     pub overlay: u16,
@@ -149,26 +160,53 @@ impl Battle {
     /// Resolve the nearest structure once, before any capture or demolition.
     /// Use the original object order to break equal-distance ties.
     pub fn bind_map_walls(&mut self) {
+        self.bind_map_walls_with(&[], &[]);
+    }
+
+    /// WallOwner is checked before distance. An ineligible building cannot
+    /// screen a more distant neighbor. Hidden buildings have no unit index.
+    pub fn bind_map_walls_with(&mut self, sites: &[WallSite], excluded: &[u32]) {
         if self.field.live_walls == 0 {
             return;
         }
+        struct Source {
+            center: [i32; 3],
+            order: (u64, Option<usize>),
+            side: u8,
+            house: Option<u32>,
+        }
+        let excluded: alloc::collections::BTreeSet<u32> = excluded.iter().copied().collect();
+        let terrain = self.ground_path.terrain.as_ref();
+        let floor = |x, y| terrain?.get(x, y).map(|c| c.surface_z(false, 0, 0));
         let mut buildings: alloc::vec::Vec<_> = self
             .units
             .iter()
             .enumerate()
             .filter(|(_, unit)| unit.kind == crate::battle::KIND_BASE && unit.hp > 0)
-            .map(|(i, unit)| {
-                let [x, y, _] = self.object_center_256(i);
-                (
-                    x,
-                    y,
-                    self.sight_visit_order(i),
-                    unit.side,
-                    self.controlling_house(i),
-                )
+            .map(|(i, unit)| Source {
+                center: self.object_center_256(i),
+                order: (self.sight_visit_order(i), None),
+                side: unit.side,
+                house: self.controlling_house(i),
             })
+            .filter(|b| b.house.is_none_or(|h| !excluded.contains(&h)))
             .collect();
-        buildings.sort_unstable_by_key(|b| (b.0, b.2));
+        for site in sites.iter().filter(|s| !excluded.contains(&s.house)) {
+            let [x, y] = site.origin;
+            let [w, h] = site.foundation;
+            let Some(z) = floor(x, y) else { continue };
+            if !(1..=i32::from(u16::MAX)).contains(&w) || !(1..=i32::from(u16::MAX)).contains(&h) {
+                continue;
+            }
+            let center = |v: i32, size: i32| v * 256 + (size - 1) * 128;
+            buildings.push(Source {
+                center: [center(x, w), center(y, h), z],
+                order: (site.visit, Some(site.source_row)),
+                side: site.side,
+                house: Some(site.house),
+            });
+        }
+        buildings.sort_unstable_by_key(|b| (b.center[0], b.order));
         for wall in self.field.overlays.iter().filter(|o| o.wall_hp > 0) {
             let key = (wall.y, wall.x);
             if self.field.wall_owners.contains_key(&key) || self.field.map_walls.contains_key(&key)
@@ -177,19 +215,22 @@ impl Battle {
             }
             let x = i32::from(wall.x) * 256;
             let y = i32::from(wall.y) * 256;
-            let split = buildings.partition_point(|b| b.0 < x);
-            let mut best = (i64::MAX, u64::MAX);
+            let z = floor(i32::from(wall.x), i32::from(wall.y)).unwrap_or(0);
+            let split = buildings.partition_point(|b| b.center[0] < x);
+            let mut best = (i64::MAX, (u64::MAX, Some(usize::MAX)));
             let mut owner = None;
-            let mut visit = |&(cx, cy, i, side, house): &(i32, i32, u64, u8, Option<u32>)| {
+            let mut visit = |b: &Source| {
+                let [cx, cy, cz] = b.center;
                 let dx = i64::from(x - cx);
-                if dx * dx > best.0 {
+                if dx.abs() > best.0 {
                     return false;
                 }
                 let dy = i64::from(y - cy);
-                let rank = (dx * dx + dy * dy, i);
+                let dz = i64::from(z - cz);
+                let rank = ((dx * dx + dy * dy + dz * dz).isqrt(), b.order);
                 if rank < best {
                     best = rank;
-                    owner = Some((side, house));
+                    owner = Some((b.side, b.house));
                 }
                 true
             };

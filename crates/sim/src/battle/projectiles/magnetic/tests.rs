@@ -222,3 +222,54 @@ fn a_field_is_a_picture_and_leaves_the_stamps_alone() {
     assert_eq!(b.sync_stamp(), other.sync_stamp());
     assert_ne!((save, sync), (b.save_stamp(), b.sync_stamp()));
 }
+
+#[test]
+fn navigation_cannot_steer_a_magnetic_passenger_during_lift_or_drop() {
+    for campaign in [false, true] {
+        let mut b = field_battle();
+        b.set_campaign(campaign);
+        b.agents[1].spec.as_mut().unwrap().speed = 10;
+        b.agents[0].spec.as_mut().unwrap().damage = 5000;
+        assert!(b.configure_warhead(
+            1,
+            0,
+            crate::battle::WarheadEffects {
+                is_locomotor: true,
+                ..Default::default()
+            }
+        ));
+        b.configure_magnetic_motion(2, [500, 5, 14, 2, 5, 40, 150]);
+        b.attack(&[1], 2);
+        fire(&mut b);
+        b.tick();
+        assert!(b.holding_magnet(1, 2));
+        let redirect = |battle: &mut Battle| {
+            if campaign {
+                battle.script_move(SIDE_ENEMY, &[2], 9, 9);
+            } else {
+                battle.ai_move(&[2], 9, 9);
+            }
+        };
+        let mut crossed = false;
+        let mut dropping = false;
+        for step in 0..160 {
+            if step == 85 {
+                b.agents[0].order = Order::Idle;
+            }
+            redirect(&mut b);
+            b.tick();
+            let body = b.units[1];
+            assert_eq!(body.y, 2, "tick {step} campaign {campaign}");
+            crossed |= body.x < 6;
+            dropping |= b.magnet_released(1, 2);
+            if !b.is_magnet_lifted(2) {
+                break;
+            }
+        }
+        assert!(crossed && dropping);
+        assert_eq!(b.air_height(2), 0);
+        assert_eq!(b.agents[1].mobility, crate::battle::MOBILITY_LAND);
+        redirect(&mut b);
+        assert!(matches!(b.agents[1].order, Order::Move { .. }));
+    }
+}

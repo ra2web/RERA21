@@ -72,6 +72,10 @@ impl Flight {
                 stamp.word(active.into());
             }
             PadService::WaitForExit => stamp.word(3),
+            PadService::AirfieldRepair(due) => {
+                stamp.word(4);
+                stamp.word(due);
+            }
         }
         heading(stamp, self.course);
         heading(stamp, self.mount);
@@ -156,6 +160,8 @@ mod tests {
         let services = [
             PadService::Idle,
             PadService::Reload(10),
+            PadService::AirfieldRepair(10),
+            PadService::AirfieldRepair(11),
             PadService::Repair {
                 due: 10,
                 active: false,

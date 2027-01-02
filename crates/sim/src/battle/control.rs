@@ -878,6 +878,14 @@ impl Battle {
         }
     }
 
+    /// A reactor stores the original owner with the passenger. The controller
+    /// keeps its slot until the normal link sweep sees the completed boarding.
+    pub(super) fn restore_reactor_passenger(&mut self, id: u32) {
+        if let Some(&link) = self.control.links.iter().find(|link| link.target == id) {
+            self.restore_victim(link);
+        }
+    }
+
     /// Drop invalid links in reverse capture order. A change to a victim's
     /// house by another rule supersedes the recorded temporary owner.
     pub(super) fn release_lost_control(&mut self) {

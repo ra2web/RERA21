@@ -863,7 +863,7 @@ impl Battle {
         let penetrates = self.field.radiation.site_penetrates_bunker;
         for ui in 0..self.units.len() {
             let u = self.units[ui];
-            if u.hp <= 0
+            if !u.has_combat_position()
                 || u.kind == KIND_BASE
                 || self.agents[ui].mobility == MOBILITY_FLY
                 || self.air_target(ui)

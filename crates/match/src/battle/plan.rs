@@ -267,6 +267,7 @@ impl PlannedOrder {
                         | MemberAction::Occupy
                         | MemberAction::Infiltrate
                         | MemberAction::Repair
+                        | MemberAction::EnterFacility
                 )
             ),
         };

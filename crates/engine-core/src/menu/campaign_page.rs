@@ -137,6 +137,11 @@ impl Page {
                     .any(|(i, e)| starts[i].is_some() && e.entry.is_none())
             {
                 String::new()
+            } else if maps.ui.english_or(false) {
+                format!(
+                    "Missing campaign files. Select {} to play.",
+                    lib.profile().campaign_archives().join(", ")
+                )
             } else if lib.mod_active() {
                 "戰役地圖未安裝。請在「MOD 管理」檢查此 MOD 的戰役設定。".into()
             } else {
@@ -304,14 +309,35 @@ impl Page {
         }
         if self.levels {
             c.rect(14, 14, 604, 540, [0, 0, 0, 196]);
-            font::label(c, "選擇任務", 20, 21, 592, 18, true, INK);
+            font::label(
+                c,
+                maps.ui.text("選擇任務", "Select Mission"),
+                20,
+                21,
+                592,
+                18,
+                true,
+                INK,
+            );
             if self.count == 0 {
-                font::label(c, "目前沒有可用的戰役", 20, 195, 592, 23, true, INK);
+                font::label(
+                    c,
+                    maps.ui.text("目前沒有可用的戰役", "No campaigns available"),
+                    20,
+                    195,
+                    592,
+                    23,
+                    true,
+                    INK,
+                );
                 font::label(c, &self.missing_hint, 20, 242, 592, 15, true, INK);
                 if self.show_folder_hint {
                     font::label(
                         c,
-                        "若 game 與 maps 分開存放，請選擇包含這兩個資料夾的上層目錄。",
+                        maps.ui.text(
+                            "若 game 與 maps 分開存放，請選擇包含這兩個資料夾的上層目錄。",
+                            "Select the MIX files from both the game and maps folders.",
+                        ),
                         20,
                         274,
                         592,
@@ -322,7 +348,10 @@ impl Page {
                 }
                 font::label(
                     c,
-                    "已有基礎資源，仍可進行遭遇戰。",
+                    maps.ui.text(
+                        "已有基礎資源，仍可進行遭遇戰。",
+                        "You can still play Skirmish.",
+                    ),
                     20,
                     if self.show_folder_hint { 318 } else { 286 },
                     592,
@@ -346,10 +375,28 @@ impl Page {
                 font::label(c, &m.label, x + 6, y + 5, w - 12, 15, false, INK);
             }
             if self.offset > 0 {
-                font::label(c, "上一頁", 28, 484, 90, 16, true, INK)
+                font::label(
+                    c,
+                    maps.ui.text("上一頁", "Previous"),
+                    28,
+                    484,
+                    90,
+                    16,
+                    true,
+                    INK,
+                )
             }
             if self.offset + PAGE < self.count {
-                font::label(c, "下一頁", 516, 484, 90, 16, true, INK)
+                font::label(
+                    c,
+                    maps.ui.text("下一頁", "Next"),
+                    516,
+                    484,
+                    90,
+                    16,
+                    true,
+                    INK,
+                )
             }
         } else {
             // The artwork and its hover animation are independent of whether
@@ -415,7 +462,7 @@ impl Page {
         };
         font::label(
             c,
-            maps.caption("gui:difficulty", "困難度"),
+            maps.control("gui:difficulty", "困難度", "Difficulty"),
             x,
             label_y,
             130,
@@ -423,9 +470,14 @@ impl Page {
             false,
             INK,
         );
-        let label = maps.caption(
+        let label = maps.control(
             ["txt_easy", "txt_normal", "txt_hard"][n as usize],
-            difficulty.key(),
+            if maps.ui == crate::config::UiLanguage::Chinese {
+                ["簡單", "普通", "困難"][n as usize]
+            } else {
+                difficulty.key()
+            },
+            ["Easy", "Normal", "Hard"][n as usize],
         );
         font::label(
             c,

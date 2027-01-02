@@ -181,7 +181,7 @@ impl Battle {
                 continue;
             };
             let u = self.units[i];
-            if u.hp <= 0 || u.kind == KIND_BASE {
+            if !u.has_combat_position() || u.kind == KIND_BASE {
                 continue;
             }
             if u.side != SIDE_PLAYER && u.side != SIDE_ENEMY {
@@ -242,7 +242,7 @@ impl Battle {
     pub fn hunt_after_control(&mut self, id: u32) {
         let Some(i) = self.index_of(id) else { return };
         if !self.computer_controlled(i)
-            || self.units[i].hp <= 0
+            || !self.units[i].has_combat_position()
             || self.units[i].kind == KIND_BASE
             || self.agents[i].worker
             || !(self.agents[i].special.engineer || self.has_weapon(i))
@@ -372,7 +372,10 @@ impl Battle {
             return;
         }
         for ui in 0..self.units.len() {
-            if !self.agents[ui].hunting || self.parachuting_at(ui) {
+            if !self.agents[ui].hunting
+                || self.parachuting_at(ui)
+                || self.units[ui].in_parasite_limbo()
+            {
                 continue;
             }
             let landing = core::mem::take(&mut self.agents[ui].landing_search);
@@ -500,7 +503,7 @@ impl Battle {
         let region = self.search_region(ui);
         let mut best = None;
         for (ti, u) in self.units.iter().enumerate() {
-            if u.hp <= 0 || !self.combat_may_target(ui, ti) {
+            if !u.has_combat_position() || !self.combat_may_target(ui, ti) {
                 continue;
             }
             if !self.in_search_region(ti, region) {

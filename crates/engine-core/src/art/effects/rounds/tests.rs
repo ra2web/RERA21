@@ -636,30 +636,54 @@ fn batched_trail_ticks_are_emitted_once_and_stop_before_impact() {
     assert_eq!(ticks, [90_002, 90_004, 90_006]);
 }
 
+fn single_pixel_clip(name: &str, full_light: bool) -> Rc<Clip> {
+    use super::super::{Cel, Image, OnceCell, Palette};
+    let frame = Cel {
+        dx: 0,
+        dy: 0,
+        image: Image::new(1, 1, vec![80, 160, 240, 255]),
+    };
+    Rc::new(Clip {
+        running_frames: 0,
+        full_light,
+        above_fog: false,
+        name: name.to_owned(),
+        bounds: Vec::new(),
+        bytes: Vec::new(),
+        palette: Palette::parse(&[0; 768]).unwrap(),
+        first: 0,
+        rate: 900,
+        normalized: false,
+        opacity: Some(255),
+        frames: vec![OnceCell::from(Some(frame))],
+    })
+}
+
+#[test]
+fn elevated_animation_trails_sample_the_current_map_light_on_repaint() {
+    let lib = Library::empty(crate::library::ProfileId::Yuri);
+    let land = crate::terrain::test_terrain_with_map(8, 8, [0, 0, 8, 8], vec![(2, 2, 0, 13)]);
+    let at = (512., 600., 512.);
+    for (literal, red) in [(false, 40), (true, 80)] {
+        let mut art = Art::bare_beams_host();
+        art.effects.clips.insert(
+            "Trail".to_owned(),
+            Some(single_pixel_clip("Trail", literal)),
+        );
+        art.trail_particle(&lib, "Trail", at, 0, 1);
+        let mut view = View::unlit(&land, project(at), 0);
+        for (light, expected) in [(512, red), (1024, 80)] {
+            view.light = crate::lighting::FrameLight::test_ambient(light);
+            let mut canvas = Canvas::new();
+            art.paint_particles(&mut canvas, &view);
+            assert_eq!(canvas.pixels[(480 * canvas.w + 556) * 4], expected);
+        }
+    }
+}
+
 #[test]
 fn repaint_moves_with_the_camera_without_restarting_a_flash_or_advancing_a_shell() {
-    use super::super::{Cel, Image, OnceCell, Palette};
-    let clip = |name: &str| {
-        let frame = Cel {
-            dx: 0,
-            dy: 0,
-            image: Image::new(1, 1, vec![80, 160, 240, 255]),
-        };
-        Rc::new(Clip {
-            running_frames: 0,
-            full_light: true,
-            above_fog: false,
-            name: name.to_owned(),
-            bounds: Vec::new(),
-            bytes: Vec::new(),
-            palette: Palette::parse(&[0; 768]).unwrap(),
-            first: 0,
-            rate: 900,
-            normalized: false,
-            opacity: Some(255),
-            frames: vec![OnceCell::from(Some(frame))],
-        })
-    };
+    let clip = |name: &str| single_pixel_clip(name, true);
     let mut art = Art::bare_beams_host();
     art.enable_effect_report();
     let mut shell = flight(6.0);

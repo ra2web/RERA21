@@ -198,6 +198,7 @@ pub(crate) enum TargetPrompt {
 /// Right-side HUD with pause / menu overlays and production controls.
 #[derive(Default)]
 pub struct Hud {
+    ui: crate::config::UiLanguage,
     touch: Option<Box<touch::Sidebar>>,
     touch_style: std::cell::OnceCell<Box<TouchStyle>>,
     viewport: Viewport,
@@ -832,7 +833,7 @@ impl Hud {
                     pause_box.3,
                     HitKind::Options,
                     "",
-                    self.panel_text("tip:optionsbutton", "选项"),
+                    self.panel_text("tip:optionsbutton", self.ui.text("选项", "Options")),
                 ));
             }
 
@@ -863,7 +864,8 @@ impl Hud {
                 let (kind, title) = if self.tabs.has_items(i) {
                     (HitKind::Tab(i), Cow::Borrowed(self.tab_title(i)))
                 } else {
-                    let disabled = self.panel_text("tip:disabled", "不可用");
+                    let disabled =
+                        self.panel_text("tip:disabled", self.ui.text("不可用", "Unavailable"));
                     let title = format!("{}\n({disabled})", self.tab_title(i));
                     (HitKind::Consume, Cow::Owned(title))
                 };
@@ -1470,7 +1472,7 @@ impl Hud {
             OPT_FALLBACK_H,
             HitKind::Options,
             "",
-            self.panel_text("tip:optionsbutton", "选项"),
+            self.panel_text("tip:optionsbutton", self.ui.text("选项", "Options")),
         ));
         self.push_hit(HitRegion {
             x: self.viewport.sidebar_x,
@@ -1609,17 +1611,21 @@ impl Hud {
             if let Some(seat) = hint {
                 use std::fmt::Write;
                 let relation = if seat.number == 1 {
-                    "我方"
+                    self.ui.text("我方", "You")
                 } else if seat.friendly {
-                    "盟友"
+                    self.ui.text("盟友", "Ally")
                 } else {
-                    "敵方"
+                    self.ui.text("敵方", "Enemy")
                 };
                 let country =
                     crate::menu::country_name(&a.rules_ini, &a.csf, usize::from(seat.country));
                 write!(self.tip, "\n{}  #{:03}  {}", relation, seat.number, country).unwrap();
                 if seat.team != 0 {
-                    write!(self.tip, "  第 {} 隊", seat.team).unwrap();
+                    if self.ui.english_or(false) {
+                        write!(self.tip, "  Team {}", seat.team).unwrap();
+                    } else {
+                        write!(self.tip, "  第 {} 隊", seat.team).unwrap();
+                    }
                 }
             }
         }
@@ -1989,10 +1995,10 @@ impl Hud {
 
     fn tab_title(&self, tab: u8) -> &str {
         match tab {
-            TAB_STRUCTURES => self.panel_text("tip:tab1", "建筑"),
-            TAB_DEFENSE => self.panel_text("tip:tab2", "防御"),
-            TAB_INFANTRY => self.panel_text("tip:tab3", "步兵"),
-            _ => self.panel_text("tip:tab4", "载具"),
+            TAB_STRUCTURES => self.panel_text("tip:tab1", self.ui.text("建筑", "Structures")),
+            TAB_DEFENSE => self.panel_text("tip:tab2", self.ui.text("防御", "Defense")),
+            TAB_INFANTRY => self.panel_text("tip:tab3", self.ui.text("步兵", "Infantry")),
+            _ => self.panel_text("tip:tab4", self.ui.text("载具", "Vehicles")),
         }
     }
 
@@ -2184,9 +2190,15 @@ impl Hud {
             return;
         };
         let title = match kind {
+            StructureReadout::Primary if self.ui == crate::config::UiLanguage::English => {
+                if fw == 1 { "Pri" } else { "Primary" }
+            }
             StructureReadout::Primary => {
                 let key = if fw == 1 { "txt_pri" } else { "txt_primary" };
-                assets.csf.get(key).map_or("主要", String::as_str)
+                assets
+                    .csf
+                    .get(key)
+                    .map_or(self.ui.text("主要", "Primary"), String::as_str)
             }
             StructureReadout::Grid => {
                 if self
@@ -2550,7 +2562,8 @@ impl Hud {
             let hit = if enabled {
                 region(x0, y, w, h, kind, "", title)
             } else {
-                let disabled = self.panel_text("tip:disabled", "不可用");
+                let disabled =
+                    self.panel_text("tip:disabled", self.ui.text("不可用", "Unavailable"));
                 region(
                     x0,
                     y,

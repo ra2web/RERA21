@@ -42,7 +42,15 @@ impl PlacementOrder {
         req.placement_order.clear();
         req.placement_order.reserve(self.0.len());
         req.unplaced_reports.clear();
+        // Both lists follow source order. Invisible rows share the preceding
+        // actor's visit and retain their own relative order within that gap.
+        let mut hidden = req.hidden_sites.iter_mut().peekable();
         for (slot, object) in self.0.into_iter().enumerate() {
+            if object.section == STRUCTURE_SECTION
+                && let Some(site) = hidden.next_if(|s| s.source_row == object.row)
+            {
+                site.visit = req.placement_order.len() as u64;
+            }
             if let Some(item) = object.placement {
                 req.placement_order.push(item);
             } else {
@@ -368,7 +376,10 @@ where
     let mut sticky = Vec::new();
     let mut harvesting = Vec::new();
     let mut infantry_spots = Vec::new();
+    // Spot infantry may share a cell up to INFANTRY_PER_CELL. High-deck
+    // traffic is tracked apart from the ground / low-bridge layer.
     let mut ground_groups = HashMap::<(i32, i32), (u8, usize)>::new();
+    let mut deck_groups = HashMap::<(i32, i32), (u8, usize)>::new();
     let mut facings: HashMap<u32, u8> = HashMap::new();
     let mut next_id: u32 = 1;
 
@@ -400,13 +411,18 @@ where
             .copied()
             .filter(|&high| mobile && place_mode != MOBILITY_WATER && (!high || c.on_bridge));
         let in_bounds = (0..width).contains(&c.rx) && (0..height).contains(&c.ry);
-        let ground_infantry = !is_air
+        let high_deck = deck == Some(true);
+        let spot_infantry = !is_air
             && c.kind == KIND_INFANTRY
-            && deck.is_none()
             && c.infantry_spot.is_some()
             && rules.is_some_and(|r| r.contains_key(&c.type_id));
-        let shared = ground_infantry
-            && ground_groups.get(&anchor).is_some_and(|&(side, count)| {
+        let groups = if high_deck {
+            &deck_groups
+        } else {
+            &ground_groups
+        };
+        let shared = spot_infantry
+            && groups.get(&anchor).is_some_and(|&(side, count)| {
                 side == c.side && count < rera21_match::battle::OpeningBudget::INFANTRY_PER_CELL
             });
         // A skirmish has no scripted reinforcements to relocate. Invalid
@@ -484,7 +500,7 @@ where
         if deck.is_some() {
             bridge_units.push(next_id);
         }
-        if deck == Some(true) {
+        if high_deck {
             occupied_deck.insert((px, py));
         } else if is_air {
             occupied_air.insert((px, py));
@@ -493,9 +509,14 @@ where
             claim_cells(occupied, px, py, fw - i32::from(bib), fh);
         } else {
             occupied.insert((px, py));
-            if ground_infantry {
-                ground_groups.entry((px, py)).or_insert((c.side, 0)).1 += 1;
-            }
+        }
+        if spot_infantry {
+            let groups = if high_deck {
+                &mut deck_groups
+            } else {
+                &mut ground_groups
+            };
+            groups.entry((px, py)).or_insert((c.side, 0)).1 += 1;
         }
 
         let id = next_id;

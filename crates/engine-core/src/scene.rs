@@ -305,7 +305,7 @@ pub(crate) fn draw(
     // are still pending, so they occlude individual trail pixels naturally.
     decor.paint_crates(c, view);
     art.paint_wakes(c, view, &decks.scenery);
-    art.paint_surface_trails(c, land, cam, snap.tick);
+    art.paint_surface_trails(c, view);
     art.paint_voxel_rounds(c, lib, view, fog.visible_rows(), true);
     art.paint_ground_effects(c, view);
     if let BattleResponse::State {
@@ -363,7 +363,7 @@ pub(crate) fn draw(
     }
     // At takeoff the exhaust covers the foot of the emerging rocket.
     art.paint_voxel_rounds(c, lib, view, fog.visible_rows(), false);
-    art.paint_particles(c, land, cam, snap.tick);
+    art.paint_particles(c, view);
     art.paint_rounds(c, view);
     // The thrown pieces are obscured by the hull blast until they clear it.
     art.paint_debris(c, lib, cam, false);

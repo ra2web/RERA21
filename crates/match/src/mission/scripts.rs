@@ -326,6 +326,8 @@ struct Group {
     /// The reinforcement manifest holds the members until touchdown. Its
     /// team can already run script lines that do not require a field body.
     in_transit: bool,
+    /// Positions of released guards count before they join the ground roster.
+    guard_drops: Vec<u32>,
     /// Carriers snapshotted when unload (8) begins.
     snap_carriers: Vec<u32>,
     /// Cabin members snapshotted when unload (8) begins.
@@ -369,6 +371,7 @@ impl Group {
         self.members.retain(|&m| m != id);
         self.join_order.retain(|&m| m != id);
         self.deploy_retry.retain(|&m| m != id);
+        self.guard_drops.retain(|&m| m != id);
     }
 
     /// A grip can reject a route at dispatch or erase it in transit. Only
@@ -499,7 +502,6 @@ impl Teams {
             if let Some(q) = self.quarry.get_mut(usize::from(t.index)) {
                 *q = Quarry {
                     harvester: t.harvester,
-                    aircraft: t.wing.is_some() || t.mobility == rera21_sim::battle::MOBILITY_FLY,
                     factory: !t.factory.is_empty(),
                     armed: t.primary.is_some() || t.secondary.is_some(),
                     power: t.power > 0,
@@ -674,6 +676,7 @@ impl Teams {
                 done: false,
                 preload: false,
                 in_transit: false,
+                guard_drops: Vec::new(),
                 snap_carriers: Vec::new(),
                 snap_passengers: Vec::new(),
                 deploy_retry: Vec::new(),
@@ -1178,14 +1181,20 @@ impl Teams {
             self.pending_tags.push((group, id, spec.idx));
         }
         // A guard or mission assignment has no waypoint of its own. Its
-        // landing order is fixed at release, independently of the team clock.
-        if let Some(g) = self.groups.get(&group)
+        // initial destination is chosen on release. Timed guards continue
+        // gathering after touchdown.
+        if let Some(g) = self.groups.get_mut(&group)
             && g.in_transit
             && !g.done
             && let Some(line) = self.scripts[g.script].actions.get(g.index)
             && matches!(line.kind, ACT_GUARD | ACT_ASSIGN_MISSION)
         {
             battle.script_drop_rally(g.side, id, released, self.stray);
+            if line.kind == ACT_GUARD
+                && matches!(g.phase, Phase::Guarding { end_tick } if battle.tick_count() < end_tick)
+            {
+                g.guard_drops.push(id);
+            }
         }
     }
 
@@ -1797,12 +1806,19 @@ impl Teams {
             Phase::Guarding { end_tick } => {
                 if let Some(g) = self.groups.get(&group_id) {
                     battle.maintain_script_guard(side, g.arrivals(), self.stray);
+                    if battle.tick_count() < end_tick
+                        && !g.guard_drops.is_empty()
+                        && !g.members.is_empty()
+                    {
+                        battle.maintain_drop_guard(side, &g.guard_drops, &g.members, self.stray);
+                    }
                 }
                 // Expiry marks the line complete. Fetching another line is
                 // a distinct visit, with no new countdown on the successor.
                 if battle.tick_count() >= end_tick
                     && let Some(g) = self.groups.get_mut(&group_id)
                 {
+                    g.guard_drops.clear();
                     g.phase = Phase::JumpPending {
                         index: index.saturating_add(1),
                     };
@@ -3246,6 +3262,7 @@ impl Teams {
                 done: false,
                 preload: false,
                 in_transit: false,
+                guard_drops: Vec::new(),
                 snap_carriers: Vec::new(),
                 snap_passengers: Vec::new(),
                 deploy_retry: Vec::new(),
@@ -3350,7 +3367,7 @@ impl Teams {
 fn find_nearest_occupiable(battle: &Battle, unit_id: u32) -> Option<u32> {
     let units = battle.units();
     let ui = units.binary_search_by_key(&unit_id, |u| u.id).ok()?;
-    if units[ui].hp <= 0 {
+    if !units[ui].has_combat_position() {
         return None;
     }
     let origin = rescue_center(battle, &units[ui]);
@@ -3492,7 +3509,7 @@ fn target_alive(battle: &Battle, id: u32) -> bool {
     let units = battle.units();
     units
         .binary_search_by_key(&id, |u| u.id)
-        .is_ok_and(|i| units[i].hp > 0)
+        .is_ok_and(|i| units[i].has_combat_position())
 }
 
 /// Static target properties are indexed once by the final type catalog.
@@ -3500,7 +3517,6 @@ fn target_alive(battle: &Battle, id: u32) -> bool {
 #[derive(Default, Clone, Copy)]
 struct Quarry {
     harvester: bool,
-    aircraft: bool,
     factory: bool,
     armed: bool,
     power: bool,
@@ -3526,7 +3542,9 @@ impl Teams {
                 2 => u.kind == KIND_BASE,
                 3 => u.kind == KIND_TANK && profile.harvester,
                 4 => u.kind == KIND_INFANTRY,
-                5 => u.kind == KIND_TANK && !profile.aircraft,
+                // The vehicle roster includes parked aircraft and wing hosts.
+                // Jumpjets are filtered by their altitude in the team search.
+                5 => u.kind == KIND_TANK && !battle.aircraft_airborne(u.id),
                 6 => u.kind == KIND_BASE && profile.factory,
                 7 => {
                     u.kind == KIND_BASE
@@ -3558,7 +3576,7 @@ pub(super) fn team_leader(battle: &Battle, members: &[u32]) -> Option<(u32, i32,
             continue;
         }
         if let Ok(i) = units.binary_search_by_key(&id, |u| u.id)
-            && units[i].hp > 0
+            && units[i].has_combat_position()
         {
             return Some((id, units[i].x, units[i].y));
         }

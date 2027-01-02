@@ -1,27 +1,25 @@
 //! Resolve the line of fire before committing a shot. Range and pursuit
 //! share this decision, so a blocked weapon can seek a clear firing cell.
-use super::{Ballistics, Battle};
+use super::{Ballistics, Battle, lead};
+use crate::battle::KIND_BASE;
 use crate::map::terrain::{Cell, Grid};
 
 fn walls_obstruct(origin: &Cell, target: Option<&Cell>) -> bool {
     target.is_some_and(|cell| cell.z >= origin.z)
 }
 
-// Both pursuit and impact sample the same ray between cell centres.
-// Rounding each step towards the firing cell misses walls on shallow diagonals.
-fn intermediate_cells(ax: i32, ay: i32, tx: i32, ty: i32) -> impl Iterator<Item = (i32, i32)> {
+/// Cells between the shooter and the target, one sample for each cell of the
+/// longer axis. Both points are exact positions in leptons: a soldier in a
+/// corner of a cell can see past the end of a wall that hides the target from
+/// the other corners. This decides whether a unit may fire.
+fn intermediate_cells(from: [i32; 3], to: [i32; 3]) -> impl Iterator<Item = [i32; 2]> {
+    let ([ax, ay], [tx, ty]) = (lead::cell(from), lead::cell(to));
     let steps = (tx - ax).abs().max((ty - ay).abs()).max(1);
-    let dx = (tx - ax) * 256 / steps;
-    let dy = (ty - ay) * 256 / steps;
-    (1..steps).map(move |i| {
-        (
-            ax + (128 + i * dx).div_euclid(256),
-            ay + (128 + i * dy).div_euclid(256),
-        )
-    })
+    let (dx, dy) = ((to[0] - from[0]) / steps, (to[1] - from[1]) / steps);
+    (1..steps).map(move |i| lead::cell([from[0] + i * dx, from[1] + i * dy, 0]))
 }
 
-fn living_wall(grid: &Grid, x: i32, y: i32) -> bool {
+fn living_wall(grid: &Grid, [x, y]: [i32; 2]) -> bool {
     grid.get(x, y)
         .is_some_and(|cell| cell.wall && cell.wall_hp > 0)
 }
@@ -31,8 +29,8 @@ impl Battle {
         if !gun.subject_to_cliffs && !gun.subject_to_walls {
             return true;
         }
-        let a = self.units[ai];
-        self.clear_from(a.x, a.y, self.unit_on_bridge(a.id), ti, gun)
+        let from = self.weapon_origin(ai, gun.cell_rangefinding);
+        self.clear_from(ai, from, self.unit_on_bridge(self.units[ai].id), ti, gun)
     }
 
     /// A walking sentry can notice a unit within range on the roadway
@@ -111,7 +109,7 @@ impl Battle {
                     &self.elevation,
                 )
                 || !self.ground_edge_ok(from, to, self.agents[ai].mobility, a.id)
-                || !self.clear_from(x, y, upper, ti, gun)
+                || !self.clear_from(ai, origin, upper, ti, gun)
             {
                 continue;
             }
@@ -137,70 +135,99 @@ impl Battle {
         let m = &a.motion;
         gun.subject_to_cliffs
             && !self.clear_from(
-                i32::from(m.from_x),
-                i32::from(m.from_y),
+                ai,
+                [i32::from(m.from_x) * 256, i32::from(m.from_y) * 256, 0],
                 m.from_bridge,
                 ti,
                 gun,
             )
     }
 
+    /// Whether `ai` could hit `ti` from the point `from`. Height does not matter here.
     pub(in crate::battle) fn clear_from(
         &self,
-        ax: i32,
-        ay: i32,
+        ai: usize,
+        from: [i32; 3],
         deck: bool,
         ti: usize,
         gun: Ballistics,
     ) -> bool {
-        let t = self.units[ti];
-        self.clear_to_layer(ax, ay, deck, (t.x, t.y, self.unit_on_bridge(t.id)), gun)
+        let to = self.shot_target(ai, ti);
+        self.clear_to_layer(
+            from,
+            deck,
+            (to, self.unit_on_bridge(self.units[ti].id)),
+            gun,
+        )
     }
 
     pub(in crate::battle) fn clear_to_cell(
         &self,
-        ax: i32,
-        ay: i32,
+        from: [i32; 3],
         deck: bool,
         (tx, ty): (i32, i32),
         gun: Ballistics,
     ) -> bool {
-        self.clear_to_layer(ax, ay, deck, (tx, ty, true), gun)
+        self.clear_to_layer(from, deck, ([tx * 256, ty * 256, 0], true), gun)
     }
 
-    /// A downhill shot clears intervening walls. The destination itself
-    /// can still be a wall selected by a ground attack.
-    pub(super) fn first_wall_on_path(
+    /// End of the line of fire: the centre of a building, or the exact
+    /// position of any other unit.
+    pub(super) fn shot_target(&self, ai: usize, ti: usize) -> [i32; 3] {
+        if self.units[ti].kind == KIND_BASE {
+            self.object_center_256(ti)
+        } else {
+            self.fire_target_position(ai, ti)
+        }
+    }
+
+    /// The wall that a round hits. An invisible round has no `pace`: it is at
+    /// its target at once, so nothing on the way can stop it. Any other round
+    /// meets the first wall on its line, step by step. It can touch a corner
+    /// that the check before the shot does not see. A downhill shot clears the
+    /// walls on the way. The target itself can be a wall.
+    pub(super) fn wall_contact(
         &self,
-        ax: i32,
-        ay: i32,
-        tx: i32,
-        ty: i32,
-    ) -> Option<(i32, i32)> {
+        from: [i32; 3],
+        to: [i32; 3],
+        pace: Option<u16>,
+    ) -> Option<[i32; 2]> {
         let grid = self.terrain_grid()?;
-        if (ax, ay) == (tx, ty) {
+        let (a, t) = (lead::cell(from), lead::cell(to));
+        if a == t {
             return None;
         }
-        if walls_obstruct(grid.get(ax, ay)?, grid.get(tx, ty))
-            && let Some(hit) =
-                intermediate_cells(ax, ay, tx, ty).find(|&(x, y)| living_wall(grid, x, y))
+        if let Some(pace) = pace
+            && walls_obstruct(grid.get(a[0], a[1])?, grid.get(t[0], t[1]))
         {
-            return Some(hit);
+            let (dx, dy) = (i64::from(to[0] - from[0]), i64::from(to[1] - from[1]));
+            let length = (dx * dx + dy * dy).unsigned_abs().isqrt() as i64;
+            let steps = (length / i64::from(pace.max(1))).max(1);
+            let hit = (1..steps)
+                .map(|i| {
+                    let along = |d: i64| (d * i).div_euclid(steps) as i32;
+                    lead::cell([from[0] + along(dx), from[1] + along(dy), 0])
+                })
+                .find(|&cell| living_wall(grid, cell));
+            if hit.is_some() {
+                return hit;
+            }
         }
-        living_wall(grid, tx, ty).then_some((tx, ty))
+        living_wall(grid, t).then_some(t)
     }
 
     fn clear_to_layer(
         &self,
-        ax: i32,
-        ay: i32,
+        from: [i32; 3],
         deck: bool,
-        (tx, ty, target_deck): (i32, i32, bool),
+        (to, target_deck): ([i32; 3], bool),
         gun: Ballistics,
     ) -> bool {
         let Some(grid) = self.terrain_grid() else {
             return true;
         };
+        let ([ax, ay], target) = (lead::cell(from), lead::cell(to));
+        let [tx, ty] = target;
         let Some(origin) = grid.get(ax, ay) else {
             return true;
         };
@@ -217,7 +244,7 @@ impl Battle {
         let source = origin.height(deck);
         let walls = gun.subject_to_walls && walls_obstruct(origin, grid.get(tx, ty));
         let mut last = source;
-        for (x, y) in intermediate_cells(ax, ay, tx, ty) {
+        for [x, y] in intermediate_cells(from, to) {
             let Some(cell) = grid.get(x, y) else { continue };
             if gun.subject_to_cliffs {
                 let anchor = cell.is_high_bridge()
@@ -230,7 +257,13 @@ impl Battle {
                 }
                 last = level;
             }
-            if walls && cell.wall && cell.wall_hp > 0 && !gun.wall && !gun.wall_absolute {
+            if walls
+                && [x, y] != target
+                && cell.wall
+                && cell.wall_hp > 0
+                && !gun.wall
+                && !gun.wall_absolute
+            {
                 return false;
             }
         }

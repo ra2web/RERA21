@@ -497,3 +497,63 @@ fn suspended_visibility_blocks_drawing() {
     };
     assert!(!visibility.drawable());
 }
+
+#[test]
+fn winit_input_conversions_match_tactum() {
+    let key = tactum::PhysicalKey::from_hid_usage(0x04).expect("KeyA");
+    assert_eq!(physical_key_to_winit(key), Some(KeyCode::KeyA));
+    assert_eq!(
+        physical_key_to_winit(tactum::PhysicalKey::ArrowRight),
+        Some(KeyCode::ArrowRight)
+    );
+    assert_eq!(
+        modifiers_to_winit(tactum::Modifiers::empty()),
+        ModifiersState::empty()
+    );
+    let all = modifiers_to_winit(tactum::Modifiers::from_bits(0b1111));
+    assert!(all.shift_key());
+    assert!(all.control_key());
+    assert!(all.alt_key());
+    assert!(all.super_key());
+}
+
+#[test]
+fn host_input_queue_preserves_fifo_order() {
+    use crate::host_hooks::{
+        HostEvent, HostInputEvent, MouseButton, PointerKind, push_host_input, take_host_inputs,
+    };
+    let _ = take_host_inputs();
+    let e1 = HostInputEvent::CursorMoved {
+        x: 10.0,
+        y: 20.0,
+        kind: PointerKind::Unknown,
+    };
+    let e2 = HostInputEvent::MouseButton {
+        button: MouseButton::Right,
+        pressed: true,
+        kind: PointerKind::Unknown,
+    };
+    let e3 = HostInputEvent::Key {
+        hid_usage: 0x29,
+        pressed: true,
+        repeat: false,
+    };
+    let e4 = HostInputEvent::PointerDelta { dx: 4.5, dy: -3.0 };
+    let e5 = HostInputEvent::PointerLockChanged { locked: true };
+    let events = [
+        HostEvent::HardwareChanged(true),
+        e1.into(),
+        e2.into(),
+        HostEvent::CancelPointer,
+        e3.into(),
+        HostEvent::CancelKeys,
+        e4.into(),
+        e5.into(),
+        HostEvent::HardwareChanged(false),
+    ];
+    for event in events {
+        push_host_input(event);
+    }
+    assert_eq!(take_host_inputs(), events);
+    assert!(take_host_inputs().is_empty());
+}

@@ -386,13 +386,120 @@ fn repair_pad_debits_the_aircraft_house_and_stops_when_funds_run_out() {
 }
 
 #[test]
-fn landing_at_a_reload_only_pad_never_bills_or_launches() {
+fn a_reload_only_pad_fills_the_magazine_then_repairs_without_launching() {
     let mut b = landed_fighter(false, 128, 100);
-    for _ in 0..120 {
+    let craft = b.airfield.aircraft.get_mut(&2).unwrap();
+    craft.rule.ammo = 2;
+    let mut payments = vec![];
+    for age in 1..=60 {
+        let before = b.credits();
         b.tick();
+        assert_eq!(b.aircraft_ammo(2), Some(((age / 6).min(2), 2)));
         assert_eq!(b.air_height(2), 0);
         assert!(b.facility_cues().is_empty());
+        assert!(b.airfield_slot_reserved(1, 0));
+        if before != b.credits() {
+            payments.push((age, b.units[1].hp, b.credits()));
+        }
     }
+    assert_eq!(payments, [(19, 136, 91), (25, 144, 82), (31, 150, 73)]);
+    assert_eq!(b.airfield.aircraft[&2].state.service, PadService::Idle);
+}
+
+#[test]
+fn a_damaged_fighter_returning_with_full_ammo_still_waits_for_the_reload_cycle() {
+    let mut b = battle(6);
+    b.set_economy(100);
+    b.abilities.rows[0].dock.bind(false, true, 14, 8, 150, true);
+    b.abilities.rows[1].veteran.cost = 1200;
+    b.units[1].hp = 128;
+    assert_eq!(b.order_move(&[2], 19, 12, false), 1);
+    assert!(fly_home(&mut b).is_empty());
+    for _ in 0..12 {
+        b.tick();
+        assert_eq!(b.aircraft_ammo(2), Some((1, 1)));
+        assert_eq!((b.units[1].hp, b.credits()), (128, 100));
+    }
+    b.tick();
+    assert_eq!((b.units[1].hp, b.credits()), (136, 91));
+}
+
+#[test]
+fn airfield_repairs_charge_the_current_house_only_on_funded_reload_visits() {
+    let mut b = landed_fighter(false, 128, 100);
+    b.set_campaign(true);
+    b.configure_mission_houses(Some(10), []);
+    for id in [1, 2] {
+        b.assign_mission_house(id, 20);
+    }
+    let mut balance = 8;
+    let mut charges = vec![];
+    for age in 1..=27 {
+        if age == 14 {
+            balance += 1;
+        }
+        if age == 20 {
+            for id in [1, 2] {
+                b.assign_mission_house(id, 10);
+            }
+        }
+        b.tick_with_accounts(&|_, _, _| true, |_| {
+            |account, cost| {
+                assert_eq!(account, crate::battle::RepairAccount::CampaignHouse(20));
+                charges.push((age, cost));
+                if balance < cost {
+                    return false;
+                }
+                balance -= cost;
+                true
+            }
+        });
+        let expected = match age {
+            ..19 => (128, 100),
+            19..25 => (136, 100),
+            _ => (144, 91),
+        };
+        assert_eq!((b.units[1].hp, b.credits()), expected);
+    }
+    assert_eq!(charges, [(13, 9), (19, 9)]);
+    assert_eq!(balance, 0);
+}
+
+#[test]
+fn airfield_repairs_require_a_live_contact_at_the_time_of_payment() {
+    for launch in [false, true] {
+        let mut b = landed_fighter(false, 128, 100);
+        for _ in 0..12 {
+            b.tick();
+        }
+        if launch {
+            b.attack(&[2], 3);
+        } else {
+            b.set_campaign(true);
+            b.configure_mission_houses(Some(10), []);
+            b.assign_mission_house(1, 20);
+            b.assign_mission_house(2, 10);
+        }
+        for _ in 0..10 {
+            b.tick();
+            assert_eq!((b.units[1].hp, b.credits()), (128, 100));
+            assert_eq!(b.airfield.aircraft[&2].state.service, PadService::Idle);
+            assert!(!b.airfield_slot_reserved(1, 0));
+        }
+    }
+}
+
+#[test]
+fn a_placed_aircraft_can_reload_but_cannot_buy_repairs_without_a_contact() {
+    let mut b = battle(6);
+    b.set_economy(100);
+    b.abilities.rows[0].dock.bind(false, true, 14, 8, 150, true);
+    b.units[1].hp = 128;
+    b.airfield.aircraft.get_mut(&2).unwrap().state.ammo = 0;
+    for _ in 0..30 {
+        b.tick();
+    }
+    assert!(!b.airfield_slot_reserved(1, 0));
     assert_eq!(b.aircraft_ammo(2), Some((1, 1)));
     assert_eq!((b.units[1].hp, b.credits()), (128, 100));
 }

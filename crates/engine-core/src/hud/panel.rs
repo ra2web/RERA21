@@ -72,6 +72,8 @@ pub(crate) enum PanelCommand {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Button {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    BrowserFullscreen,
     Resume,
     RosterPage(bool),
     Back,
@@ -122,6 +124,8 @@ impl Rail {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+const BROWSER_FULLSCREEN: Rail = Rail::row(5, "", "Fullscreen", Some(Button::BrowserFullscreen));
 const RESUME: Rail = Rail::row(
     -1,
     "gui:resumemission",
@@ -267,6 +271,8 @@ struct Roster {
 }
 pub(super) struct Panel {
     layout: Layout,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    browser_fullscreen: Option<bool>,
     pub(super) page: PanelPage,
     pressed: Option<Button>,
     keyboard: keyboard::Keys,
@@ -289,6 +295,8 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            browser_fullscreen: None,
             page: PanelPage::Options,
             pressed: None,
             keyboard: Default::default(),
@@ -305,7 +313,7 @@ impl Default for Panel {
             scroll: 3,
             lines: true,
             tooltips: true,
-            show_hidden: false,
+            show_hidden: true,
         }
     }
 }
@@ -415,8 +423,8 @@ impl Panel {
         Some(PanelCommand::None)
     }
 
-    fn rail(&self) -> &'static [Rail] {
-        match self.page {
+    fn rail(&self) -> impl Iterator<Item = &'static Rail> {
+        let rows = match self.page {
             PanelPage::Options => OPTIONS,
             PanelPage::Keyboard | PanelPage::Sound => BACK,
             PanelPage::Files(mode) => files::rail(mode),
@@ -425,6 +433,13 @@ impl Panel {
             PanelPage::Abort if self.campaign => CAMPAIGN_ABORT,
             PanelPage::Abort => ABORT,
         }
+        .iter();
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let rows = rows.chain(
+            (self.page == PanelPage::Options && self.browser_fullscreen.is_some())
+                .then_some(&BROWSER_FULLSCREEN),
+        );
+        rows
     }
     fn hit(&self, xy: (i32, i32)) -> Option<Button> {
         if let Some(prompt) = &self.prompt {
@@ -460,7 +475,6 @@ impl Panel {
             return Some(Button::Key(key));
         }
         self.rail()
-            .iter()
             .find(|row| point_in_box(xy, self.layout.rail(**row)))
             .and_then(|r| self.active(*r))
     }
@@ -515,6 +529,9 @@ impl Panel {
     }
     fn activate(&mut self, action: Button, x: i32, now: Instant) -> PanelCommand {
         match action {
+            // The DOM handles the privileged operation on the trusted release.
+            #[cfg(any(test, target_arch = "wasm32"))]
+            Button::BrowserFullscreen => return PanelCommand::Click,
             Button::Resume => return PanelCommand::Resume,
             Button::RosterPage(up) => self.roster_wheel(up),
             Button::Leave => return PanelCommand::Leave,
@@ -588,6 +605,10 @@ impl Hud {
 
     pub(crate) fn configure_panel(&mut self, lib: &Library, cfg: &Config, title: Option<&str>) {
         self.ensure_assets(lib);
+        if self.ui != cfg.lobby_launch.ui {
+            self.ui = cfg.lobby_launch.ui;
+            self.invalidate_touch_style();
+        }
         let mut panel = Panel {
             campaign: cfg.campaign,
             local_name: lib.local_player_name().to_owned(),
@@ -600,7 +621,9 @@ impl Hud {
             {
                 panel.scroll = 6 - rate.min(6);
             }
-            panel.show_hidden = crate::art::flag_yes(ini.get("Options", "ShowHidden"));
+            if let Some(enabled) = Library::show_hidden_setting(&ini) {
+                panel.show_hidden = enabled;
+            }
             panel.tooltips = ini.get("Options", "ToolTips").is_none_or(|s| {
                 !matches!(
                     s.trim().to_ascii_lowercase().as_str(),
@@ -667,6 +690,14 @@ impl Hud {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(fallback)
     }
+    fn control_label<'a>(&'a self, key: &str, english: &'a str) -> &'a str {
+        if self.ui.english_or(false) {
+            english
+        } else {
+            self.panel_text(key, english)
+        }
+    }
+
     pub(crate) fn lobby_seat_number(&self, side: u8) -> Option<usize> {
         self.panel
             .seat(side)
@@ -686,9 +717,9 @@ impl Hud {
     }
     pub(super) fn briefing_tip(&self) -> &str {
         if self.panel.campaign {
-            self.panel_text("tip:briefingbutton", "简报")
+            self.panel_text("tip:briefingbutton", self.ui.text("简报", "Briefing"))
         } else {
-            self.panel_text("tip:diplomacybutton", "外交")
+            self.panel_text("tip:diplomacybutton", self.ui.text("外交", "Diplomacy"))
         }
     }
     pub(crate) fn briefing_page(&self) -> PanelPage {
@@ -760,6 +791,36 @@ impl Hud {
     pub(crate) fn cancel_panel_press(&mut self) {
         self.panel.pressed = None;
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn set_browser_fullscreen(&mut self, state: Option<bool>) {
+        self.panel.browser_fullscreen = state;
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn browser_fullscreen_rect(&self) -> Option<Rect> {
+        if !self.menu || self.panel.prompt.is_some() {
+            return None;
+        }
+        let item = self
+            .panel
+            .rail()
+            .find(|r| r.button == Some(Button::BrowserFullscreen))?;
+        let layout = self.panel.layout;
+        Some(layout.screen_rect(layout.rail(*item)))
+    }
+
+    fn rail_label(&self, item: &Rail) -> &str {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if item.button == Some(Button::BrowserFullscreen) {
+            return if self.panel.browser_fullscreen == Some(true) {
+                self.ui.text("退出全屏", "Exit Fullscreen")
+            } else {
+                self.ui.text("全屏", "Fullscreen")
+            };
+        }
+        self.control_label(item.key, item.label)
+    }
+
     pub(crate) fn panel_pointer(
         &mut self,
         action: &str,
@@ -846,7 +907,7 @@ impl Hud {
         ] {
             font::label(
                 c,
-                self.panel_text(k, f),
+                self.control_label(k, f),
                 x,
                 header_y,
                 if numbered && k == "gui:allies" {
@@ -1069,7 +1130,7 @@ impl Hud {
             let color = if enabled { INK } else { DISABLED };
             font::label(
                 c,
-                self.panel_text(item.key, item.label),
+                self.rail_label(item),
                 x + 1,
                 y + 5 + i32::from(pressed),
                 w - 2,
@@ -1097,7 +1158,7 @@ impl Hud {
             PanelPage::Sound => self.panel.sound.draw(c, self, gfx, hover),
             PanelPage::Abort => font::label(
                 c,
-                self.panel_text("gui:askabortmission", "Abort mission?"),
+                self.control_label("gui:askabortmission", "Abort mission?"),
                 left + 116,
                 451,
                 width - 232,
@@ -1119,7 +1180,7 @@ impl Hud {
                     (341, "gui:gamespeed", "Game Speed", speed, SLIDER_MAX_SPEED),
                     (391, "gui:scrollrate", "Scroll Rate", self.panel.scroll, 6),
                 ] {
-                    let caption = self.panel_text(k, title);
+                    let caption = self.control_label(k, title);
                     let width = font::line_width(caption, 16).clamp(0, 118);
                     font::label(c, caption, 449 - width, y, width, 16, false, INK);
                     c.outline(SLIDER_X, y, TRACK_W, 26, TRACK);
@@ -1140,9 +1201,9 @@ impl Hud {
                         ("gui:fastest", "Fastest"),
                     ][v.min(6) as usize];
                     let text = if limit == SLIDER_MAX_SPEED && v >= 6 {
-                        crate::config::speed_label(v)
+                        self.ui.speed_label(v)
                     } else {
-                        self.panel_text(key, label).to_owned()
+                        self.control_label(key, label).to_owned()
                     };
                     font::label(c, &text, 657, y, 150, 16, false, INK);
                 }
@@ -1175,7 +1236,7 @@ impl Hud {
                     gfx.checkbox(c, x, y, checked);
                     font::label(
                         c,
-                        self.panel_text(k, f),
+                        self.control_label(k, f),
                         x + 25,
                         y,
                         159,
@@ -1208,6 +1269,34 @@ mod tests {
         let mut speed = 6;
         h.panel_pointer("down", x, y, &mut speed);
         h.panel_pointer("up", x, y, &mut speed)
+    }
+
+    #[test]
+    fn browser_fullscreen_is_available_only_in_the_open_options_panel() {
+        for touch in [false, true] {
+            let mut h = Hud::default();
+            if touch {
+                h.set_touch_panel(Some(Default::default()));
+            }
+            h.show_panel(PanelPage::Options);
+            assert!(h.browser_fullscreen_rect().is_none());
+            h.set_browser_fullscreen(Some(false));
+            let (x, y, w, height) = h.browser_fullscreen_rect().unwrap();
+            assert_eq!(tap(&mut h, x - 1, y), PanelCommand::None);
+            assert_eq!(tap(&mut h, x + w, y), PanelCommand::None);
+            assert_eq!(tap(&mut h, x, y), PanelCommand::Click);
+            assert_eq!(tap(&mut h, x + w - 1, y + height - 1), PanelCommand::Click);
+            assert_eq!(h.rail_label(&BROWSER_FULLSCREEN), "全屏");
+            h.ui = Some("en").into();
+            h.set_browser_fullscreen(Some(true));
+            assert_eq!(h.rail_label(&BROWSER_FULLSCREEN), "Exit Fullscreen");
+            h.panel.prompt = Some(files::Prompt::Delete);
+            assert!(h.browser_fullscreen_rect().is_none());
+            h.show_panel(PanelPage::Abort);
+            assert!(h.browser_fullscreen_rect().is_none());
+            h.dismiss_panel();
+            assert!(h.browser_fullscreen_rect().is_none());
+        }
     }
 
     #[test]
@@ -1474,10 +1563,11 @@ mod tests {
         assert_eq!(tap(&mut h, 380, 525), PanelCommand::Lines(false));
         assert_eq!(tap(&mut h, 572, 525), PanelCommand::ToggleTips);
         assert!(!h.panel.tooltips);
-        assert_eq!(tap(&mut h, 380, 554), PanelCommand::ShowHidden(true));
         assert!(h.show_hidden());
         assert_eq!(tap(&mut h, 380, 554), PanelCommand::ShowHidden(false));
         assert!(!h.show_hidden());
+        assert_eq!(tap(&mut h, 380, 554), PanelCommand::ShowHidden(true));
+        assert!(h.show_hidden());
         assert_eq!(tap(&mut h, 1184, 265), PanelCommand::OpenKeys);
         assert!(h.panel_back());
         assert_eq!(h.panel.page, PanelPage::Controls);

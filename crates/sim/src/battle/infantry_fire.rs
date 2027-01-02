@@ -10,7 +10,7 @@ use super::{Battle, KIND_INFANTRY, Order};
 pub(super) struct Posture {
     fear: u16,
     pub(super) crawls: bool,
-    fraidycat: bool,
+    pub(super) fraidycat: bool,
     pub(super) prone: bool,
     changed: u32,
 }

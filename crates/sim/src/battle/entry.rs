@@ -25,7 +25,7 @@ pub enum BuildingUse {
     TankBunker = 1,
     /// Own-side grinder / recycler (`Grinding` / `Cloning`).
     Grinder = 2,
-    /// Own-side bio reactor / absorb building.
+    /// Bio reactor / absorb building accepting allied passengers.
     BioReactor = 3,
     /// Own-side hospital enter / heal.
     Hospital = 4,
@@ -82,6 +82,8 @@ struct PendingEnter {
     side: u8,
     /// Player reservations; script approaches keep path_outside.
     player: bool,
+    /// A mutual repair agreement belongs to these houses until the order ends.
+    service_houses: Option<(u32, u32)>,
     next_service: Option<service::Visit>,
     landed: Option<u32>,
 }
@@ -169,14 +171,43 @@ impl Battle {
         } else {
             return None;
         };
-        ((self.units[i].side == self.human_side
-            || kind == BuildingUse::Armory && self.allied(self.units[i].side, self.human_side))
+        (self.entry_host_authorized(i, kind, self.human_side, true)
             && self.facility_structure_ok(i, kind))
         .then_some(kind)
     }
 
     pub fn can_exit_facility(&self, target: u32) -> bool {
-        self.facility_kind(target) == Some(BuildingUse::BioReactor) && self.cargo_count(target) != 0
+        self.player_controls(target)
+            && self.facility_kind(target) == Some(BuildingUse::BioReactor)
+            && self.cargo_count(target) != 0
+    }
+
+    /// Unlike a group attack, these interactions depend on each member's
+    /// current house. Hover never reserves the last place.
+    pub(super) fn group_facility_entry(&self, ui: usize, ti: usize) -> bool {
+        let Some(kind @ (BuildingUse::Service | BuildingUse::TankBunker | BuildingUse::BioReactor)) =
+            self.facility_kind(self.units[ti].id)
+        else {
+            return false;
+        };
+        self.entry_authorized(ui, kind, self.human_side, true)
+            && self.can_request_entry(ui, ti, kind, true)
+            && self
+                .facility_room(ti, kind)
+                .is_none_or(|slots| slots >= u32::from(self.entry_cost(ui, kind)))
+    }
+
+    pub(super) fn approach_refused_facility(&self, ui: usize, ti: usize) -> bool {
+        let u = self.units[ui];
+        let refused = self.approach_refused_depot(ui, ti)
+            || (u.kind == KIND_TANK
+                && self.armed(ui)
+                && self.facility_structure_ok(ti, BuildingUse::TankBunker)
+                && !self.same_owner(ui, ti))
+            || (u.kind == KIND_INFANTRY
+                && self.facility_structure_ok(ti, BuildingUse::BioReactor)
+                && !self.declared_ally(ti, ui));
+        refused && self.declared_ally(ui, ti) && !self.entry_pending_unit(u.id)
     }
 
     /// Pick the eligible members of a mixed selection without making reservations.
@@ -249,7 +280,15 @@ impl Battle {
         let Some(ti) = self.index_of(id) else {
             return false;
         };
-        if self.units[ti].side != self.human_side || self.units[ti].hp <= 0 {
+        if self.units[ti].hp <= 0
+            || (self.units[ti].side != self.human_side
+                && !(self.campaign
+                    && self.player_controls_at(ti)
+                    && matches!(
+                        self.facility_kind(id),
+                        Some(BuildingUse::TankBunker | BuildingUse::BioReactor)
+                    )))
+        {
             return false;
         }
         if self.units[ti].kind != KIND_BASE {
@@ -406,7 +445,7 @@ impl Battle {
         let Some(ui) = self.index_of(id) else {
             return false;
         };
-        if self.units[ui].side != side || self.units[ui].hp <= 0 {
+        if self.units[ui].side != side || !self.units[ui].has_combat_position() {
             return false;
         }
         let from = self.object_center_256(ui);
@@ -482,10 +521,7 @@ impl Battle {
         if !self.facility_structure_ok(ti, kind) {
             return None;
         }
-        if self.units[ti].side != side
-            && !matches!(kind, BuildingUse::Garrison | BuildingUse::Service)
-            && !(kind == BuildingUse::Armory && self.allied(self.units[ti].side, side))
-        {
+        if kind != BuildingUse::Garrison && !self.entry_host_authorized(ti, kind, side, player) {
             return None;
         }
         if kind == BuildingUse::Garrison || kind == BuildingUse::BattleBunker {
@@ -528,17 +564,41 @@ impl Battle {
         }
     }
 
+    fn entry_host_authorized(
+        &self,
+        ti: usize,
+        kind: BuildingUse,
+        issuer: u8,
+        player: bool,
+    ) -> bool {
+        let side = self.units[ti].side;
+        side == issuer
+            || kind == BuildingUse::Service
+            || (kind == BuildingUse::Armory && self.allied(side, issuer))
+            || (player && kind == BuildingUse::BioReactor)
+            || (player
+                && self.campaign
+                && kind == BuildingUse::TankBunker
+                && self.player_controls_at(ti))
+    }
+
     fn entry_authorized(&self, ui: usize, kind: BuildingUse, issuer: u8, player: bool) -> bool {
         // During a shared simulation step several human seats can be active.
         // Only a campaign can grant command of an additional house.
-        if player && self.campaign && kind == BuildingUse::Service {
+        if player
+            && self.campaign
+            && matches!(
+                kind,
+                BuildingUse::Service | BuildingUse::BioReactor | BuildingUse::TankBunker
+            )
+        {
             return self.player_controls_at(ui);
         }
         self.units[ui].side == issuer
     }
 
     fn can_request_entry(&self, ui: usize, ti: usize, kind: BuildingUse, playable: bool) -> bool {
-        self.facility_unit_ok(ui, ti, kind, true)
+        self.facility_unit_ok(ui, ti, kind, None)
             && (!playable
                 || kind != BuildingUse::Grinder
                 || (self.agents[ui]
@@ -587,20 +647,20 @@ impl Battle {
         }
     }
 
-    /// `reject_queued`: new admissions reject own pending / scenario queues.
-    /// In-flight approach ticks pass `false` so a unit is not cancelled by its own seat.
+    /// A pending order owns its reservation. New requests compete for a free
+    /// seat and must obtain a fresh invitation from the current host.
     fn facility_unit_ok(
         &self,
         ui: usize,
         ti: usize,
         kind: BuildingUse,
-        reject_queued: bool,
+        pending: Option<&PendingEnter>,
     ) -> bool {
         if ui >= self.units.len() {
             return false;
         }
         let u = self.units[ui];
-        if u.hp <= 0 || u.kind == KIND_BASE {
+        if !u.has_combat_position() || u.kind == KIND_BASE {
             return false;
         }
         if self.agents[ui].mobility == MOBILITY_FLY || self.agents[ui].motion.bridge_fall != 0 {
@@ -608,7 +668,10 @@ impl Battle {
         }
         let accepts_controlled = matches!(
             kind,
-            BuildingUse::Service | BuildingUse::Grinder | BuildingUse::BioReactor
+            BuildingUse::Service
+                | BuildingUse::Grinder
+                | BuildingUse::BioReactor
+                | BuildingUse::TankBunker
         );
         if self.is_carried(u.id) || (!accepts_controlled && self.is_controlled(u.id)) {
             return false;
@@ -616,7 +679,7 @@ impl Battle {
         if self.control_links().any(|(c, _)| c == u.id) {
             return false;
         }
-        if reject_queued && (self.entry_pending_unit(u.id) || self.scenario_pending(u.id)) {
+        if pending.is_none() && (self.entry_pending_unit(u.id) || self.scenario_pending(u.id)) {
             return false;
         }
         if self.agents[ui].engineer_target.is_some() || self.agents[ui].garrison_target.is_some() {
@@ -628,7 +691,9 @@ impl Battle {
         }
         let bq = self.agents[ti].quarters.as_ref();
         match kind {
-            BuildingUse::Service => self.service_vehicle(ui, ti),
+            BuildingUse::Service => {
+                self.service_vehicle(ui, ti, pending.and_then(|p| p.service_houses))
+            }
             BuildingUse::TankBunker => {
                 // A mission can transfer the pad without changing its
                 // tactical side while the vehicle is still driving in.
@@ -642,7 +707,7 @@ impl Battle {
                 let absorb_unit = bq.is_some_and(|q| q.unit_absorb);
                 let ok =
                     (u.kind == KIND_INFANTRY && absorb_inf) || (u.kind == KIND_TANK && absorb_unit);
-                if !ok {
+                if !ok || !self.declared_ally(ui, ti) || !self.declared_ally(ti, ui) {
                     return false;
                 }
                 let limit = self.agents[ti].lift[1];
@@ -777,6 +842,7 @@ impl Battle {
         }
 
         self.ensure_occupancy();
+        let mut service_moves = Vec::new();
         for &id in batch {
             let Some(ui) = self.index_of(id) else {
                 return false;
@@ -786,6 +852,20 @@ impl Battle {
             };
             let open = match kind {
                 BuildingUse::TankBunker => self.bunker_lane_open(ui, ti),
+                BuildingUse::Service
+                    if player
+                        && self.campaign
+                        && !self.armed(ui)
+                        && !self.declared_ally(ui, ti) =>
+                {
+                    // The depot invited a driver that considers it hostile.
+                    // An unarmed driver moves once, without ordering repairs.
+                    let Some(goal) = self.unarmed_service_approach(ui, ti) else {
+                        return false;
+                    };
+                    service_moves.push((id, goal));
+                    true
+                }
                 BuildingUse::Service => self.service_goal(ui, ti).is_some(),
                 _ => {
                     self.adjacent_to_capture_target(ui, ti)
@@ -803,6 +883,7 @@ impl Battle {
         self.cancel_entry(batch);
 
         let mut training_contact = false;
+        let mut service_moves = service_moves.into_iter().peekable();
         for &id in batch {
             let Some(ui) = self.index_of(id) else {
                 continue;
@@ -825,72 +906,45 @@ impl Battle {
                 }
                 training_contact = true;
             }
+            if let Some((_, (x, y))) = service_moves.next_if(|&(unit, _)| unit == id) {
+                self.agents[ui].order = Order::Move { x, y };
+                continue;
+            }
+            let mut pending = PendingEnter {
+                unit: id,
+                building: target,
+                kind,
+                side,
+                player,
+                service_houses: None,
+                next_service: None,
+                landed: None,
+            };
             if kind == BuildingUse::Service {
                 if self.units[ui].hp >= self.unit_max_hp(ui) {
                     self.agents[ui].order = Order::Idle;
                     continue;
                 }
-                self.entries.pending.push(PendingEnter {
-                    unit: id,
-                    building: target,
-                    kind,
-                    side,
-                    player,
-                    next_service: None,
-                    landed: None,
-                });
+                if player {
+                    pending.service_houses = self.service_agreement(ui, ti);
+                }
+                self.entries.pending.push(pending);
                 self.dispatch_service(ui, ti, self.entries.pending.len() - 1);
             } else if kind == BuildingUse::TankBunker {
                 let (x, y) = self.bunker_goal(ui, ti);
-                self.entries.pending.push(PendingEnter {
-                    unit: id,
-                    building: target,
-                    kind,
-                    side,
-                    player,
-                    next_service: None,
-                    landed: None,
-                });
+                self.entries.pending.push(pending);
                 self.agents[ui].order = Order::Move { x, y };
             } else if kind == BuildingUse::Grinder && self.agents[ui].motion.scale != 0 {
                 if !self.start_facility_ingress(ui, ti) {
                     continue;
                 }
-                self.entries.pending.push(PendingEnter {
-                    unit: id,
-                    building: target,
-                    kind,
-                    side,
-                    player,
-                    next_service: None,
-                    landed: None,
-                });
+                self.entries.pending.push(pending);
             } else if kind.queued_ingress() && self.is_walking_infantry(ui) {
-                self.dispatch_absorber(
-                    ui,
-                    ti,
-                    PendingEnter {
-                        unit: id,
-                        building: target,
-                        kind,
-                        side,
-                        player,
-                        next_service: None,
-                        landed: None,
-                    },
-                );
+                self.dispatch_absorber(ui, ti, pending);
             } else if self.adjacent_to_capture_target(ui, ti) {
                 self.agents[ui].order = Order::Idle;
                 if kind.single_bed() && self.hospital_waiting(target, self.entries.pending.len()) {
-                    self.entries.pending.push(PendingEnter {
-                        unit: id,
-                        building: target,
-                        kind,
-                        side,
-                        player,
-                        next_service: None,
-                        landed: None,
-                    });
+                    self.entries.pending.push(pending);
                     continue;
                 }
                 // Resolve immediately when already at the door.
@@ -899,15 +953,7 @@ impl Battle {
                 }
             } else if let Some((x, y)) = self.capture_approach_cell(ui, ti) {
                 self.agents[ui].order = Order::Move { x, y };
-                self.entries.pending.push(PendingEnter {
-                    unit: id,
-                    building: target,
-                    kind,
-                    side,
-                    player,
-                    next_service: None,
-                    landed: None,
-                });
+                self.entries.pending.push(pending);
             }
         }
         true
@@ -928,12 +974,21 @@ impl Battle {
         self.units[ui].hp > 0
             && self.entry_authorized(ui, pending.kind, pending.side, pending.player)
             && self.facility_structure_ok(ti, pending.kind)
-            && (pending.kind == BuildingUse::Service
-                || self.units[ti].side == pending.side
-                || (pending.kind == BuildingUse::Armory
-                    && self.allied(self.units[ti].side, pending.side))
+            && (self.entry_host_authorized(ti, pending.kind, pending.side, pending.player)
                 || (pending.kind == BuildingUse::Garrison && self.units[ti].side == SIDE_NEUTRAL))
-            && self.facility_unit_ok(ui, ti, pending.kind, false)
+            && self.facility_unit_ok(ui, ti, pending.kind, Some(&pending))
+    }
+
+    /// Both the mission timer and the path across the foundation must use
+    /// the live reservation, including the house that issued the order.
+    pub(super) fn reserved_ingress(&self, ui: usize, target: u32) -> Option<usize> {
+        let ti = self.index_of(target)?;
+        let pending = self
+            .entries
+            .pending
+            .iter()
+            .find(|entry| entry.unit == self.units[ui].id && entry.building == target)?;
+        self.valid_entry_contact(*pending, ui, ti).then_some(ti)
     }
 
     pub(super) fn missed_contact_visit(&self, id: u32) -> bool {
@@ -1280,6 +1335,9 @@ impl Battle {
                         training,
                         healed: false,
                     });
+                }
+                if kind == BuildingUse::BioReactor {
+                    self.restore_reactor_passenger(unit_id);
                 }
                 self.embark_at(ui, size, building_id, true);
                 true

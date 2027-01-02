@@ -593,6 +593,33 @@ fn surface_speeds_bind_percentages_fractions_and_explicit_zeroes() {
 }
 
 #[test]
+fn drive_grades_bind_independently_of_surface_speeds() {
+    let speeds = Rules::new(&sections(&[(
+        "General",
+        &[
+            ("TrackedUphill", "0.5"),
+            ("TrackedDownhill", "80%"),
+            ("WheeledUphill", "0.6"),
+            ("WheeledDownhill", "90%"),
+        ],
+    )]))
+    .land_speeds;
+    assert_eq!((speeds.tracked_uphill, speeds.tracked_downhill), (500, 800));
+    assert_eq!((speeds.wheeled_uphill, speeds.wheeled_downhill), (600, 900));
+
+    let speeds = Rules::new(&sections(&[(
+        "General",
+        &[("TrackedUphill", "0"), ("WheeledDownhill", "invalid")],
+    )]))
+    .land_speeds;
+    assert_eq!((speeds.tracked_uphill, speeds.tracked_downhill), (0, 1200));
+    assert_eq!(
+        (speeds.wheeled_uphill, speeds.wheeled_downhill),
+        (1000, 1200)
+    );
+}
+
+#[test]
 fn movement_scale_from_locomotor_names_and_clsids() {
     let ini = sections(&[
         (

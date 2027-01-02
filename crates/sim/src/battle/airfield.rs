@@ -122,6 +122,7 @@ enum PadService {
     #[default]
     Idle,
     Reload(u32),
+    AirfieldRepair(u32),
     Repair {
         due: u32,
         active: bool,
@@ -488,7 +489,7 @@ impl Battle {
         }
     }
 
-    fn landing_service(&self, home: Berth, needs_ammo: bool) -> PadService {
+    fn landing_service(&self, home: Berth, needs_service: bool) -> PadService {
         // A repair mission takes precedence on a dual-purpose facility.
         if self
             .index_of(home.pad)
@@ -498,32 +499,74 @@ impl Battle {
                 due: self.tick.saturating_add(REPAIR_CONTACT_DELAY),
                 active: false,
             }
-        } else if needs_ammo && self.airfield.airports[&home.pad].reload {
+        } else if needs_service && self.airfield.airports[&home.pad].reload {
             PadService::Reload(0)
         } else {
             PadService::Idle
         }
     }
 
-    fn visit_aircraft_reload(&self, home: Berth, f: &mut Flight, rule: FixedWingProfile) {
-        if f.ammo >= rule.ammo || !self.airfield.airports[&home.pad].reload {
-            return;
+    fn visit_aircraft_reload(
+        &mut self,
+        ui: usize,
+        home: Berth,
+        f: &mut Flight,
+        rule: FixedWingProfile,
+        debit: &mut super::DebitRepair<'_>,
+    ) -> PadService {
+        let pad = &self.airfield.airports[&home.pad];
+        if !pad.reload {
+            return PadService::Idle;
         }
-        let elapsed = match f.service {
-            PadService::Reload(ticks) => ticks.saturating_add(1),
-            PadService::Idle if !self.needs_service_visit(home.pad) => 1,
-            _ => return,
-        };
-        if elapsed < rule.reload_ticks.max(1) {
-            f.service = PadService::Reload(elapsed);
+        let period = rule.reload_ticks.max(1);
+        let due = if let PadService::AirfieldRepair(due) = f.service {
+            due
         } else {
-            f.ammo += 1;
-            f.service = if f.ammo < rule.ammo {
-                PadService::Reload(0)
-            } else {
-                PadService::Idle
+            // A damaged return goes through the first reload cycle even
+            // when the sortie ended without firing.
+            let elapsed = match f.service {
+                PadService::Reload(ticks) => ticks.saturating_add(1),
+                PadService::Idle if f.ammo < rule.ammo && !self.needs_service_visit(home.pad) => 1,
+                _ => return PadService::Idle,
             };
+            if elapsed < period {
+                return PadService::Reload(elapsed);
+            }
+            if f.ammo < rule.ammo {
+                f.ammo += 1;
+                if f.ammo < rule.ammo {
+                    return PadService::Reload(0);
+                }
+            }
+            // The visit after rearming starts the first paid interval.
+            self.tick.saturating_add(1).saturating_add(period)
+        };
+        let unit = self.units[ui];
+        if unit.hp >= self.unit_max_hp(ui)
+            || !pad
+                .slots
+                .iter()
+                .any(|dock| dock.berth == home && dock.contact == Some(unit.id))
+        {
+            return PadService::Idle;
         }
+        if self.tick < due {
+            return PadService::AirfieldRepair(due);
+        }
+        let Some(ti) = self.index_of(home.pad) else {
+            return PadService::Idle;
+        };
+        let dock = self.abilities.rows[ti].dock;
+        if dock.enabled || dock.step == 0 {
+            return PadService::Idle;
+        }
+        if let Some(heal) = self.pay_for_service(ui, ti, debit) {
+            self.heal_hitpoints(unit.id, heal);
+            if self.units[ui].hp >= self.unit_max_hp(ui) {
+                return PadService::Idle;
+            }
+        }
+        PadService::AirfieldRepair(self.tick.saturating_add(period))
     }
 
     fn visit_aircraft_repair(
@@ -974,27 +1017,6 @@ impl Battle {
         f.mount.advance();
     }
 
-    /// In transit, aircraft share the map column but retain independent
-    /// positions and altitude. Exclusive berths are reserved separately.
-    fn move_airframe_column(&mut self, i: usize, x: i32, y: i32) -> bool {
-        let unit = self.units[i];
-        if (unit.x, unit.y) == (x, y) {
-            return true;
-        }
-        let Some(new) = self.cell_index(x, y) else {
-            return false;
-        };
-        let Some(old) = self.cell_index(unit.x, unit.y) else {
-            return false;
-        };
-        let mark = i as u32 + 1;
-        self.release_air_mark(old, mark);
-        self.claim_air_mark(new, mark);
-        self.units[i].x = x;
-        self.units[i].y = y;
-        true
-    }
-
     /// Update only registered aircraft. Surface claims remain independent
     /// from the air layer, including when parked on an occupied foundation.
     #[cfg(test)]
@@ -1124,15 +1146,17 @@ impl Battle {
             }
             if let Some(home) = f.home {
                 (nx, ny, f.height) = (home.x, home.y, home.z);
-                match f.service {
-                    PadService::Repair { .. } | PadService::WaitForExit => {
-                        if !departing {
-                            f.service = self.visit_aircraft_repair(i, home, f.service, debit);
+                if !departing {
+                    f.service = match f.service {
+                        PadService::Repair { .. } | PadService::WaitForExit => {
+                            self.visit_aircraft_repair(i, home, f.service, debit)
                         }
-                    }
-                    PadService::Idle | PadService::Reload(_) => {
-                        self.visit_aircraft_reload(home, &mut f, rule);
-                    }
+                        PadService::Idle
+                        | PadService::Reload(_)
+                        | PadService::AirfieldRepair(_) => {
+                            self.visit_aircraft_reload(i, home, &mut f, rule, debit)
+                        }
+                    };
                 }
             }
             f.mount.advance();
@@ -1211,7 +1235,10 @@ impl Battle {
                     }
                     if f.height == home.z && (nx, ny) == (home.x, home.y) {
                         f.leg = Leg::Parked;
-                        f.service = self.landing_service(home, f.ammo < rule.ammo);
+                        f.service = self.landing_service(
+                            home,
+                            f.ammo < rule.ammo || unit.hp < self.unit_max_hp(i),
+                        );
                         f.thrust = Thrust::default();
                         f.approach = None;
                     }

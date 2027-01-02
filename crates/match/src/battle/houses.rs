@@ -172,6 +172,7 @@ struct House {
     name: String,
     country: String,
     passive: bool,
+    wall_owner: bool,
     tech_level: i32,
     state: CampaignHouse,
     next_repair: u32,
@@ -325,6 +326,8 @@ pub(super) fn initialize(battle: &mut Battle, req: &StartRequest, continuous: bo
             name: name.to_ascii_uppercase(),
             country: country.to_owned(),
             passive,
+            wall_owner: value(country, "WallOwner")
+                .is_none_or(|v| crate::rules::parse_bool(v, true)),
             // A new campaign scenario starts at level one. Its house overrides
             // are independent of the multiplayer lobby and the country type.
             tech_level: section_entry(map, name, "TechLevel")
@@ -472,6 +475,16 @@ impl Houses {
         self.rows
             .iter()
             .filter(|h| h.passive)
+            .filter_map(|h| mission.house_slot(&h.name))
+    }
+
+    pub(super) fn excluded_wall_owners<'a>(
+        &'a self,
+        mission: &'a Mission,
+    ) -> impl Iterator<Item = u32> + 'a {
+        self.rows
+            .iter()
+            .filter(|h| !h.wall_owner)
             .filter_map(|h| mission.house_slot(&h.name))
     }
 
@@ -795,6 +808,44 @@ mod tests {
         battle.set_campaign(true);
         battle.seed_scenario(3);
         battle
+    }
+
+    #[test]
+    fn wall_ownership_uses_country_defaults_and_scenario_overrides() {
+        let map = serde_json::from_value(json!({
+            "Basic": [["Player", "Local"]],
+            "Houses": [["0", "Local"], ["1", "Town"], ["2", "Aid"], ["3", "Away"]],
+            "Local": [["Country", "Blue"]],
+            "Town": [["Country", "City"]],
+            "Aid": [["Country", "Group"]],
+            "Away": [["Country", "Red"]],
+            "City": [["WallOwner", "yes"]],
+            "Red": [["WallOwner", "no"]]
+        }))
+        .unwrap();
+        let defs = serde_json::from_value(json!({
+            "Countries": [["0","Blue"], ["1","City"], ["2","Group"], ["3","Red"]],
+            "Blue": [["Side", "GDI"]],
+            "City": [["Side", "Civilian"], ["WallOwner", "no"]],
+            "Group": [["Side", "GDI"], ["WallOwner", "no"]],
+            "Red": [["Side", "Nod"]]
+        }))
+        .unwrap();
+        let mission = Mission::with_rules(&map, Some(&defs), "normal");
+        let req = StartRequest {
+            campaign: true,
+            scenario: Some(map),
+            rules: Some(defs),
+            ..Default::default()
+        };
+        let houses = initialize(&mut scene(), &req, false);
+        assert_eq!(
+            houses.excluded_wall_owners(&mission).collect::<Vec<_>>(),
+            [
+                mission.house_slot("Aid").unwrap(),
+                mission.house_slot("Away").unwrap()
+            ]
+        );
     }
 
     #[test]

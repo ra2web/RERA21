@@ -95,7 +95,8 @@ const STOCK_LOAD_TEXT: [(&str, &str); 10] = [
     ("Name:YURI", "LoadBrief:YuriCountry"),
 ];
 
-const CPU_LABELS: [&str; 4] = ["開放", "簡單的敵人", "中等", "困難"];
+#[cfg(test)]
+use super::setup::CPU_LABELS;
 
 #[derive(Clone, Debug)]
 struct SeatLine {
@@ -246,7 +247,11 @@ impl LoadingScreen {
         let special_unit = lookup_csf(csf, special_key).unwrap_or_default();
         let briefing = lookup_csf(csf, brief_key).unwrap_or_default();
         let country_heading = display.country(local_country as usize).to_owned();
-        let loading_text = lookup_csf(csf, "GUI:LoadingEx").unwrap_or_else(|| "加载中...".into());
+        let loading_text = if cfg.lobby_launch.ui.english_or(false) {
+            "Loading...".into()
+        } else {
+            lookup_csf(csf, "GUI:LoadingEx").unwrap_or_else(|| "加载中...".into())
+        };
 
         let seats = collect_seats(cfg, csf, players, &display.palette, lib.local_player_name());
         Self {
@@ -580,9 +585,19 @@ fn collect_seats(
                     }
                 })
         } else {
-            CPU_LABELS[seat.cpu.min(3) as usize].to_string()
+            super::setup::Panel::cpu_label(
+                seat.cpu.min(3) as usize,
+                cfg.lobby_launch.ui.english_or(false),
+            )
+            .to_owned()
         };
-        let team = if seat.team == 0 {
+        let team = if cfg.lobby_launch.ui.english_or(false) {
+            if seat.team == 0 {
+                "Team: --".to_owned()
+            } else {
+                format!("Team: {}", seat.team)
+            }
+        } else if seat.team == 0 {
             lookup_csf(csf, "GUI:LoadingTeamUnknown").unwrap_or_else(|| "小队: --".into())
         } else {
             lookup_csf(csf, "GUI:LoadingTeamNo")
@@ -593,7 +608,13 @@ fn collect_seats(
                 .filter(|t| !t.contains('%'))
                 .unwrap_or_else(|| format!("小队: {}", seat.team))
         };
-        let start = if seat.start == 0 {
+        let start = if cfg.lobby_launch.ui.english_or(false) {
+            if seat.start == 0 {
+                "Position: --".to_owned()
+            } else {
+                format!("Position: {}", seat.start)
+            }
+        } else if seat.start == 0 {
             lookup_csf(csf, "GUI:LoadingPositionUnknown").unwrap_or_else(|| "位置: --".into())
         } else {
             lookup_csf(csf, "GUI:LoadingPositionNo")

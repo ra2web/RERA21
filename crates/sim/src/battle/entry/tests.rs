@@ -20,13 +20,17 @@ fn open(w: i32, h: i32) -> alloc::vec::Vec<bool> {
 }
 
 fn service_fixture() -> Battle {
+    service_with_partner(KIND_INFANTRY)
+}
+
+fn service_with_partner(partner_kind: u8) -> Battle {
     let mut b = Battle::new(
         14,
         9,
         vec![
             u(1, SIDE_PLAYER, KIND_BASE, 3, 2),
             u(2, SIDE_PLAYER, KIND_TANK, 8, 3),
-            u(3, SIDE_PLAYER, KIND_INFANTRY, 8, 5),
+            u(3, SIDE_PLAYER, partner_kind, 8, 5),
             u(4, SIDE_ENEMY, KIND_BASE, 11, 5),
         ],
         open(14, 9),
@@ -125,7 +129,7 @@ fn service_stops_billing_on_retarget_and_releases_the_pad() {
     assert_eq!(unit.hp, default_hp(KIND_TANK) - 13);
 }
 
-fn tank_starting_lift() -> Battle {
+fn tank_bunker_fixture() -> Battle {
     let mut b = Battle::new(
         8,
         4,
@@ -153,6 +157,11 @@ fn tank_starting_lift() -> Battle {
     assert!(b.configure_lift(1, 1, 1, 1));
     assert!(b.configure_lift(2, 0, 1, 1));
     b.configure_driveway(1, Some(0), None, 0);
+    b
+}
+
+fn tank_starting_lift() -> Battle {
+    let mut b = tank_bunker_fixture();
     assert!(b.can_enter(&[2], 1, BuildingUse::TankBunker));
     assert!(b.enter(&[2], 1, BuildingUse::TankBunker));
     assert!(!b.is_carried(2));

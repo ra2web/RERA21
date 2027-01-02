@@ -2,6 +2,7 @@
 //! particles stay at their world positions independently of the source unit.
 use super::{Art, Canvas, Clip, Ini, Library, Terrain, flag_yes, paint};
 use crate::art::{KIND_BUILDING, KIND_VEHICLE, beam_world3_to_iso, parse_fire_flh};
+use crate::scene::View;
 use rera21_match::battle::UnitDto;
 use std::{collections::HashMap, f64::consts::FRAC_1_SQRT_2, rc::Rc, str::FromStr};
 
@@ -88,15 +89,9 @@ struct Smoke {
     deceleration: f64,
 }
 
-#[derive(Clone, Copy)]
-enum Anchor {
-    Projected(i32, i32),
-    Cell(i32, i32),
-}
-
 struct Puff {
-    anchor: Anchor,
-    offset: (i32, i32),
+    projected: (i32, i32),
+    cell: (i32, i32),
     source: Rc<Source>,
     owner: u32,
     born: u32,
@@ -122,7 +117,7 @@ pub(super) struct SparkStyle {
 }
 
 struct Spark {
-    anchor: Anchor,
+    cell: (i32, i32),
     offset: (i32, i32),
     style: Rc<SparkStyle>,
     velocity: (f64, f64, f64),
@@ -186,16 +181,6 @@ fn ratio(value: Option<&str>, fallback: f64) -> f64 {
 
 fn project(x: f64, y: f64, z: f64) -> (i32, i32) {
     beam_world3_to_iso(x, z * FRAC_1_SQRT_2, y)
-}
-
-impl Anchor {
-    fn screen(self, land: &Terrain, cam: (i32, i32), offset: (i32, i32)) -> (i32, i32) {
-        let (wx, wy) = match self {
-            Self::Projected(x, y) => (x, y),
-            Self::Cell(x, y) => land.world(x, y),
-        };
-        (wx - cam.0 + 556 + offset.0, wy - cam.1 + 480 + offset.1)
-    }
 }
 
 // Visual variation is stable across redraws and consumes no gameplay randomness.
@@ -429,7 +414,7 @@ impl SparkStyle {
                 continue;
             }
             into.push(Spark {
-                anchor: Anchor::Cell(unit.x, unit.y),
+                cell: (unit.x, unit.y),
                 offset,
                 style: self.clone(),
                 velocity: (
@@ -444,22 +429,19 @@ impl SparkStyle {
 }
 
 impl Puff {
-    fn new(
-        source: &Rc<Source>,
-        owner: u32,
-        born: u32,
-        anchor: Anchor,
-        mut offset: (i32, i32),
-    ) -> Self {
+    fn new(source: &Rc<Source>, owner: u32, born: u32, (x, z, y): (f64, f64, f64)) -> Self {
+        let mut projected = crate::motion::project_leptons(x, y, z);
+        // Projected height and animation rise must not move the light sample.
+        let cell = |v: f64| (v as i32 + 128).div_euclid(256);
         if let Some(smoke) = &source.state {
             let shift = |slot| (variation(owner, born, slot) * 2. - 1.) * smoke.radius;
             let (dx, dy) = project(shift(0), shift(1), 0.);
-            offset.0 += dx;
-            offset.1 += dy;
+            projected.0 += dx;
+            projected.1 += dy;
         }
         Self {
-            anchor,
-            offset,
+            projected,
+            cell: (cell(x), cell(y)),
             owner,
             born,
             source: source.clone(),
@@ -672,7 +654,7 @@ impl Art {
         &mut self,
         lib: &Library,
         kind: &str,
-        at: (i32, i32),
+        at: (f64, f64, f64),
         tick: u32,
         id: u32,
     ) {
@@ -687,13 +669,7 @@ impl Art {
             } else {
                 &mut fx.puffs
             };
-            queue.push(Puff::new(
-                &source,
-                id,
-                tick,
-                Anchor::Projected(at.0, at.1),
-                (0, 0),
-            ));
+            queue.push(Puff::new(&source, id, tick, at));
         }
     }
 
@@ -860,14 +836,8 @@ impl Art {
         }
     }
 
-    pub(crate) fn paint_puffs(
-        &mut self,
-        c: &mut Canvas,
-        land: &Terrain,
-        cam: (i32, i32),
-        now: u32,
-        surface: bool,
-    ) {
+    fn paint_puffs(&mut self, c: &mut Canvas, view: &View<'_>, surface: bool) {
+        let now = view.tick;
         let fx = &mut self.effects;
         let queue = if surface {
             &fx.particles.surface_puffs
@@ -889,37 +859,33 @@ impl Art {
             let Some((frame, rise)) = p.sample(age) else {
                 continue;
             };
-            let (x, y) = p.anchor.screen(land, cam, p.offset);
-            paint(
+            let (x, y) = view.on_canvas(p.projected);
+            // Direct trailers are animations. Particle types use their own
+            // image and blend settings independently of animation lighting.
+            let surface = p
+                .source
+                .state
+                .is_none()
+                .then(|| (view, view.ground(p.cell.0, p.cell.1)));
+            super::paint_at(
                 c,
                 &mut fx.drawn,
                 &p.source.clip,
                 p.owner,
                 frame,
-                x,
-                y + rise,
+                (x, y + rise),
+                surface,
             );
         }
     }
 
-    pub(crate) fn paint_surface_trails(
-        &mut self,
-        c: &mut Canvas,
-        land: &Terrain,
-        cam: (i32, i32),
-        now: u32,
-    ) {
-        self.paint_puffs(c, land, cam, now, true);
+    pub(crate) fn paint_surface_trails(&mut self, c: &mut Canvas, view: &View<'_>) {
+        self.paint_puffs(c, view, true);
     }
 
-    pub(crate) fn paint_particles(
-        &mut self,
-        c: &mut Canvas,
-        land: &Terrain,
-        cam: (i32, i32),
-        now: u32,
-    ) {
-        self.paint_puffs(c, land, cam, now, false);
+    pub(crate) fn paint_particles(&mut self, c: &mut Canvas, view: &View<'_>) {
+        self.paint_puffs(c, view, false);
+        let (land, cam, now) = (view.land, view.cam, view.tick);
         let fx = &mut self.effects;
         for s in &fx.particles.sparks {
             if !fx.detail.admits(s.style.damaging) {
@@ -937,7 +903,8 @@ impl Art {
                 continue;
             }
             let (dx, dy) = project(s.velocity.0 * t, s.velocity.1 * t, height);
-            let (x, y) = s.anchor.screen(land, cam, s.offset);
+            let (x, y) = view.on_canvas(land.world(s.cell.0, s.cell.1));
+            let (x, y) = (x + s.offset.0, y + s.offset.1);
             c.rect(x + dx, y + dy, 1, 1, color);
         }
         for f in &fx.particles.fountains {
@@ -1130,12 +1097,12 @@ mod tests {
         }
         assert!(art.effects.particles.puffs.is_empty());
         for x in [0, 120] {
-            art.trail_particle(&lib, "SMOKEY2", (x, 0), 1, unit.id);
+            art.trail_particle(&lib, "SMOKEY2", (f64::from(x), 0., 0.), 1, unit.id);
         }
         assert_eq!(art.effects.particles.puffs.len(), 2);
         for _ in 0..2 {
             art.reset_effect_report();
-            art.paint_particles(&mut canvas, &land, (0, 0), 9);
+            art.paint_particles(&mut canvas, &View::unlit(&land, (0, 0), 9));
             assert!(!art.drew_effect("SGRYSMK1", 2));
             assert_eq!(
                 art.effect_report()
@@ -1148,7 +1115,7 @@ mod tests {
         unit.hp = 100;
         art.update_damage_sparks(std::slice::from_ref(&unit), 10);
         art.reset_effect_report();
-        art.paint_particles(&mut canvas, &land, (0, 0), 18);
+        art.paint_particles(&mut canvas, &View::unlit(&land, (0, 0), 18));
         assert!(!art.drew_effect("LGRYSMK1", 2));
         unit.hp = 750;
         art.update_damage_sparks(std::slice::from_ref(&unit), 19);

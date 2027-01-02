@@ -933,7 +933,7 @@ impl Art {
 
 enum Trail<'a> {
     Line(Segment),
-    Smoke(&'a str, Point, u32, u32),
+    Smoke(&'a str, World, u32, u32),
 }
 
 impl Round {
@@ -986,7 +986,7 @@ impl Round {
                 for _ in 0..s.takeoff_puffs {
                     emit(Trail::Smoke(
                         MissileSample::TAKEOFF,
-                        project(outlet),
+                        outlet,
                         s.tick,
                         self.id,
                     ));
@@ -994,7 +994,7 @@ impl Round {
                 if s.trail {
                     emit(Trail::Smoke(
                         MissileSample::MOTOR_TRAIL,
-                        project(outlet),
+                        outlet,
                         s.tick,
                         self.id,
                     ));
@@ -1003,7 +1003,7 @@ impl Round {
             if let Some((kind, delay)) = &self.plan.smoke
                 && age % *delay == 0
             {
-                emit(Trail::Smoke(kind, project(self.at), s.tick, self.id));
+                emit(Trail::Smoke(kind, self.at, s.tick, self.id));
             }
         }
         self.sampled.then_some(hidden || self.has_position_at(now))
@@ -1048,12 +1048,7 @@ impl Round {
                 self.at.1 += f64::from(vz - g);
             }
             if let Some((kind, _)) = &self.plan.smoke {
-                emit(Trail::Smoke(
-                    kind,
-                    project(self.at),
-                    self.tick + self.held,
-                    self.id,
-                ));
+                emit(Trail::Smoke(kind, self.at, self.tick + self.held, self.id));
             }
         }
         let end = age.min(self.duration);
@@ -1074,7 +1069,7 @@ impl Round {
                     && self.elapsed < self.duration
                     && self.elapsed.is_multiple_of(*delay)
                 {
-                    emit(Trail::Smoke(kind, project(self.at), tick, self.id));
+                    emit(Trail::Smoke(kind, self.at, tick, self.id));
                 }
             }
         }

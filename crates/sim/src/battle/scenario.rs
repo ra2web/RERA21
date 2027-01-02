@@ -123,7 +123,7 @@ impl Battle {
         if !self.campaign
             || self.winner.is_some()
             || self.units[i].side != side
-            || self.units[i].hp <= 0
+            || !self.units[i].has_combat_position()
             || !self.parachuting_at(i)
             || !self.accepts_move_destination(i)
             || self.agents[i].order != Order::Idle
@@ -150,6 +150,71 @@ impl Battle {
         self.index_of(id).is_some_and(|i| self.drop_rally_at(i))
     }
 
+    /// A timed guard keeps gathering after the first landing. Released
+    /// passengers contribute to the centre, but only the sorted ground
+    /// roster can receive orders. Active routes outside Stray stay intact.
+    pub fn maintain_drop_guard(&mut self, side: u8, released: &[u32], landed: &[u32], stray: u32) {
+        if !self.campaign || self.winner.is_some() || released.len() < 2 {
+            return;
+        }
+        // A temporary change of control only affects this visit. The
+        // assignment itself survives until the member leaves the group.
+        let mut active = core::mem::take(&mut self.order_ids);
+        active.clear();
+        active.extend(released.iter().copied().filter(|&id| {
+            self.index_of(id).is_some_and(|i| {
+                self.units[i].side == side
+                    && self.units[i].has_combat_position()
+                    && !self.is_controlled(id)
+                    && (landed.binary_search(&id).is_ok()
+                        || (self.parachuting_at(i) && self.drop_rally_at(i)))
+            })
+        }));
+        if active.len() >= 2
+            && let Some((x, y, zone)) = self.team_rally_zone(side, &active)
+        {
+            let limit = (u64::from(stray) + 1).saturating_pow(2);
+            active.retain(|&id| {
+                let Some(i) = self.index_of(id) else {
+                    return false;
+                };
+                let a = &self.agents[i];
+                if self.parachuting_at(i)
+                    || self.is_carried(id)
+                    || a.sleeping
+                    || a.hunting
+                    || a.maneuver != Maneuver::None
+                    || self.is_area_watch(i)
+                    || !self.accepts_move_destination(i)
+                {
+                    return false;
+                }
+                if Self::within_rally_zone(self.object_center_256(i), zone, limit) {
+                    // Drop the navigation goal, keeping the current stride,
+                    // its reserved spot and the guard's weapon clocks.
+                    if matches!(a.order, Order::Move { .. })
+                        && matches!(
+                            a.outside_source,
+                            super::MoveSource::Script | super::MoveSource::DropRally
+                        )
+                    {
+                        self.agents[i].order = Order::Idle;
+                        self.agents[i].path_outside = false;
+                    }
+                    return false;
+                }
+                a.move_cooldown == 0
+                    && a.order == Order::Idle
+                    && (self.units[i].x, self.units[i].y) != (x, y)
+            });
+            self.order_ids = active;
+            self.commit_side_move(x, y, super::MoveSource::Script);
+        } else {
+            active.clear();
+            self.order_ids = active;
+        }
+    }
+
     /// A timed guard reasserts its post after local scatter. Keep the
     /// member's weapon and scan clocks, and leave independent patrols alone.
     pub fn maintain_script_guard(&mut self, side: u8, members: &[u32], stray: u32) {
@@ -165,7 +230,7 @@ impl Battle {
             if a.maneuver != Maneuver::GuardMove
                 || a.engineer_target.is_some()
                 || !matches!(a.order, Order::Move { .. })
-                || self.units[i].hp <= 0
+                || !self.units[i].has_combat_position()
                 || self.units[i].side != side
                 || self.is_area_watch(i)
                 || self.is_carried(id)
@@ -195,7 +260,10 @@ impl Battle {
         let mut together = true;
         for &id in members {
             let Some(i) = self.index_of(id) else { continue };
-            if self.units[i].hp <= 0 || self.units[i].side != side || self.is_carried(id) {
+            if !self.units[i].has_combat_position()
+                || self.units[i].side != side
+                || self.is_carried(id)
+            {
                 continue;
             }
             let pos = self.object_center_256(i);
@@ -238,8 +306,7 @@ impl Battle {
     }
 
     fn on_recruit_roster(&self, i: usize) -> bool {
-        let u = &self.units[i];
-        u.hp > 0 && !u.in_parasite_limbo()
+        self.units[i].has_combat_position()
     }
 
     /// Only used while filling a team slot. Read live orders so a wake, cancel
@@ -382,7 +449,9 @@ impl Battle {
                 continue;
             };
             let u = self.units[i];
-            if u.side != side || u.hp <= 0 {
+            // A boarding unit stays on the team. Only a later refresh after
+            // reentry may replace its mission or use it as a search origin.
+            if u.side != side || !u.has_combat_position() {
                 continue;
             }
             if !matches!(self.agents[i].order, Order::Idle) {
@@ -431,7 +500,7 @@ impl Battle {
         if !self.campaign
             || self.winner.is_some()
             || self.units[i].side != side
-            || self.units[i].hp <= 0
+            || !self.units[i].has_combat_position()
             || self.grip_blocks_action(i)
             || self.is_carried(id)
             || self.agents[i].sleeping
@@ -444,7 +513,7 @@ impl Battle {
         let Some(ti) = self.index_of(target) else {
             return false;
         };
-        if self.units[ti].hp <= 0
+        if !self.units[ti].has_combat_position()
             || !self.hostile_contact(i, ti)
             || !self.tracked_target_visible(i, ti)
             || !self.can_engage_target(i, ti)
@@ -556,7 +625,7 @@ impl Battle {
         for &id in ids {
             let Some(i) = self.index_of(id) else { continue };
             let unit = &self.units[i];
-            if unit.side != side || unit.hp <= 0 || unit.kind == KIND_BASE {
+            if unit.side != side || !unit.has_combat_position() || unit.kind == KIND_BASE {
                 continue;
             }
             let Some([cx, cy, _]) = self.sight_origin(i) else {
@@ -658,11 +727,13 @@ impl Battle {
         let Some(ti) = self.index_of(target.id()) else {
             return false;
         };
-        self.units[ti].hp > 0
+        self.units[ti].has_combat_position()
             && members.iter().any(|&id| {
                 self.index_of(id).is_some_and(|i| {
                     let u = self.units[i];
-                    u.side == side && u.hp > 0 && self.script_weapon_target(i, ti, target)
+                    u.side == side
+                        && u.has_combat_position()
+                        && self.script_weapon_target(i, ti, target)
                 })
             })
     }
@@ -707,7 +778,8 @@ impl Battle {
 
     /// Whether anyone is left to work on a building line. Members inside a
     /// transport or a building do not count, nor does an aircraft that has
-    /// spent its ammunition.
+    /// spent its ammunition. A boarding attacker still counts here even
+    /// while it cannot take a new order or lead a spatial search.
     pub fn script_team_ready(&self, ids: &[u32]) -> bool {
         ids.iter().any(|&id| {
             self.index_of(id).is_some_and(|i| self.units[i].hp > 0)
@@ -760,7 +832,7 @@ impl Battle {
             };
             let Some(i) = self.index_of(id) else { continue };
             let u = self.units[i];
-            if u.side != side || u.hp <= 0 {
+            if u.side != side || !u.has_combat_position() {
                 continue;
             }
             if matches!(self.agents[i].order, Order::Attack { .. })
@@ -875,7 +947,7 @@ impl Battle {
         };
         let u = self.units[ui];
         let b = self.units[bi];
-        if u.hp <= 0 || b.hp <= 0 || b.kind != KIND_BASE || u.kind == KIND_BASE {
+        if !u.has_combat_position() || b.hp <= 0 || b.kind != KIND_BASE || u.kind == KIND_BASE {
             return false;
         }
         if self.is_carried(unit) {
@@ -1011,7 +1083,7 @@ impl Battle {
         let Some(bi) = self.index_of(building) else {
             return false;
         };
-        if self.units[ui].hp <= 0 || self.units[bi].hp <= 0 {
+        if !self.units[ui].has_combat_position() || !self.units[bi].has_combat_position() {
             return false;
         }
         self.adjacent_to_capture_target(ui, bi)
@@ -1034,7 +1106,12 @@ impl Battle {
         };
         let u = self.units[ui];
         let b = self.units[bi];
-        if u.side != side || u.hp <= 0 || b.hp <= 0 || b.kind != KIND_BASE || b.side != side {
+        if u.side != side
+            || !u.has_combat_position()
+            || b.hp <= 0
+            || b.kind != KIND_BASE
+            || b.side != side
+        {
             return false;
         }
         if !(u.kind == KIND_INFANTRY || u.kind == KIND_TANK) {
@@ -1083,7 +1160,7 @@ impl Battle {
     pub fn script_shroud_escape(&self, unit: u32) -> Option<(i32, i32)> {
         let ui = self.index_of(unit)?;
         let u = self.units[ui];
-        if u.hp <= 0 || u.kind == KIND_BASE || self.is_carried(unit) {
+        if !u.has_combat_position() || u.kind == KIND_BASE || self.is_carried(unit) {
             return None;
         }
         let w = self.width;
@@ -1122,7 +1199,7 @@ impl Battle {
     pub fn script_chrono_destination(&self, target: u32) -> Option<(i32, i32)> {
         let i = self.index_of(target)?;
         let u = self.units[i];
-        if u.hp <= 0 {
+        if !u.has_combat_position() {
             return None;
         }
         if u.kind == KIND_BASE {
@@ -1229,6 +1306,7 @@ impl Battle {
                 | MISSION_ATTACK_MOVE
         ) {
             self.agents[ui].waiting_harvest = false;
+            self.agents[ui].scan.hover_move = false;
         }
         match mission {
             // Campaign Hunt stays active across contact loss and changes

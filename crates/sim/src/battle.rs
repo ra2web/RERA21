@@ -137,7 +137,7 @@ pub use field::{
     BridgeHead, BridgeKind, BridgePiece, BridgeSite, BridgeSpec, CrateBonuses, CrateGrant,
     CrateRules, DeathSequence, FieldCrate, FieldGlobals, FieldOverlay, FieldSmudge, GasEmitter,
     GasParticleView, GasProfile, GasSample, GroundEffect, LightingState, PowerupKind,
-    PowerupWeight, RadSite, RadiationRules, WallMaterial, overlay_ids,
+    PowerupWeight, RadSite, RadiationRules, WallMaterial, WallSite, overlay_ids,
 };
 pub use garrison::{FacilityCue, GarrisonCue, Quarters};
 pub use gattling::{SpinProfile, SpinStage};
@@ -924,6 +924,7 @@ struct Agent {
     no_passive: bool,
     /// Type rule, independent of contact timers and navigation.
     opportunity_fire: bool,
+    distribution: Option<Box<targeting::FireCycle>>,
     /// Independent turret aim (`None` = no facing gate). See [`turret`].
     turret: Option<turret::Turret>,
     /// Hull facing / scripted body turn (`None` = no body-turn binding). See [`turret`].
@@ -1034,6 +1035,7 @@ fn idle_agent() -> Agent {
         air_range_bonus_256: 0,
         no_passive: false,
         opportunity_fire: false,
+        distribution: None,
         turret: None,
         body: None,
         buildup: None,
@@ -1549,7 +1551,7 @@ impl Battle {
 
     /// Set movement mode for a living unit. `mode`: 0 land, 1 water, 2 fly, 3 amphibious.
     /// `KIND_BASE` cannot fly. Cross-layer switches (ground ↔ air) refuse when the
-    /// destination layer is already held by another unit; same-layer swaps always ok.
+    /// destination is reserved, except for aircraft in transit. Same-layer swaps are allowed.
     pub fn set_mobility(&mut self, id: u32, mode: u8) -> bool {
         if mode > MOBILITY_AMPHIBIOUS {
             return false;
@@ -1581,7 +1583,12 @@ impl Battle {
             };
             let mark = (i as u32).saturating_add(1);
             let dest = self.layer_mark(c, mode);
-            if dest != 0 && dest != mark && !(new_air && self.agents[i].motion.jet != 0) {
+            // A lift enters an air column in transit. A docking or landing
+            // request still requires exclusive space on its destination layer.
+            if dest != 0
+                && dest != mark
+                && !(new_air && (self.agents[i].motion.jet != 0 || self.carried_by_magnet(id)))
+            {
                 return false;
             }
             self.invalidate_targeting_index();
@@ -2532,6 +2539,16 @@ impl Battle {
         goals
     }
 
+    /// Only a new Move mission owns the hover after arrival. Short
+    /// centering routes issued by Stop or Guard keep their own mission.
+    fn assign_move_mission(&mut self, i: usize, x: i32, y: i32) {
+        self.agents[i].scan.hover_move = self.agents[i].motion.jet != 0
+            && self.units[i].kind != KIND_INFANTRY
+            && self.jet_profile(i).balloon_hover;
+        self.agents[i].order = Order::Move { x, y };
+        self.agents[i].retaliate = false;
+    }
+
     /// Give slots around one goal to the units in `order_ids` and start them.
     /// The player has named the cell `ordered`.
     fn send_group(
@@ -2559,8 +2576,7 @@ impl Battle {
                 // A new route can replace a pending landing, never a deployed post.
                 self.leave_stance(i);
                 self.accept_move_facing(i);
-                self.agents[i].order = Order::Move { x: dx, y: dy };
-                self.agents[i].retaliate = false;
+                self.assign_move_mission(i, dx, dy);
                 self.agents[i].path_outside = false;
                 self.agents[i].outside_source = MoveSource::Player;
                 self.start_move_maneuver(i, selection.is_some());
@@ -2820,7 +2836,7 @@ impl Battle {
         for &id in ids {
             if let Some(i) = self.index_of(id) {
                 let u = self.units[i];
-                if u.side == side && u.hp > 0 && self.unit_mobile(i) {
+                if u.side == side && u.has_combat_position() && self.unit_mobile(i) {
                     self.order_ids.push(id);
                 }
             }
@@ -2853,8 +2869,7 @@ impl Battle {
                 self.leave_stance(i);
                 self.interrupt_watch(i);
                 turret::cancel_body_turning(&mut self.agents[i].body);
-                self.agents[i].order = Order::Move { x: dx, y: dy };
-                self.agents[i].retaliate = false;
+                self.assign_move_mission(i, dx, dy);
                 self.agents[i].path_outside = allow_outside;
                 self.agents[i].outside_source = source;
                 self.agents[i].maneuver = maneuvers::Maneuver::None;
@@ -2888,7 +2903,7 @@ impl Battle {
                 // A script's attack line leaves members that are walking into a
                 // building to finish their visit.
                 if u.side == side
-                    && u.hp > 0
+                    && u.has_combat_position()
                     && self.script_weapon_target(i, ti, target)
                     && !(self.campaign && self.entering_structure(i))
                 {
@@ -2952,7 +2967,8 @@ impl Battle {
         for &id in ids {
             if let Some(i) = self.index_of(id) {
                 let u = self.units[i];
-                if u.side == side && u.hp > 0 && !(disband && self.drop_rally_at(i)) {
+                if u.side == side && u.has_combat_position() && !(disband && self.drop_rally_at(i))
+                {
                     self.order_ids.push(id);
                 }
             }
@@ -2982,7 +2998,8 @@ impl Battle {
                     // remains able to engage even after its script expires.
                     self.agents[i].scan.hover_stopped = false;
                     if let Some(rate) = self.infantry_guard_ticks {
-                        self.agents[i].ground_guard = Some(targeting::GroundGuard::new(rate));
+                        self.agents[i].ground_guard =
+                            Some(targeting::GroundGuard::scripted(rate, self.agents[i].order));
                         self.agents[i].scan.visit = self.tick.saturating_add(1);
                         self.set_sentry_post(i, None);
                     }
@@ -3536,9 +3553,16 @@ impl Battle {
                 continue;
             }
             let exit = self.advance_drive_path(ui);
+            // A spontaneous scatter can reserve the next walking spot on
+            // arrival. The walk update was spent reaching this spot, so only
+            // a later visit may advance the next stride. A queued movement
+            // order, including a directed escape, waits for its normal turn.
+            let arrived = self.tick != 0 && self.agents[ui].motion.walk_arrival == self.tick;
+            let reserve_only =
+                arrived && immediate && self.agents[ui].maneuver == maneuvers::Maneuver::GuardMove;
             if self.waiting_for_drive_turn(ui)
                 || self.agents[ui].move_cooldown > 0
-                || (self.tick != 0 && self.agents[ui].motion.walk_arrival == self.tick)
+                || (arrived && !reserve_only)
             {
                 continue;
             }
@@ -3560,7 +3584,7 @@ impl Battle {
                 None
             };
             let mut coasting = false;
-            let mut immediate_walk = immediate;
+            let mut immediate_walk = immediate && !reserve_only;
             let goal = match self.agents[ui].order {
                 _ if station.is_some() => station,
                 _ if exit.is_some() => exit,
@@ -4515,6 +4539,9 @@ impl Battle {
                 continue;
             }
             if self.enqueue_shot(s, w, ai, ti) {
+                if self.agents[ai].distribution.is_some() && !self.bursting(ai) {
+                    self.finish_distributed_shot(ai, to_id);
+                }
                 self.agents[ai].scan.note_interceptor_release(self.tick);
                 self.note_turret_fire(ai);
                 if self.agents[ai].mobility == MOBILITY_FLY {
@@ -5553,6 +5580,9 @@ impl Battle {
     fn accepts_move_destination(&self, ui: usize) -> bool {
         if self.offline_at(ui)
             || self.grip_blocks_action(ui)
+            // A lifted hull has one movement controller through touchdown.
+            // Scripted missions and computer orders share this check.
+            || (self.agents[ui].mobility == MOBILITY_FLY && self.carried_by_magnet(self.units[ui].id))
             || self.agents[ui].motion.bridge_fall != 0
             || self.bunker_vehicle_link(ui).is_some()
         {
@@ -5715,12 +5745,22 @@ impl Battle {
         if self.tick != 0 {
             return;
         }
+        // Skirmish spots were reserved before the bridge layers existed.
+        // Reapply both sets of preferences where a deck spans an underpass.
+        let needs_spot = |battle: &Self, u: Unit| {
+            battle.campaign
+                || u.side == SIDE_NEUTRAL
+                || battle
+                    .terrain_grid()
+                    .and_then(|grid| grid.get(u.x, u.y))
+                    .is_some_and(|cell| cell.is_high_bridge())
+        };
         for &(id, raw) in placements {
             let Some(i) = self.index_of(id) else {
                 continue;
             };
             let u = self.units[i];
-            if !self.campaign && u.side != SIDE_NEUTRAL {
+            if !needs_spot(self, u) {
                 continue;
             }
             if raw <= 4
@@ -5736,7 +5776,7 @@ impl Battle {
                 continue;
             };
             let u = self.units[i];
-            if !self.campaign && u.side != SIDE_NEUTRAL {
+            if !needs_spot(self, u) {
                 continue;
             }
             if raw > 4 || u.hp <= 0 || u.kind != KIND_INFANTRY {

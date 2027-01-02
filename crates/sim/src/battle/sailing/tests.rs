@@ -169,6 +169,115 @@ fn ground_worker_at(x: i32, y: i32) -> Battle {
 }
 
 #[test]
+fn a_ground_attack_brakes_only_on_approach_to_its_firing_position() {
+    let mut b = ground_worker();
+    b.set_worker(1, false);
+    b.agents[0].order = Order::AttackGround {
+        x: 15,
+        y: 2,
+        scenery: false,
+    };
+    assert!(!b.ship_in_approach(0, (0, 0), 500));
+    b.agents[0].firing_goal = Some((10, 2));
+    assert!(!b.ship_in_approach(0, (0, 0), 500));
+    b.units[0].x = 8;
+    assert!(!b.ship_in_approach(0, (12, 0), 500));
+    assert!(b.ship_in_approach(0, (13, 0), 500));
+}
+
+#[test]
+fn a_high_road_goal_brakes_like_a_level_road() {
+    use crate::map::terrain::BridgeDeck;
+
+    for acceleration in [30_000, 10_000] {
+        let road = |deck| {
+            let mut b = ground_worker();
+            b.set_worker(1, false);
+            let mut grid = Grid::default();
+            grid.resize(16, 16);
+            for x in 0..16 {
+                if deck {
+                    assert!(grid.set_bridge(x, 2, BridgeDeck::High, 4, Some(LandKind::Road)));
+                } else {
+                    grid.cells_mut()[32 + x as usize].land = LandKind::Road;
+                }
+            }
+            assert!(b.bind_terrain(grid));
+            if deck {
+                assert!(b.place_on_bridge(1, true));
+            }
+            b.agents[0].naval.ship = Some(ShipRules::new(true, acceleration, 2_000, 500));
+            assert_eq!(b.order_move(&[1], 10, 2, false), 1);
+            b
+        };
+        let mut flat = road(false);
+        let mut high = road(true);
+        for t in 1..=300 {
+            flat.tick();
+            high.tick();
+            assert_eq!(displacement(&high), displacement(&flat), "tick {t}");
+            assert!(high.unit_on_bridge(1));
+        }
+        assert_eq!(displacement(&high), (8 * 256, 0));
+    }
+}
+
+#[test]
+fn a_ship_approaches_the_water_below_a_high_bridge() {
+    use crate::map::terrain::BridgeDeck;
+
+    let mut b = ship(64);
+    assert!(b.set_terrain_bridge(3, 2, BridgeDeck::High, 4, Some(LandKind::Road)));
+    b.agents[0].order = Order::Move { x: 3, y: 2 };
+    assert!(b.ship_in_approach(0, (0, 0), 300));
+}
+
+#[test]
+fn only_a_paid_crossing_into_a_wall_slows_an_accelerating_crusher() {
+    let run = |distance, brake| {
+        let mut b = ground_worker();
+        let mut grid = Grid::default();
+        grid.resize(16, 16);
+        assert!(b.bind_terrain(grid));
+        assert!(b.configure_loco_flags(1, true, false, false, false, false));
+        b.agents[0].naval.ship = b.agents[0].naval.ship.map(|s| s.with_wall_braking(brake));
+        let wall = 2 + distance;
+        for y in 0..16 {
+            assert!(b.set_terrain_wall_with_crushability(wall, y, 100, true));
+        }
+        assert_eq!(b.order_move(&[1], 15, 2, false), 1);
+        let mut slow = 0;
+        let mut hit = None;
+        for t in 1..=240 {
+            b.tick();
+            let sail = b.agents[0].motion.sail;
+            if sail.climbing_wall && sail.ground_speed(10) == Some(2) {
+                slow += 1;
+            }
+            if !b.terrain_grid().unwrap().get(wall, 2).unwrap().wall {
+                let at = *hit.get_or_insert(t);
+                if t == at + 30 {
+                    assert_eq!(sail.ground_speed(10), Some(10));
+                    return (at, slow);
+                }
+            }
+        }
+        panic!("wall was never crossed");
+    };
+    for distance in 2..=9 {
+        let (full, _) = run(distance, false);
+        let (hit, slow) = run(distance, true);
+        if matches!(distance, 4 | 8) {
+            // The previous tick's interpolation already put the hull inside.
+            assert_eq!((hit, slow), (full, 0));
+        } else {
+            assert!((31..=34).contains(&(hit - full)), "distance {distance}");
+            assert!((38..=42).contains(&slow), "distance {distance}");
+        }
+    }
+}
+
+#[test]
 fn the_last_crossing_retains_its_approach_speed_for_aim() {
     let mut b = ground_worker();
     b.move_to(&[1], 3, 2);

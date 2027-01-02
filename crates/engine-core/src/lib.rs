@@ -43,11 +43,13 @@ mod scene;
 mod seat_color;
 mod settings;
 mod terrain;
+#[cfg(target_arch = "wasm32")]
+mod web_hash;
 mod website;
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
-#[cfg(any(target_os = "macos", target_arch = "wasm32", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_arch = "wasm32", test))]
 mod pointer;
 #[cfg(target_arch = "wasm32")]
 pub use browser::Client;
@@ -55,6 +57,12 @@ pub use browser::Client;
 use browser::{host_audio, host_files, host_font, host_read};
 #[cfg(target_os = "android")]
 pub use host_hooks::set_android_resumed;
+#[cfg(target_os = "ios")]
+pub use host_hooks::{
+    HostEvent, HostInputEvent, MouseButton, PointerKind, ScrollPhase, ScrollUnit, push_host_input,
+    set_app_exit_hook, set_cursor_visibility_hook, set_hardware_input_present,
+    set_pointer_lock_hook,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host_hooks::{push_picked_path, set_clipboard_reader, set_file_picker};
 #[cfg(any(target_os = "ios", target_os = "android"))]

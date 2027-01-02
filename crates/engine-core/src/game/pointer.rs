@@ -23,8 +23,14 @@ pub(super) enum Capture {
 
 const WIDTH: i32 = CONTENT_WIDTH as i32;
 
-// Leave a small target on scaled macOS windows even when capture is disabled.
-const EDGE_WIDTH: i32 = if cfg!(target_os = "macos") { 6 } else { 1 };
+// Leave a comfortable target on iPadOS pointers and scaled macOS windows.
+const EDGE_WIDTH: i32 = if cfg!(target_os = "ios") {
+    14
+} else if cfg!(target_os = "macos") {
+    6
+} else {
+    1
+};
 
 /// The corners start further in along the edges, so a push close to a
 /// corner moves diagonally. The sidebar seam is not a window edge.

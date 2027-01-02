@@ -1,4 +1,6 @@
-本次更新改进了遭遇战开局的单位分配、出生位置和多人同步校验，修复了电脑变卖建筑时的败北判定和结算语音。首次启动可使用推荐地址，也可自行输入或粘贴 HTTPS 下载链接。尤里整合包可一次导入两个游戏模式。
+RERA21 0.0.5 新增 IPv4 和 IPv6 局域网直连、内置 BIK 影片播放和官网更新检查，改进了移动端触控、战役脚本、遭遇战开局、视野和索敌。此次还修复了机场补弹后的维修与扣费、车辆进出维修厂和坦克碉堡、桥面步兵站位、重型车辆减速、导弹光照、磁电坦克牵引和选中语音。建筑遮挡单位标记默认开启，已有设置继续生效。
+
+RERA21 0.0.5 adds IPv4 and IPv6 LAN play, built-in BIK playback and update checks. It improves touch controls, campaign scripts, skirmish starts, visibility and targeting. Fixes cover airfield repairs and billing, facility entry, bridge infantry, heavy vehicle braking, missile lighting, Magnetron lifts and unit responses. Markers for units behind buildings now default to on and respect saved preferences.
 
 **存档提醒**　遭遇战的开局规则已变更，请保留原版本以继续已有的遭遇战存档。
 

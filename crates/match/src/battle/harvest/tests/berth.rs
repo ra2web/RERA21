@@ -71,8 +71,13 @@ impl Traffic {
     }
 
     fn step(&mut self) {
-        self.harvest
-            .dispatch_harvest_routes(&mut self.battle, &self.rules, &self.meta, |_, _| false);
+        self.harvest.dispatch_harvest_routes(
+            &mut self.battle,
+            &self.rules,
+            &self.meta,
+            None,
+            |_, _| false,
+        );
         self.battle.tick();
         self.harvest
             .visit_missions(&mut self.battle, &self.rules, &self.meta);

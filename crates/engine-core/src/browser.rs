@@ -55,18 +55,20 @@ pub struct Client {
     hidden: Option<Instant>,
     shown: u32,
     point: Option<(f64, f64)>,
+    battle_cursor: bool,
     painted: bool,
 }
 #[wasm_bindgen]
 impl Client {
     #[wasm_bindgen(constructor)]
-    pub fn new(profile: &str, direct: bool) -> Result<Client, String> {
+    pub fn new(profile: &str, direct: bool, locale: Option<String>) -> Result<Client, String> {
         std::panic::set_hook(Box::new(|e| fail(&e.to_string())));
         let mut args = vec!["--assets", "/game", "--profile", profile];
         if direct {
             args.push("--direct");
         }
-        let cfg = config::parse_from(args.into_iter().map(String::from), None)?;
+        let mut cfg = config::parse_from(args.into_iter().map(String::from), None)?;
+        cfg.lobby_launch.ui = locale.as_deref().into();
         let mut game = Game::new(cfg)?;
         game.display.use_virtual_screen();
         let mut surface = Canvas::new();
@@ -80,6 +82,7 @@ impl Client {
             hidden: None,
             shown: 0,
             point: None,
+            battle_cursor: false,
             painted: false,
         })
     }
@@ -95,6 +98,20 @@ impl Client {
     pub fn quit(&self) -> bool {
         self.game.quit
     }
+    /// Coordinates in the current canvas, so the host can request fullscreen
+    /// directly from a trusted pointer or touch event without awaiting a worker.
+    pub fn fullscreen_rect(&self) -> Option<Vec<i32>> {
+        if self.hidden.is_some() {
+            return None;
+        }
+        let (x, y, w, h) = self.game.browser_fullscreen_rect()?;
+        Some(vec![x, y, w, h])
+    }
+
+    pub fn set_fullscreen(&mut self, active: bool, supported: bool) {
+        self.game.set_browser_fullscreen(active, supported);
+    }
+
     pub fn tick(&self) -> u32 {
         self.shown
     }
@@ -105,7 +122,7 @@ impl Client {
         self.painted
     }
     pub fn eligible(&self) -> bool {
-        pointer::available(self.game.running(), self.game.has_pointer())
+        self.battle_cursor
     }
 
     /// The view is valid until the next call into Wasm. Read the current
@@ -119,11 +136,16 @@ impl Client {
             g.pump_clock(now, now, self.shown);
             g.set_surface(WIDTH, HEIGHT, &mut self.surface);
             self.surface.labels.begin();
-            let _ = g.frame(dt, &mut self.surface);
-            self.painted = self
-                .point
-                .and_then(|(x, y)| present::logical(WIDTH, HEIGHT, x, y))
-                .is_some_and(|p| g.draw_pointer(&mut self.surface, p, dt));
+            // Loading can finish during a paint. Use the scene actually drawn,
+            // not just the state prepared for the next frame. Menus still
+            // receive absolute input for hover but use the system pointer.
+            self.battle_cursor = g.frame(dt, &mut self.surface).is_some()
+                && pointer::available(g.running(), g.has_pointer());
+            self.painted = self.battle_cursor
+                && self
+                    .point
+                    .and_then(|(x, y)| present::logical(WIDTH, HEIGHT, x, y))
+                    .is_some_and(|p| g.draw_pointer(&mut self.surface, p, dt));
             self.overlay.update(&self.surface.labels);
             self.rgba
                 .pixels
@@ -158,6 +180,13 @@ impl Client {
 
     pub fn use_mouse(&mut self) {
         self.game.use_mouse();
+    }
+
+    /// A direct launch or a focus reset may have no absolute mouse position.
+    pub fn capture(&mut self) {
+        if self.eligible() && self.point.is_none() {
+            self.point = Some((f64::from(WIDTH) / 2., f64::from(HEIGHT) / 2.));
+        }
     }
 
     /// Absolute coordinates and movement deltas use the same backing pixels.
@@ -251,6 +280,7 @@ impl Client {
             }
         } else {
             self.hidden = Some(self.last);
+            self.battle_cursor = false;
             self.reset_input();
         }
         self.game.discard_prepared_view();

@@ -4,7 +4,7 @@ use super::source::{Music, Pcm};
 use super::{Command, EmblemTicket, Origin, Play, Settings, TrackMode};
 use speech::Speech;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::Write,
     sync::{
         Arc,
@@ -146,6 +146,9 @@ pub(super) struct Mixer {
     settings: Settings,
     active: Vec<Playing>,
     pending: Vec<Play>,
+    /// At most one waiting answer per unit, in the order the units were asked.
+    responses: HashMap<Origin, Play>,
+    response_order: VecDeque<Origin>,
     speech: Speech,
     emblem: Option<EmblemTicket>,
     random: Random,
@@ -180,6 +183,8 @@ impl Mixer {
             speaking: Default::default(),
             active: Vec::new(),
             pending: Vec::new(),
+            responses: HashMap::new(),
+            response_order: VecDeque::new(),
             random: Random(37817220239),
             music: None,
             mode: TrackMode::Stop,
@@ -312,9 +317,10 @@ impl Mixer {
             self.dispatch_speech(1);
             return;
         }
-        // A new response can overlap an earlier, different command.
-        // Do not restart a still-playing response to the same command.
+        // Do not restart a voice that is still playing. Units answer for
+        // themselves, so only the Limit of the sound bounds their answers.
         if spec.bus == Bus::Voice
+            && !matches!(play.origin, Origin::Response(_))
             && self
                 .active
                 .iter()
@@ -343,6 +349,35 @@ impl Mixer {
         let group = Self::order(&mut self.random, spec);
         if let Some(voice) = self.voice(play, group, 0, 0, false, BlockOffset::Pending(0)) {
             self.active.push(voice);
+        }
+    }
+    fn respond(&mut self, play: Play) {
+        if self.responses.insert(play.origin, play).is_none() {
+            self.response_order.push_back(play.origin);
+        }
+    }
+    fn discard_response(&mut self, origin: Origin) {
+        if self.responses.remove(&origin).is_some() {
+            self.response_order.retain(|&unit| unit != origin);
+        }
+    }
+    /// Keep dispatch order independent of the lookup table. Only a different
+    /// answer from a busy unit carries over to the next sound service.
+    fn service_responses(&mut self) {
+        for _ in 0..self.response_order.len() {
+            let origin = self.response_order.pop_front().unwrap();
+            let current = self
+                .active
+                .iter()
+                .find(|v| v.play.origin == origin && v.cursor < v.release as f64)
+                .map(|v| v.play.id);
+            if current.is_some_and(|id| self.responses[&origin].id != id) {
+                self.response_order.push_back(origin);
+            } else if let Some(play) = self.responses.remove(&origin)
+                && current.is_none()
+            {
+                self.start(play);
+            }
         }
     }
     fn next(&mut self, v: Playing, rendered: usize) -> Option<Playing> {
@@ -467,6 +502,10 @@ impl Mixer {
                     self.start(p);
                 }
             }
+            Command::Respond(play) => self.respond(play),
+            Command::DropResponse(unit) => {
+                self.discard_response(Origin::Response(unit));
+            }
             Command::SkirmishResult { verdict, defeat } => {
                 self.speech.conclude(verdict, defeat);
                 self.dispatch_speech(1);
@@ -490,13 +529,17 @@ impl Mixer {
                     self.start(self.pending[i]);
                 }
                 self.pending.clear();
+                self.service_responses();
             }
             Command::StopAt(origin) => {
                 self.pending.retain(|q| q.origin != origin);
+                self.discard_response(origin);
                 self.stop_origin(origin);
             }
             Command::Clear => {
                 self.pending.clear();
+                self.responses.clear();
+                self.response_order.clear();
                 self.active.clear();
                 self.emblem = None;
                 self.speech.clear();

@@ -7,6 +7,7 @@ mod disc_drain;
 mod gate_entry;
 mod guard_after_script;
 mod hover_attack_start;
+mod miner_shroud;
 mod recycle;
 mod shrouded_targets;
 mod site_blast;
@@ -1611,6 +1612,39 @@ fn team_veterancy_overrides_only_new_reinforcements() {
             "action {action} level {level}"
         );
         assert_eq!(session.unit_rank(2), 0);
+    }
+}
+
+#[test]
+fn map_trigger_seconds_count_from_the_first_live_frame_in_both_profiles() {
+    for profile in ["ra2", "yuri"] {
+        for kind in [13, 47] {
+            let mut body = start_body();
+            body["campaign"] = json!(true);
+            body["profileId"] = json!(profile);
+            body["width"] = json!(12);
+            body["height"] = json!(12);
+            body["blocked"] = json!([]);
+            body["rules"] = rules_sections();
+            body["scenario"] = scenario_timer_sections();
+            body["scenario"]["Events"] = json!([["trig1", format!("1,{kind},0,1")]]);
+            body["types"] = json!({"1": "E1"});
+            body["units"] = json!([
+                {"id": 1, "side": 0, "kind": 0, "x": 1, "y": 1, "hp": 100}
+            ]);
+            let mut session = BattleSession::new();
+            assert!(matches!(
+                open_spot_fixture(&mut session, &body),
+                BattleResponse::State { tick: 0, .. }
+            ));
+            for (steps, expected) in [(8, 1), (7, 1), (1, 3)] {
+                let state = handle(&mut session, &json!({"op": "step", "ticks": steps}));
+                let BattleResponse::State { units, .. } = state else {
+                    panic!("missing scenario state for {profile} and event {kind}: {state:?}");
+                };
+                assert_eq!(units.len(), expected, "{profile} event {kind}");
+            }
+        }
     }
 }
 
@@ -9935,6 +9969,71 @@ fn opening_native_spots_accept_only_three_same_side_infantry() {
             open_spot_fixture(&mut session, &body),
             BattleResponse::error("invalid_layout")
         );
+    }
+}
+
+#[test]
+fn native_infantry_reserve_three_independent_spots_on_each_bridge_layer() {
+    for (profile, campaign) in [("ra2", true), ("yuri", false)] {
+        for overlay in [25, 83] {
+            let request = || {
+                let mut req: StartRequest =
+                    serde_json::from_value(opening_spot_fixture(profile)).unwrap();
+                req.campaign = campaign;
+                if campaign {
+                    req.skirmish_seats.clear();
+                }
+                req.bridge_units = vec![1, 2, 3];
+                req.infantry_spots = vec![(1, 4), (2, 2), (3, 3)];
+                req
+            };
+            let mut session = BattleSession::new();
+            let start = |session: &mut BattleSession, request| {
+                session.start_native(
+                    request,
+                    NativeOpening {
+                        playable: vec![true; 144],
+                        ground_levels: vec![0; 144],
+                        facings: &HashMap::new(),
+                        terrain: Vec::new(),
+                        overlays: Vec::new(),
+                        smudges: Vec::new(),
+                        ramps: Vec::new(),
+                        terrain_objects: Vec::new(),
+                        bridges: vec![(2, 2, overlay, 100)],
+                    },
+                )
+            };
+            let mut req = request();
+            let mut fourth = req.units[0].clone();
+            fourth.id = 5;
+            req.units.push(fourth.clone());
+            req.bridge_units.push(5);
+            assert_eq!(
+                start(&mut session, req),
+                BattleResponse::error("invalid_layout")
+            );
+            let mut req = request();
+            if overlay == 25 {
+                // A soldier in the underpass can use the same sub-cell.
+                req.units.push(fourth);
+                req.infantry_spots.push((5, 4));
+            }
+            let response = start(&mut session, req);
+            assert!(
+                matches!(response, BattleResponse::State { .. }),
+                "{response:?}"
+            );
+            let battle = session.battle.as_ref().unwrap();
+            for (id, spot) in [(1, 4), (2, 2), (3, 3)] {
+                assert!(battle.unit_on_bridge(id));
+                assert_eq!(session.infantry_sub_cell(id), Some(spot));
+            }
+            if overlay == 25 {
+                assert!(!battle.unit_on_bridge(5));
+                assert_eq!(session.infantry_sub_cell(5), Some(4));
+            }
+        }
     }
 }
 

@@ -41,7 +41,7 @@ use self::roster::Roster;
 use self::slaves::{OrePass, SlaveYard};
 
 use super::live::LiveBattle;
-use super::{Battle, Rules, UnitMeta};
+use super::{Battle, Rules, UnitMeta, VisionState};
 
 /// The two computer ledgers are mutually exclusive. Retain the worker
 /// identity until settlement, before another house can take control.
@@ -199,11 +199,19 @@ struct Miner {
 
 /// Bundles per-tick miner identity so phase helpers stay under clippy's arg limit.
 #[derive(Clone, Copy)]
-struct MinerStep {
+struct MinerStep<'a> {
     id: u32,
     tick: u32,
     pos: (i32, i32),
     side: u8,
+    /// What limits the search for ore, see [`ore_sight`].
+    sight: Option<&'a VisionState>,
+}
+
+/// The explored cells that a search for ore may pick from. Only a mission hides
+/// ore, and only from the player. Computer houses know the whole map.
+fn ore_sight<'a>(b: &Battle, vision: Option<&'a VisionState>, side: u8) -> Option<&'a VisionState> {
+    vision.filter(|_| side == SIDE_PLAYER && b.is_campaign())
 }
 
 impl Miner {
@@ -543,7 +551,7 @@ impl Harvest {
         meta: &mut HashMap<u32, UnitMeta>,
         next_id: &mut u32,
         mut income: OreIncome<'_>,
-        vision: Option<&super::VisionState>,
+        vision: Option<&VisionState>,
     ) {
         let tick = self.prepare(b, rules, meta);
 
@@ -556,7 +564,7 @@ impl Harvest {
         );
         for i in 0..self.scratch_ids.len() {
             let id = self.scratch_ids[i];
-            let _ = self.tick_miner(b, rules, meta, id, tick);
+            let _ = self.tick_miner(b, rules, meta, id, tick, vision);
         }
         self.docks.flush_pass_releases();
         self.scratch_ids.clear();
@@ -568,7 +576,7 @@ impl Harvest {
         );
         for i in 0..self.scratch_ids.len() {
             let id = self.scratch_ids[i];
-            let gained = self.tick_miner(b, rules, meta, id, tick);
+            let gained = self.tick_miner(b, rules, meta, id, tick, vision);
             if gained == 0 {
                 continue;
             }
@@ -582,8 +590,7 @@ impl Harvest {
             docks: &self.docks,
             smoke: &mut self.smoke,
             income,
-            // The search for ore reads the shroud in missions only.
-            vision: vision.filter(|_| b.is_campaign()),
+            vision,
         };
         self.slaves
             .tick_spawn(&mut LiveBattle::new(b, rules, meta, next_id), &mut pass);
@@ -673,6 +680,7 @@ impl Harvest {
             side,
             pos,
             tick,
+            ..
         } = step;
         let m = &self.miners[&id];
         let Some(profile) = m.profile else { return };
@@ -758,6 +766,7 @@ impl Harvest {
         b: &mut Battle,
         rules: &Rules,
         meta: &HashMap<u32, UnitMeta>,
+        vision: Option<&VisionState>,
         ore_short: impl Fn(Option<u32>, u8) -> bool,
     ) {
         let tick = b.tick_count().saturating_add(1);
@@ -833,6 +842,7 @@ impl Harvest {
                 tick,
                 pos: (unit.x, unit.y),
                 side,
+                sight: ore_sight(b, vision, side),
             };
             if self.miners[&id].phase == Phase::Idle && !self.miners[&id].may_seek_ore() {
                 self.dispatch_return_route(b, rules, meta, step);
@@ -1308,6 +1318,8 @@ impl Harvest {
                 tick,
                 pos: (unit.x, unit.y),
                 side,
+                // No visit in this pass searches for ore.
+                sight: None,
             };
             if miner.phase == Phase::MoveToClaim {
                 let moving = matches!(miner.clock, WorkClock::PlayerMove(_));
@@ -1474,6 +1486,7 @@ impl Harvest {
         meta: &HashMap<u32, UnitMeta>,
         id: u32,
         tick: u32,
+        vision: Option<&VisionState>,
     ) -> u32 {
         let Some(unit) = super::unit_by_sorted_id(b.units(), id).copied() else {
             return 0;
@@ -1530,6 +1543,7 @@ impl Harvest {
                 tick,
                 pos,
                 side,
+                sight: ore_sight(b, vision, side),
             };
             let cont = match phase {
                 Phase::Stationed | Phase::Stopping | Phase::Interrupted | Phase::MoveToClaim => {
@@ -1860,7 +1874,7 @@ impl Harvest {
             let failed = (ox, oy);
             // Temporarily skip the failed cell and hunt an alternative; retry later.
             if let Some((nx, ny)) =
-                self.pick_ore(b, id, (x, y), rules.general.mineral.long_scan, Some(failed))
+                self.pick_ore(b, step, rules.general.mineral.long_scan, Some(failed))
             {
                 if let Some(miner) = self.miners.get_mut(&id) {
                     miner.skip_ore = Some(failed);
@@ -2625,14 +2639,14 @@ impl Harvest {
         {
             return Some((ox, oy));
         }
-        if let Some(picked) = self.pick_ore(b, id, step.pos, radius, skip) {
+        if let Some(picked) = self.pick_ore(b, step, radius, skip) {
             return Some(picked);
         }
         if skip.is_some() {
             if let Some(miner) = self.miners.get_mut(&id) {
                 miner.skip_ore = None;
             }
-            return self.pick_ore(b, id, step.pos, radius, None);
+            return self.pick_ore(b, step, radius, None);
         }
         None
     }
@@ -2640,14 +2654,15 @@ impl Harvest {
     fn pick_ore(
         &self,
         b: &mut Battle,
-        id: u32,
-        (x, y): (i32, i32),
+        step: MinerStep,
         radius: u16,
         exclude: Option<(i32, i32)>,
     ) -> Option<(i32, i32)> {
+        let (id, (x, y)) = (step.id, step.pos);
         let mut island = None;
         self.field.scan((x, y), radius, exclude, |ox, oy| {
-            ore_cell_standable(b, x, y, ox, oy)
+            step.sight.is_none_or(|v| v.is_explored(ox, oy))
+                && ore_cell_standable(b, x, y, ox, oy)
                 && island
                     .get_or_insert_with(|| b.island_id(x, y, b.unit_on_bridge(id), id))
                     .is_none_or(|start| b.island_id(ox, oy, false, id) == Some(start))

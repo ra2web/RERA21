@@ -1,5 +1,5 @@
-//! A flight path may cross a roof. A landing or firing station has to fit
-//! at ground level even when the craft remains airborne.
+//! Airships can hover over a roof. Other flyers need a clear column at a
+//! landing or firing station even when they remain airborne.
 use super::{Battle, KIND_INFANTRY, MOBILITY_LAND, Order};
 
 impl Battle {
@@ -40,13 +40,32 @@ impl Battle {
         !self.hover_cell_held(i, u.x, u.y) && self.hover_column_open(i, u.x, u.y, holding)
     }
 
+    /// Drops and drains keep steering over the target after entering range.
+    pub(super) fn overhead_station(&self, i: usize, ti: usize, slot: u8) -> Option<[i32; 3]> {
+        let gun = &self.agents[i].ballistics[usize::from(slot)];
+        if gun.vertical_drop().is_some() && gun.minimum_256 == 0 {
+            Some(self.object_center_256(ti))
+        } else {
+            self.drain_station(i, ti, slot)
+        }
+    }
+
+    fn follow_airship_target(&self, i: usize, ti: usize) -> bool {
+        self.locomotion_active(self.units[ti].id)
+            || self
+                .select_engage_weapon(i, ti)
+                .is_some_and(|(slot, _)| self.overhead_station(i, ti, slot).is_some())
+    }
+
     /// Give the locomotor a legal destination without changing the weapon
     /// target. Retain it while the craft climbs and passes through range.
     pub(super) fn prepare_hover_destination(&mut self, i: usize) {
-        if !self.needs_clear_hover(i) {
+        let clear = self.needs_clear_hover(i);
+        let agent = &self.agents[i];
+        // Hunters steer directly at their contact on their own mission clock.
+        if !clear && (agent.hunting || !matches!(agent.order, Order::Attack { .. })) {
             return;
         }
-        let agent = &self.agents[i];
         let unit = self.units[i];
         if let Order::Move { x, y } = agent.order {
             if !agent.path_outside
@@ -72,7 +91,7 @@ impl Battle {
             let cell = (i32::from(x), i32::from(y));
             (cell != here || agent.motion.jet_leg.turn.is_some())
                 && !self.hover_cell_held(i, cell.0, cell.1)
-                && self.hover_ground_open(i, cell.0, cell.1)
+                && (!clear || self.hover_ground_open(i, cell.0, cell.1))
         });
         let goal = match agent.order {
             Order::Attack { target } | Order::Guard { target } => {
@@ -86,13 +105,16 @@ impl Battle {
                     || (!self.combat_may_target(i, ti) && !self.directed_fire(i, ti))
                     || !self.can_engage_target(i, ti)
                     || self.below_weapon_minimum(i, ti, d)
+                    || (!clear && self.follow_airship_target(i, ti))
                 {
                     None
                 } else if previous
                     .is_some_and(|(x, y)| self.fires_from_cell(i, ti, (i32::from(x), i32::from(y))))
                 {
                     return;
-                } else if self.in_attack_range(i, ti, d) && self.can_hold_firing_station(i) {
+                } else if self.in_attack_range(i, ti, d)
+                    && (!clear || self.can_hold_firing_station(i))
+                {
                     None
                 } else if matches!(agent.order, Order::Attack { .. }) || self.is_area_watch(i) {
                     self.firing_approach(i, ti, None, self.approach_reset)

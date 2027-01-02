@@ -284,6 +284,7 @@ impl Battle {
                 self.cancel_deploy_landing(i);
             }
             self.interrupt_watch(i);
+            self.agents[i].scan.hover_move = false;
             // The player command posts a mobile sentry. Deployed weapons,
             // pad aircraft and workers keep the stationary watch.
             if area

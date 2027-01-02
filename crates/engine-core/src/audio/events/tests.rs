@@ -1091,3 +1091,95 @@ fn guard_orders_and_build_icons_answer_like_other_commands() {
     }
     assert_eq!(ear.heard(), ["Bar", "Moving", "Click", "Click"]);
 }
+
+/// Unit 2 has no voice. Units 1 and 3 have their own types.
+#[cfg(not(target_arch = "wasm32"))]
+fn squad(responses_wait: bool) -> Ear {
+    const RULES: &str = "[LEAD]\nVoiceSelect=Lead\nVoiceMove=Go\nVoiceAttack=Fire\n\
+        [TAIL]\nVoiceSelect=Tail\nVoiceAttack=Shoot\n";
+    let mut ear = Ear::new(RULES, &["Lead", "Go", "Fire", "Tail", "Shoot"]);
+    let cues = &mut ear.audio.cues;
+    cues.responses_wait = responses_wait;
+    for (id, name) in [(1, "LEAD"), (2, "MUTE"), (3, "TAIL")] {
+        let member = cues.actor(&actor(id, name));
+        cues.actors.insert(id, member);
+    }
+    ear
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_first_joined_unit_speaks_for_a_band_and_every_unit_for_select_all() {
+    type Case = (
+        &'static [u32],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    const CASES: [Case; 4] = [
+        (&[1, 2, 3], &["Lead"], &["Lead", "Tail"]),
+        (&[3, 2, 1], &["Tail"], &["Tail", "Lead"]),
+        (&[2, 1, 3], &[], &["Lead", "Tail"]),
+        (&[], &[], &[]),
+    ];
+    for wait in [false, true] {
+        for (joined, band, all) in CASES {
+            let ear = squad(wait);
+            ear.audio.selection(joined);
+            assert_eq!(ear.heard(), band, "{joined:?} {wait}");
+            let ear = squad(wait);
+            ear.audio.selection_each(joined);
+            assert_eq!(ear.heard(), all, "{joined:?} {wait}");
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rapid_orders_overlap_or_leave_only_the_latest_answer() {
+    for (wait, expected) in [(false, &["Lead", "Go", "Fire"][..]), (true, &["Fire"][..])] {
+        let ear = squad(wait);
+        ear.audio.selection(&[1]);
+        for voice in ["go", "fire"] {
+            let receipt = Receipt {
+                actor: 1,
+                voice: ear.audio.catalog.sound(voice),
+                ..Default::default()
+            };
+            ear.audio.accepted(receipt, &[]);
+        }
+        assert_eq!(ear.heard(), expected);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_answer_belongs_to_the_unit_whose_voice_is_used() {
+    let ear = squad(true);
+    let order = Receipt {
+        actor: 1,
+        voice: ear.audio.catalog.sound("go"),
+        ..Default::default()
+    };
+    let pulse = |unit| rera21_match::battle::FeedbackPulse {
+        kind: OrderFeedback::Attack,
+        tick: 1,
+        unit,
+        x: 3,
+        y: 3,
+        target: 9,
+    };
+    // Unit 3 answers the first order. It does not take the turn of unit 1,
+    // and a mute unit leaves the answer with the receipt.
+    ear.audio.accepted(order, &[pulse(3)]);
+    ear.audio.accepted(order, &[pulse(2)]);
+    assert_eq!(ear.heard(), ["Shoot", "Go"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_unit_that_left_the_field_does_not_answer_later() {
+    let mut ear = squad(true);
+    ear.audio.selection_each(&[1, 3]);
+    ear.audio.retire_actor(1);
+    assert_eq!(ear.heard(), ["Tail"]);
+}

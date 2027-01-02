@@ -747,6 +747,10 @@ fn gunner_and_rider_configure_then_fire() {
 }
 
 fn electric_pair() -> Battle {
+    electric_scene((9, 9))
+}
+
+fn electric_scene(enemy: (i32, i32)) -> Battle {
     use crate::battle::WarheadEffects;
     let mut b = Battle::new(
         10,
@@ -773,8 +777,8 @@ fn electric_pair() -> Battle {
                 side: SIDE_ENEMY,
                 hp: 200,
                 kind: KIND_TANK,
-                x: 9,
-                y: 9,
+                x: enemy.0,
+                y: enemy.1,
             },
         ],
         open_map(10, 10),
@@ -793,8 +797,9 @@ fn electric_pair() -> Battle {
         rof: 25,
         verses: [1000; 11],
     });
-    assert!(b.configure(1, loadout));
     assert!(b.configure(2, loadout));
+    loadout.range_256 = 3 * 256;
+    assert!(b.configure(1, loadout));
     assert!(b.configure_warhead(
         1,
         1,
@@ -843,6 +848,77 @@ fn electric_guard_supplies_the_tower_and_restores_primary_on_departure() {
     assert!(!b.is_overpowered(2));
     assert_eq!(b.select_engage_weapon(1, 2).unwrap().0, 0);
     assert_eq!(b.adjacent_receiver(0), None);
+}
+
+#[test]
+fn automatic_charging_yields_to_a_nearby_enemy_and_resumes_after_loss() {
+    let mut b = electric_scene((6, 4));
+    b.set_infantry_attack_ticks(14);
+    b.set_passive_search(27, None);
+    b.set_house_alliance(4, 5, true);
+    let mut scan = b.agents[0].scan;
+    let mut rng = b.scenario_rng.clone();
+    let due = b.tick + 14 + rng.range(0..=2);
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].scan.visit, due);
+    assert_eq!(b.scenario_rng, rng);
+    assert!(b.overpower_charge(2, 1));
+    b.agents[0].cooldown = 10;
+    b.set_house_alliance(4, 5, false);
+    b.tick = due - 1;
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    b.tick = due;
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Attack { target: 3 });
+    assert_eq!(b.agents[0].cooldown, 10);
+    scan.visit = due + 14 + rng.range(0..=2);
+    assert_eq!(b.agents[0].scan, scan);
+    assert_eq!(b.scenario_rng, rng);
+    b.tick_overpower();
+    assert!(!b.is_overpowered(2));
+
+    b.units[2].hp = 0;
+    b.expire_combat_target(3);
+    b.tick = b.agents[0].scan.visit;
+    b.agents[0].cooldown = 0;
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    assert!(!b.is_overpowered(2), "a fresh bolt must reach the receiver");
+    assert!(b.overpower_charge(2, 1));
+    assert!(b.is_overpowered(2));
+}
+
+#[test]
+fn an_electric_sentry_keeps_its_sticky_post_when_a_threat_interrupts_charging() {
+    let mut b = electric_scene((6, 4));
+    b.scenario_sticky(1);
+    b.set_house_alliance(4, 5, true);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    b.set_house_alliance(4, 5, false);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Attack { target: 3 });
+    assert!(b.is_sticky_watch(0));
+    b.units[2].hp = 0;
+    b.expire_tracked_target(3);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    assert!(b.is_sticky_watch(0));
+}
+
+#[test]
+fn an_enemy_in_range_preempts_the_first_charge_but_not_a_forced_order() {
+    let mut b = electric_scene((6, 4));
+    b.visit_ground_guard(0);
+    assert_eq!(b.agents[0].order, Order::Attack { target: 3 });
+    assert_eq!(b.select_engage_weapon(0, 2).unwrap().0, 0);
+    assert_eq!(b.order_force_attack(&[1], 2, false), 1);
+    b.tick = b.agents[0].scan.visit;
+    b.visit_ground_guard(0);
+    b.visit_mobile_search(0);
+    assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+    assert_eq!(b.select_engage_weapon(0, 1).unwrap().0, 1);
 }
 
 #[test]

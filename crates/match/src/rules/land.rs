@@ -44,13 +44,25 @@ pub(super) fn speed_class(value: &str) -> Option<SpeedClass> {
 
 pub(super) fn read(lookup: &SectionIndex<'_>) -> LandSpeeds {
     let mut speeds = LandSpeeds::default();
+    let rate = |section, key| {
+        lookup
+            .value(section, key)
+            .and_then(parse_millipercent)
+            .and_then(|v| u16::try_from(v).ok())
+    };
+    for (key, factor) in [
+        ("TrackedUphill", &mut speeds.tracked_uphill),
+        ("TrackedDownhill", &mut speeds.tracked_downhill),
+        ("WheeledUphill", &mut speeds.wheeled_uphill),
+        ("WheeledDownhill", &mut speeds.wheeled_downhill),
+    ] {
+        if let Some(value) = rate("General", key) {
+            *factor = value;
+        }
+    }
     for (section, land) in LAND_SECTIONS {
         for (key, class) in CLASSES {
-            if let Some(value) = lookup
-                .value(section, key)
-                .and_then(parse_millipercent)
-                .and_then(|v| u16::try_from(v).ok())
-            {
+            if let Some(value) = rate(section, key) {
                 speeds.set(land, class, value);
             }
         }

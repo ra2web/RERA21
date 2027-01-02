@@ -605,6 +605,77 @@ fn unarmed_sentry(side: u8) -> Battle {
 }
 
 #[test]
+fn sticky_ends_only_when_a_sentry_accepts_the_counterattack() {
+    use crate::battle::{TARGETS_GROUND, UnitSpec};
+    for (armed, airborne, permitted, leaves) in [
+        (true, false, true, true),
+        (true, true, true, false),
+        (false, false, true, false),
+        (true, false, false, false),
+    ] {
+        let mut b = drive_sentry();
+        b.set_passive_search(28, None);
+        assert!(b.configure(
+            1,
+            UnitSpec {
+                max_hp: 100,
+                targets: if armed { TARGETS_GROUND } else { 0 },
+                range_256: 5 * 256,
+                damage: if armed { 10 } else { 0 },
+                rof: 30,
+                speed: 6,
+                armor: 0,
+                verses: [1000; 11],
+                secondary: None,
+            }
+        ));
+        if airborne {
+            assert!(b.set_mobility(2, MOBILITY_FLY));
+        }
+        b.set_combat_damage(CombatDamage {
+            mission_responses: MissionResponses::default().with(
+                RecruitMission::Sticky,
+                false,
+                permitted,
+            ),
+            ..Default::default()
+        });
+        b.scenario_sticky(1);
+        let due = b.agents[0].scan.visit;
+        hit_sentry(&mut b);
+        assert_eq!(b.is_sticky_watch(0), !leaves);
+        assert_eq!(b.agents[0].scan.visit, due);
+        if leaves {
+            assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+            // The shooter clears the ground layer during the reply.
+            assert!(b.set_mobility(2, MOBILITY_FLY));
+            b.expire_combat_target(2);
+            b.tick = due;
+            b.visit_foot_attack_mission(0);
+            b.tick += 1;
+            b.visit_foot_attack_mission(0);
+        }
+        assert_eq!(b.agents[0].order, Order::Idle);
+        b.scatter_on_wound(0, 2, SIDE_PLAYER);
+        assert_eq!(b.agents[0].maneuver == Maneuver::GuardMove, leaves);
+    }
+}
+
+#[test]
+fn a_player_building_needs_no_permission_to_return_fire_on_guard() {
+    let mut b = sentry(SIDE_PLAYER);
+    b.units[0].kind = KIND_BASE;
+    assert!(b.reserve_structure(1, 1, 1));
+    for enabled in [false, true] {
+        b.set_combat_damage(CombatDamage {
+            player_return_fire: enabled,
+            ..Default::default()
+        });
+        assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    }
+}
+
+#[test]
 fn vehicles_keep_sticky_posts_even_when_infantry_may_scatter() {
     let mut b = unarmed_sentry(SIDE_ENEMY);
     b.scenario_sticky(1);
@@ -740,4 +811,86 @@ fn assigning_an_armed_post_does_not_fire_or_prevent_area_guard_takeover() {
     b.script_assign(SIDE_ENEMY, &[1], 11);
     assert!(b.is_area_watch(0));
     assert!(b.wound_mission(0) == RecruitMission::AreaGuard);
+}
+
+#[test]
+fn fear_redirects_the_next_stride_away_from_the_source_without_moving_the_body() {
+    for fraidycat in [false, true] {
+        let mut b = engineer_pair();
+        b.agents[0].special.engineer = false;
+        b.configure_infantry_posture(1, false, fraidycat);
+        b.units[2].side = SIDE_PLAYER;
+        b.units[2].x = 7;
+        b.tick = 82;
+        let start = b.surface_position_at(0);
+        b.scatter_on_wound(0, 3, SIDE_PLAYER);
+        assert_eq!(b.surface_position_at(0), start);
+        let reserved = (b.units[0].x, b.units[0].y);
+        let remaining = b.agents[0].move_cooldown;
+        assert!(remaining > 0);
+        let rng = b.scenario_rng.clone();
+        b.scatter_on_wound(0, 3, SIDE_PLAYER);
+        assert_eq!(b.surface_position_at(0), start);
+        assert_eq!(b.agents[0].move_cooldown, remaining);
+        assert_eq!((b.units[0].x, b.units[0].y), reserved);
+        if fraidycat {
+            let Order::Move { x, y } = b.agents[0].order else {
+                panic!("missing escape destination")
+            };
+            assert_eq!(super::super::chebyshev(x, y, reserved.0, reserved.1), 1);
+            assert!(x <= reserved.0);
+            assert_ne!(b.scenario_rng, rng);
+        } else {
+            assert_eq!(b.agents[0].order, Order::Idle);
+            assert_eq!(b.scenario_rng, rng);
+        }
+    }
+}
+
+#[test]
+fn a_wound_does_not_replace_an_explicit_walk_or_invent_a_missing_attacker() {
+    let mut b = engineer_pair();
+    b.agents[0].special.engineer = false;
+    b.configure_infantry_posture(1, false, true);
+    b.tick = 82;
+    b.scatter_on_wound(0, 0, 0);
+    assert!(b.agents[0].move_cooldown > 0);
+    assert_eq!(b.agents[0].order, Order::Idle);
+    let route = Order::Move { x: 7, y: 6 };
+    b.agents[0].order = route;
+    let rng = b.scenario_rng.clone();
+    b.scatter_on_wound(0, 3, SIDE_ENEMY);
+    assert_eq!(b.agents[0].order, route);
+    assert_eq!(b.scenario_rng, rng);
+
+    // Autonomous ingress can also own a GuardMove between visits.
+    b.agents[0].maneuver = Maneuver::GuardMove;
+    b.agents[0].engineer_target = Some(3);
+    b.scatter_on_wound(0, 3, SIDE_ENEMY);
+    assert_eq!(b.agents[0].order, route);
+    assert_eq!(b.scenario_rng, rng);
+}
+
+#[test]
+fn panic_renews_a_stride_on_arrival_without_displacing_twice() {
+    let mut b = engineer_pair();
+    b.agents[0].special.engineer = false;
+    b.configure_infantry_posture(1, false, true);
+    b.tick = 82;
+    b.scatter_on_wound(0, 0, 0);
+    let travel = b.agents[0].move_cooldown;
+    assert!(travel > 0);
+    for _ in 0..travel {
+        b.tick += 1;
+        b.tick_cooldowns();
+    }
+    let pose = b.surface_position_at(0);
+    assert_eq!(b.agents[0].motion.walk_arrival, b.tick);
+    b.set_infantry_fear(0, 150);
+    b.visit_infantry_posture(0);
+    assert!(b.agents[0].move_cooldown > 0);
+    assert_eq!(pose, b.surface_position_at(0));
+    b.tick += 1;
+    b.tick_cooldowns();
+    assert_ne!(pose, b.surface_position_at(0));
 }

@@ -89,6 +89,9 @@ enum Origin {
     Ui,
     CampaignEmblem,
     Actor(u32),
+    /// Spoken answer of one unit to its player. Separate from the effects of
+    /// the same unit, which may sound at the same time.
+    Response(u32),
     Cell(i32, i32),
     Ambient(u32),
     Activity(u32),
@@ -140,6 +143,10 @@ impl Drop for EmblemTicket {
 enum Command {
     ServiceEffects,
     Play(Play),
+    /// Speak once the origin is silent. A later answer replaces a waiting one.
+    Respond(Play),
+    /// The unit is gone. Its waiting answer must not be heard any more.
+    DropResponse(u32),
     SkirmishResult {
         verdict: Id,
         defeat: Option<Id>,

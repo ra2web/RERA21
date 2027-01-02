@@ -34,9 +34,7 @@ impl Battle {
             )
         } else if let Some(target) = agent.facility_ingress {
             (
-                self.index_of(target).is_some_and(|ti| {
-                    self.units[ti].hp > 0 && self.units[ti].side == self.units[ui].side
-                }),
+                self.reserved_ingress(ui, target).is_some(),
                 self.enter_ticks,
             )
         } else if let Some(valid) = self.pending_board_visit(ui) {

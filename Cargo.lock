@@ -2017,7 +2017,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "rera21-android"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "jni 0.21.1",
  "rera21-engine-core",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "rera21-assets"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "blowfish",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "rera21-client"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "glam",
  "rera21-render-api",
@@ -2051,14 +2051,14 @@ dependencies = [
 
 [[package]]
 name = "rera21-desktop"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "rera21-engine-core",
 ]
 
 [[package]]
 name = "rera21-engine-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2086,6 +2086,7 @@ dependencies = [
  "socket2",
  "swash",
  "sys-locale",
+ "tactum",
  "tempfile",
  "ureq",
  "wasm-bindgen",
@@ -2097,14 +2098,14 @@ dependencies = [
 
 [[package]]
 name = "rera21-ios"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "rera21-engine-core",
 ]
 
 [[package]]
 name = "rera21-match"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "http",
@@ -2119,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "rera21-media"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bik",
  "rera21-assets",
@@ -2129,29 +2130,29 @@ dependencies = [
 
 [[package]]
 name = "rera21-parallel"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "rayon-core",
 ]
 
 [[package]]
 name = "rera21-probe"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "rera21-trace",
 ]
 
 [[package]]
 name = "rera21-profiles"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "rera21-render-api"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "rera21-render-wgpu"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2165,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "rera21-sim"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "rera21-parallel",
  "rera21-profiles",
@@ -2173,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "rera21-trace"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "rfd"
@@ -2533,6 +2534,12 @@ checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "tactum"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "992fcbdbf50d4d803d3bd37c8a707e1538b2febbb1384812550531652d9891ce"
 
 [[package]]
 name = "tempfile"

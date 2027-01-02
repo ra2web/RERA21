@@ -546,6 +546,20 @@ impl SkirmishAssists {
     }
 }
 
+/// Authored buildings without a tactical entity still contribute to map
+/// initialization. One record describes a whole site, independent of its tag.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct HiddenSite {
+    pub origin: [i32; 2],
+    pub foundation: [i32; 2],
+    pub owner: String,
+    pub type_id: String,
+    pub source_row: usize,
+    /// Count of placed actors preceding this row in the opening visit order.
+    #[serde(default)]
+    pub visit: u64,
+}
+
 /// An authored tag may be discovered by sight even without a tactical object.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct MapMarker {
@@ -688,6 +702,8 @@ pub struct StartRequest {
     /// Cells under map buildings that are never shown, such as light posts.
     #[serde(default, rename = "hiddenCells", skip_serializing_if = "Vec::is_empty")]
     pub hidden_cells: Vec<[i32; 2]>,
+    #[serde(default, rename = "hiddenSites", skip_serializing_if = "Vec::is_empty")]
+    pub hidden_sites: Vec<HiddenSite>,
     #[serde(default, rename = "mapMarkers", skip_serializing_if = "Vec::is_empty")]
     pub map_markers: Vec<MapMarker>,
     /// Skirmish AI. Default false; only skirmish + rules + true starts it.
@@ -795,6 +811,7 @@ impl Default for StartRequest {
             placement_order: Vec::new(),
             unplaced_reports: Vec::new(),
             hidden_cells: Vec::new(),
+            hidden_sites: Vec::new(),
             map_markers: Vec::new(),
             skirmish_ai: false,
             skirmish_assists: SkirmishAssists::default(),
@@ -1160,6 +1177,7 @@ pub struct BattleSession {
     vision: Option<VisionState>,
     screen_sight: Option<ScreenSight>,
     observer_rings: vision::ObserverRings,
+    map_observers: Vec<vision::MapObserver>,
     satellite: vision::SatelliteSight,
     /// Unit ids already passed to `Mission::register_owner`.
     registered_owners: HashSet<u32>,
@@ -1252,6 +1270,7 @@ impl Default for BattleSession {
             opponents: Vec::new(),
             vision: None,
             screen_sight: None,
+            map_observers: Vec::new(),
             observer_rings: vision::ObserverRings::default(),
             satellite: vision::SatelliteSight::default(),
             registered_owners: HashSet::new(),
@@ -2424,6 +2443,25 @@ impl BattleSession {
             .is_some_and(|battle| battle.bunker_host(id).is_some())
     }
 
+    pub fn grounded_emplacement(&self, ids: &[u32]) -> bool {
+        matches!(ids, [id] if self.battle.as_ref().is_some_and(|b| b.grounded_emplacement(*id)))
+    }
+
+    pub fn full_control_reticle(&self, ids: &[u32], target: u32) -> bool {
+        matches!(ids, [id] if self.battle.as_ref().is_some_and(|b| b.full_control_reticle(*id, target)))
+    }
+
+    /// Only a homogeneous battery of fixed guns owns the group pointer.
+    /// A mobile escort or a deployed infantryman retains its own actions.
+    pub fn fixed_selection(&self, ids: &[u32]) -> Option<FixedFire> {
+        let (&first, rest) = ids.split_first()?;
+        let kind = self.fixed_fire(first)?;
+        (rest.is_empty()
+            || (kind == FixedFire::Emplacement
+                && rest.iter().all(|&id| self.fixed_fire(id) == Some(kind))))
+        .then_some(kind)
+    }
+
     pub fn fixed_fire(&self, id: u32) -> Option<FixedFire> {
         self.battle.as_ref()?.fixed_fire(id)
     }
@@ -2825,9 +2863,17 @@ impl BattleSession {
         self.snapshot_shots(Vec::new(), Vec::new())
     }
 
-    pub fn is_service_depot(&self, target: u32) -> bool {
-        self.battle.as_ref().and_then(|b| b.facility_kind(target))
-            == Some(rera21_sim::battle::BuildingUse::Service)
+    pub fn has_house_entry_rules(&self, target: u32) -> bool {
+        use rera21_sim::battle::BuildingUse;
+        self.battle.as_ref().is_some_and(|battle| {
+            // An allied bunker can still receive an approach order when
+            // its owner cannot be commanded by this player.
+            battle.quarters(target).is_some_and(|q| q.bunker)
+                || matches!(
+                    battle.facility_kind(target),
+                    Some(BuildingUse::Service | BuildingUse::BioReactor)
+                )
+        })
     }
 
     pub fn group_pointer(&self, ids: &[u32], target: u32) -> Option<MemberAction> {
@@ -3579,6 +3625,11 @@ impl BattleSession {
                     mission.opening.player_rof,
                     mission.opening.computer_rof,
                 );
+                // Map openings tick the simulation before dispatching the
+                // first live frame. Raw requests retain explicit tick timing.
+                if native {
+                    mission.bind_scenario_clock();
+                }
                 mission.bind_campaign_profile(&profile.module);
                 mission.seed_recruitment(&req.map_recruitment);
                 mission.carry_globals(req.mission_globals);
@@ -3871,6 +3922,7 @@ impl BattleSession {
                     &mut pending_overlays,
                 );
             }
+            let (wall_sites, excluded) = field::wall_sources(mission.as_ref(), &req.hidden_sites);
             session_bindings.seed_field(
                 &mut prepared,
                 bindings::MapSurface {
@@ -3883,6 +3935,8 @@ impl BattleSession {
                     overlays: &pending_overlays,
                     smudges: &pending_smudges,
                     bridges: &pending_bridges,
+                    hidden_wall_sites: &wall_sites,
+                    excluded_wall_owners: &excluded,
                 },
             );
             prepared.field_seed_bridge_spans(spans);
@@ -4190,6 +4244,7 @@ impl BattleSession {
                 .as_ref()
                 .map_or(0, |r| r.general.leptons_per_sight_increase),
         );
+        self.bind_map_observers(&req.hidden_sites);
         self.satellite = vision::SatelliteSight::default();
         self.registered_owners = registered_owners;
         self.wings = wings::Wings::default();
@@ -4494,6 +4549,7 @@ impl BattleSession {
                         battle,
                         rules,
                         &self.unit_meta,
+                        self.vision.as_ref(),
                         |owner, side| {
                             if let Some((mission, slot)) = self.mission.as_ref().zip(owner) {
                                 mission.houses.ore_is_short(slot)
@@ -6436,7 +6492,7 @@ impl BattleSession {
             return Err("invalid_request");
         };
         if let Some(host) = battle.bunker_host(id)
-            && !battle.is_controlled(id)
+            && battle.player_controls(id)
         {
             return battle
                 .exit_building(host)
@@ -6491,7 +6547,7 @@ impl BattleSession {
                 return None;
             }
             let captive = battle.is_controlled(id);
-            if (!captive && battle.bunker_host(id).is_some()) || battle.can_toggle_stance(id) {
+            if battle.bunker_host(id).is_some() || battle.can_toggle_stance(id) {
                 Some((id, Toggle))
             } else if captive {
                 None
@@ -8009,6 +8065,18 @@ impl BattleSession {
             self.screen_sight.as_mut(),
             order.as_mut(),
         );
+        for observer in &self.map_observers {
+            if !observer.shared && battle.mission_sight_from(Some(observer.house)) != Some(true) {
+                continue;
+            }
+            if let Some(visits) = &mut order {
+                visits.push((observer.visit, self.sight_scratch.len()));
+            }
+            self.sight_scratch.push(observer.source);
+            if let Some(screen) = &mut self.screen_sight {
+                screen.sources.push((observer.source, observer.height));
+            }
+        }
         self.bindings.broadcasts.observe(
             battle,
             self.observer_rings,
@@ -9178,7 +9246,7 @@ fn prepare_battle(
             return Err("invalid_layout");
         }
     }
-    let mut infantry_spots = HashMap::<(i32, i32), (u8, usize, u8)>::new();
+    let mut infantry_spots = HashMap::<(i32, i32, bool), (u8, usize, u8)>::new();
     // MOBILITY_FLY mobiles only; ground (land/water/amphibious/buildings) stay in occupied.
     let mut air_occupied = HashSet::with_capacity(req.units.len());
     let mut deck_occupied = HashSet::with_capacity(req.bridge_units.len());
@@ -9226,9 +9294,7 @@ fn prepare_battle(
                 .and_then(|id| rules?.get(id))
                 .is_some_and(|t| t.kind == unit.kind && t.mobility != MOBILITY_FLY);
         if let Some(spot) = requested
-            && (!can_share
-                || on_deck.contains(&unit.id)
-                || !rera21_sim::map::occupancy::INFANTRY_SUB_CELLS.contains(&spot))
+            && (!can_share || !rera21_sim::map::occupancy::INFANTRY_SUB_CELLS.contains(&spot))
         {
             return Err("invalid_layout");
         }
@@ -9299,6 +9365,26 @@ fn prepare_battle(
             } else if unit.side > max_side {
                 return Err("invalid_units");
             }
+            let deck = on_deck.contains(&unit.id);
+            if can_share {
+                // The first soldier reserves the anchor on its physical
+                // layer below. Further soldiers share only that layer.
+                let key = (unit.x, unit.y, deck);
+                let reserved = requested.map_or(0, |spot| 1u8 << spot);
+                if let Some((side, count, mask)) = infantry_spots.get_mut(&key) {
+                    if *side != unit.side
+                        || *count >= OpeningBudget::INFANTRY_PER_CELL
+                        || *mask & reserved != 0
+                    {
+                        return Err("invalid_layout");
+                    }
+                    *count += 1;
+                    *mask |= reserved;
+                    pending.push((unit.clone(), type_id));
+                    continue;
+                }
+                infantry_spots.insert(key, (unit.side, 1, reserved));
+            }
             let air = unit_uses_air_layer(rules, type_id.as_deref(), unit.kind);
             if unit.kind == 2 {
                 // Ordinary buildings: claim only the anchor here. Full (W,H) goes into
@@ -9358,7 +9444,7 @@ fn prepare_battle(
                         },
                     );
                 }
-            } else if on_deck.contains(&unit.id) {
+            } else if deck {
                 claim_air_anchor_cell(
                     (unit.x, unit.y),
                     (width, height),
@@ -9387,24 +9473,6 @@ fn prepare_battle(
                     voids.as_deref(),
                     &mut occupied,
                 )?;
-            } else if can_share {
-                // Validate the first anchor exactly as for other ground units.
-                // Additional occupants must fit distinct spots of the same side.
-                let cell = (unit.x, unit.y);
-                let reserved = requested.map_or(0, |spot| 1u8 << spot);
-                if let Some((side, count, mask)) = infantry_spots.get_mut(&cell) {
-                    if *side != unit.side
-                        || *count >= OpeningBudget::INFANTRY_PER_CELL
-                        || *mask & reserved != 0
-                    {
-                        return Err("invalid_layout");
-                    }
-                    *count += 1;
-                    *mask |= reserved;
-                } else {
-                    claim_anchor_cell(cell, (width, height), cells, &blocked, &mut occupied)?;
-                    infantry_spots.insert(cell, (unit.side, 1, reserved));
-                }
             } else {
                 claim_anchor_cell(
                     (unit.x, unit.y),

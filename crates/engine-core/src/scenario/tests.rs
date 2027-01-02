@@ -776,28 +776,38 @@ fn wound_flags_follow_the_rules_and_map_reads() {
     };
     let empty = load(Sections::new(), Sections::new());
     assert!(
-        !empty.player_scatter
+        !empty.player_return_fire
+            && !empty.player_scatter
             && empty.mission_responses.scatter(Guard)
             && empty.mission_responses.retaliate(Guard)
     );
-    let first = sections(b"[combatdamage]\nPlayerScatter=Y\n[GUARD]\nScatter=f\nRetaliate=0\n");
+    let first = sections(
+        b"[combatdamage]\nPlayerScatter=Y\nPlayerReturnFire=Y\n[GUARD]\nScatter=f\nRetaliate=0\n",
+    );
     let flags = load(Sections::new(), first.clone());
     assert!(
-        flags.player_scatter
+        flags.player_return_fire
+            && flags.player_scatter
             && !flags.mission_responses.scatter(Guard)
             && !flags.mission_responses.retaliate(Guard)
     );
-    let blank = sections(b"[CombatDamage]\nPlayerScatter=\n[Guard]\nScatter=off\nRetaliate=\n");
+    let blank = sections(
+        b"[CombatDamage]\nPlayerScatter=\nPlayerReturnFire=?\n[Guard]\nScatter=off\nRetaliate=\n",
+    );
     let flags = load(first.clone(), blank);
     assert!(
-        flags.player_scatter
+        flags.player_return_fire
+            && flags.player_scatter
             && !flags.mission_responses.scatter(Guard)
             && !flags.mission_responses.retaliate(Guard)
     );
-    let changed = sections(b"[CombatDamage]\nPlayerScatter=n\n[Guard]\nScatter=1\nRetaliate=t\n");
+    let changed = sections(
+        b"[CombatDamage]\nPlayerScatter=n\nPlayerReturnFire=n\n[Guard]\nScatter=1\nRetaliate=t\n",
+    );
     let flags = load(first, changed);
     assert!(
-        !flags.player_scatter
+        !flags.player_return_fire
+            && !flags.player_scatter
             && flags.mission_responses.scatter(Guard)
             && flags.mission_responses.retaliate(Guard)
     );

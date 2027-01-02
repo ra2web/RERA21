@@ -373,6 +373,12 @@ impl Curtain {
     }
 }
 
+impl super::Control {
+    pub(in crate::battle) fn in_magnetic_transit(&self, id: u32) -> bool {
+        self.status.magnets.iter().any(|m| m.victim == id)
+    }
+}
+
 impl Status {
     pub(super) fn sync_combat(&mut self, combat: CombatDamage) {
         self.combat = combat;
@@ -778,7 +784,7 @@ impl Battle {
     }
 
     pub(in crate::battle) fn carried_by_magnet(&self, id: u32) -> bool {
-        self.control.status.magnets.iter().any(|m| m.victim == id)
+        self.control.in_magnetic_transit(id)
     }
 
     pub(in crate::battle) fn magnet_samples(&self, id: u32) -> Option<[(i16, i16); 2]> {
@@ -1155,11 +1161,15 @@ impl Battle {
         let major = dx.abs().max(dy.abs()).max(1);
         let axis = |d: i32| if d.abs() * 2 >= major { d.signum() } else { 0 };
         let landing = (source.x + axis(dx), source.y + axis(dy));
-        let restore_mobility = self.agents[ti].mobility;
-        if !self.set_mobility(victim, MOBILITY_FLY) {
+        // A moving hull may still be in the cell behind its reservation.
+        // Capture its actual position before releasing the drive track.
+        let ([x, y, _], _) = self.surface_position_at(ti);
+        let (cx, cy) = ((x + 128).div_euclid(256), (y + 128).div_euclid(256));
+        if self.cell_index(cx, cy).is_none() {
             return false;
         }
-        self.interrupt_move(victim);
+        let offset = ((x - cx * 256) as i16, (y - cy * 256) as i16);
+        let restore_mobility = self.agents[ti].mobility;
         self.control.status.magnets.push(MagnetLink {
             attacker,
             victim,
@@ -1168,8 +1178,15 @@ impl Battle {
             landing,
             dropping: false,
             speed: 0,
-            samples: [(0, 0); 2],
+            samples: [offset; 2],
         });
+        if !self.set_mobility(victim, MOBILITY_FLY) {
+            self.control.status.magnets.pop();
+            return false;
+        }
+        self.release_factory_product(ti);
+        self.interrupt_move(victim);
+        self.move_airframe_column(ti, cx, cy);
         true
     }
 
@@ -2535,7 +2552,7 @@ impl Battle {
             if !row.dropping {
                 let source = self.index_of(row.attacker).filter(|&ai| {
                     self.units[ai].hp > 0
-                        && matches!(self.agents[ai].order,
+                        && matches!(self.weapon_order(ai),
                         Order::Attack { target } | Order::Guard { target } if target == row.victim)
                 });
                 if source.is_none_or(|_| self.pull_magnetic(vi, motion, &mut row)) {
@@ -2635,16 +2652,9 @@ impl Battle {
         let y = i32::from(oy) + step(dy);
         let (cx, cy) = ((x + 128).div_euclid(256), (y + 128).div_euclid(256));
         if (cx, cy) != (0, 0) {
-            let Some(next) = self.cell_index(v.x + cx, v.y + cy) else {
-                return true;
-            };
-            if self.layer_mark(next, MOBILITY_FLY) != 0 {
+            if !self.move_airframe_column(vi, v.x + cx, v.y + cy) {
                 return true;
             }
-            self.occ_clear_unit_cells(vi);
-            self.set_layer_mark(next, MOBILITY_FLY, vi as u32 + 1);
-            self.units[vi].x += cx;
-            self.units[vi].y += cy;
             self.invalidate_targeting_index();
         }
         row.samples = [
