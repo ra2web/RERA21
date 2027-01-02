@@ -13,12 +13,12 @@ export function createLock(canvas, { onUnlock, onChange } = {}) {
   // idle -> pending -> locked -> idle, or through leaving after our own exit.
   // The browser confirms every transition asynchronously.
   let phase = 'idle';
-  // A gesture asked for the lock and nothing has withdrawn it since.
+  // Only battlefield requests should retain a grant.
   let wanted = false;
+  let attempted = false;
   // The outstanding request settles through a promise, not document events.
   let promised = false;
   let eligible = false;
-  let enabled = true;
   let disposed = false;
   let reported = false;
 
@@ -84,42 +84,53 @@ export function createLock(canvas, { onUnlock, onChange } = {}) {
   page.addEventListener('pointerlockchange', change);
   page.addEventListener('pointerlockerror', error);
 
+  function request(retain) {
+    if (disposed || (page.pointerLockElement && page.pointerLockElement !== canvas)) return;
+    if (typeof canvas.requestPointerLock !== 'function' || page.hasFocus?.() === false || page.hidden) return;
+    if (phase === 'pending') {
+      // Reuse the outstanding request, even if it had been withdrawn.
+      if (retain) wanted = true;
+      return;
+    }
+    if (phase !== 'idle') return;
+    attempted = true;
+    phase = 'pending';
+    wanted = retain;
+    promised = false;
+    let result;
+    try {
+      result = canvas.requestPointerLock();
+    } catch {
+      return fail();
+    }
+    // Older browsers return undefined and only fire document events.
+    if (typeof result?.then !== 'function') return;
+    promised = true;
+    result.then(() => {
+      change();
+      // Still pending means the lock was granted and lost already.
+      fail();
+    }, fail);
+  }
+
   return {
     sync(value) {
       eligible = Boolean(value);
       if (!eligible) release();
     },
-    enable(value) {
-      enabled = Boolean(value);
-      if (!enabled) release();
+    listen(handlers) {
+      ({ onChange, onUnlock } = handlers);
     },
-    // Call synchronously from the press handler to keep user activation.
+    // Resource loading can outlast transient activation. During a launch
+    // gesture obtain and voluntarily release a grant, never holding a menu.
+    prime() {
+      if (!eligible && !attempted) request(false);
+    },
+    enter() {
+      if (eligible) request(true);
+    },
     gesture(event) {
-      if (disposed || !enabled || !eligible || !isMousePress(event)) return;
-      if (typeof canvas.requestPointerLock !== 'function') return;
-      if (phase === 'pending') {
-        // Reuse the outstanding request, even if it had been withdrawn.
-        wanted = true;
-        return;
-      }
-      if (phase !== 'idle') return;
-      phase = 'pending';
-      wanted = true;
-      promised = false;
-      let result;
-      try {
-        result = canvas.requestPointerLock();
-      } catch {
-        return fail();
-      }
-      // Older browsers return undefined and only fire document events.
-      if (typeof result?.then !== 'function') return;
-      promised = true;
-      result.then(() => {
-        change();
-        // Still pending means the lock was granted and lost already.
-        fail();
-      }, fail);
+      if (eligible && isMousePress(event)) request(true);
     },
     blur() {
       release();

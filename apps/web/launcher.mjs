@@ -1,3 +1,4 @@
+import { createLock } from './lock.mjs';
 import {importFiles, cachedFiles, saveProfile, listLibrary, clearProfile} from './library.mjs';
 import {clearDownloads, download, httpsURL, packageSpec} from './download.mjs';
 
@@ -44,10 +45,9 @@ const words = {
   zipUnsupported:['无法读取此类 ZIP，请在本机解压后选择游戏目录。','Unsupported ZIP. Extract it locally and select the game folder.'],
   limit:['文件过大或数量过多。','Too many files or file too large.'],
   verifyFailed:['无法启动校验，请重试。','Verification failed to start. Try again.'],
-  screen:['游戏画面','Game screen'],toolbar:['游戏工具栏','Game controls'],
-  audio:['开启声音','Sound on'],mute:['关闭声音','Mute'],lock:['锁定鼠标','Lock pointer'],
-  free:['自由鼠标','Free pointer'],locked:['已锁定 · Esc','Locked · Esc'],
-  full:['全屏','Full screen'],window:['窗口化','Windowed'],leave:['退出游戏','Exit game'],
+  screen:['游戏画面','Game screen'],
+  audio:['开启声音','Sound on'],mute:['关闭声音','Mute'],leave:['退出游戏','Exit game'],
+  fullError:['浏览器未允许切换全屏。','Your browser did not allow fullscreen.'],
   leaveConfirm:['退出当前游戏并返回启动页？','End this game and return to the launcher?'],
   back:['返回游戏','Back to game'],close:['关闭','Close'],
   blocked:['浏览器未打开新窗口，请点击下方网址。','Click below to open the website.'],
@@ -243,6 +243,9 @@ export async function launcher(start) {
       saving=null;
     });
   }
+  // A touch on a hybrid device takes precedence over its attached mouse.
+  let mouse = matchMedia('(any-pointer: fine)').matches;
+  document.addEventListener('pointerdown', e => { mouse = e.pointerType === 'mouse'; }, true);
   async function play({files, source}={}) {
     if (pending || saving || !catalogReady) return;
     if (!files && !source && !installed(profile) && !preset()) return open('import');
@@ -253,6 +256,8 @@ export async function launcher(start) {
       return;
     }
     panel.close();
+    const lock = createLock($('canvas'));
+    if (direct && mouse && document.hasFocus()) lock.prime();
     pending=new AbortController();
     const {signal}=pending;
     busy(true);error.hidden=true;warning=null;
@@ -283,10 +288,11 @@ export async function launcher(start) {
       signal.throwIfAborted();
       body.hidden=true;status.textContent=t('launch');status.hidden=false;
       const id=profile;
-      start({files:mount,font,profile,direct,locale,t,stop,ready:()=>{
+      start({files:mount,font,profile,direct,locale,t,mouse,lock,stop,ready:()=>{
         if(save) store(mount,id);
       }});
     } catch(e) {
+      lock.dispose();
       if (e.code==='fontError') fontProblem=true;
       await refresh();
       stop(displayError(e));

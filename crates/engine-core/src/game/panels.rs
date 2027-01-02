@@ -82,6 +82,9 @@ impl Game {
     }
 
     pub(super) fn prepare_options(&mut self) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        self.hud
+            .set_browser_fullscreen(self.display.browser_fullscreen());
         // Browsers have no local slot directory. Report this only when
         // the player explicitly asks to load or save a game.
         if !cfg!(target_arch = "wasm32") && self.hud.needs_slots() {

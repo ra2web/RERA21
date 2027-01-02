@@ -80,13 +80,10 @@ test('is enabled by default and locks on an eligible press', async () => {
   assert.deepEqual(t.log, [true]);
 });
 
-test('ignores ineligible, disabled and non-mouse gestures', () => {
+test('ignores ineligible and non-mouse gestures', () => {
   const t = setup();
   t.lock.gesture(press);
   t.lock.sync(true);
-  t.lock.enable(false);
-  t.lock.gesture(press);
-  t.lock.enable(true);
   for (const event of [
     undefined,
     { type: 'keydown' },
@@ -128,7 +125,6 @@ test('reports Escape exactly once and can lock again', async () => {
 
 for (const [name, exit] of [
   ['sync(false)', lock => lock.sync(false)],
-  ['enable(false)', lock => lock.enable(false)],
   ['blur()', lock => lock.blur()]
 ]) {
   test(`${name} exits once without onUnlock`, async () => {
@@ -274,7 +270,6 @@ test('is inert without Pointer Lock support', () => {
   t.lock.sync(true);
   t.lock.gesture(press);
   t.lock.blur();
-  t.lock.enable(false);
   t.lock.dispose();
   assert.equal(t.lock.locked, false);
   assert.deepEqual(t.log, []);
@@ -293,7 +288,6 @@ test('dispose while locked reports once, exits and detaches', async () => {
   assert.deepEqual(t.log, [false]);
   assert.equal(t.state.listeners, 0);
   t.lock.sync(true);
-  t.lock.enable(true);
   t.lock.gesture(press);
   assert.equal(t.requests.length, 1);
 });
@@ -343,4 +337,29 @@ test('callbacks may re-enter the controller', async () => {
   page.dispatchEvent(new Event('pointerlockchange'));
   // Disposing from onChange suppresses the callback that would follow.
   assert.deepEqual(log, [true, false]);
+});
+
+test('a launch gesture releases its grant until gameplay starts', async () => {
+  const t = setup();
+  t.lock.prime();
+  await t.grant();
+  assert.equal(t.state.exits, 1);
+  t.unlocked();
+  assert.deepEqual(t.log, []);
+  t.lock.sync(true);
+  t.lock.enter();
+  await t.grant();
+  assert.deepEqual(t.log, [true]);
+});
+
+test('a denied launch request is not repeated while navigating menus', async () => {
+  const t = setup();
+  t.lock.prime();
+  t.requests[0].reject(new Error('denied'));
+  await flush();
+  t.lock.prime();
+  assert.equal(t.requests.length, 1);
+  t.lock.sync(true);
+  t.lock.gesture(press);
+  assert.equal(t.requests.length, 2);
 });

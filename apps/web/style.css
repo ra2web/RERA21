@@ -88,9 +88,10 @@ input[type=url]{color:#ffe4ae;width:100%;margin:8px 0 12px;background:black;bord
 #management>button{margin:3px 3px 2px 0}
 canvas{width:min(100cqw,133.33333cqh);height:auto;aspect-ratio:4/3;display:block;outline:none;touch-action:none}
 canvas.playing{cursor:none}
-#toolbar,#saving,output{position:absolute;z-index:2;max-width:98%;background:#171215ec;box-shadow:0 3px 12px #0008;border:1px solid #564238;border-radius:4px;padding:5px}
-#toolbar{top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;display:flex;align-items:center;gap:5px;opacity:.65}
-#actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:center}
+#toolbar,#notice,#saving,output{position:absolute;z-index:2;max-width:98%;background:#171215ec;box-shadow:0 3px 12px #0008;border:1px solid #564238;border-radius:4px;padding:5px}
+#toolbar{top:max(10px,env(safe-area-inset-top));left:max(10px,env(safe-area-inset-left));display:flex;gap:5px;opacity:.65}
+#notice,#saving{pointer-events:none}
+#notice{top:20%;color:var(--gold);padding:8px 14px}
 #toolbar:hover,#toolbar:focus-within{opacity:1}
 #toolbar button{padding:6px 10px;font-size:13px}
 #saving{bottom:14px;font-size:12px;padding:5px 10px}

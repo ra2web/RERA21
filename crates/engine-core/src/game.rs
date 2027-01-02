@@ -1485,6 +1485,35 @@ impl Game {
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn set_browser_fullscreen(&mut self, active: bool, supported: bool) {
+        self.display.observe_browser_fullscreen(active, supported);
+        self.hud
+            .set_browser_fullscreen(self.display.browser_fullscreen());
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn browser_fullscreen_rect(&self) -> Option<crate::menu::dialogs::Rect> {
+        if !self.host_available || self.quit || self.is_loading() || self.asset_page.is_some() {
+            return None;
+        }
+        self.display.browser_fullscreen()?;
+        if self.in_shell() {
+            if self.intro_pending {
+                return None;
+            }
+            self.menu.as_ref()?.browser_fullscreen_rect()
+        } else if self.hud.menu
+            && self.results.is_none()
+            && self.debrief.is_none()
+            && !self.closing()
+        {
+            self.hud.browser_fullscreen_rect()
+        } else {
+            None
+        }
+    }
+
     fn shell_pointer(&mut self, action: &str, x: i32, y: i32) {
         if let Some(page) = &mut self.asset_page {
             return page.pointer(action, x, y);
