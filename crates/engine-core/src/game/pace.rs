@@ -199,6 +199,15 @@ impl LocalPace {
         }
     }
 
+    pub(super) fn between_frames(&self) -> bool {
+        matches!(rate(self.level), Rate::PerSecond(hz) if hz > SPEED_SIX_HZ)
+    }
+
+    // Only return whole timed steps that a dispatch reserved but did not run.
+    pub(super) fn defer(&mut self, steps: u32) {
+        self.credit += u128::from(steps) * UNIT;
+    }
+
     pub(super) fn alpha(&self) -> f64 {
         self.fraction(Instant::now())
     }
@@ -331,6 +340,28 @@ mod tests {
         c.change_at(7, switch);
         assert_eq!(c.fraction(switch), 0.5);
         assert_eq!(c.poll(switch + Duration::from_millis(5), 8).0, 1);
+    }
+
+    #[test]
+    fn interrupted_dispatch_keeps_timed_work_through_pause_and_speed_change() {
+        let mut clock = LocalPace::default();
+        let t = clock.origin;
+        let at = |ms| t + Duration::from_millis(ms);
+        clock.change_at(8, t);
+        assert!(clock.between_frames());
+        assert_eq!(clock.poll(t, 8).0, 0);
+        assert_eq!(clock.poll(at(25), 8).0, 7);
+        clock.defer(5);
+        clock.suspend(at(26));
+        clock.change_at(7, at(500));
+        assert!(clock.between_frames());
+        assert_eq!(clock.poll(at(800), 8).0, 5);
+        assert_eq!(clock.poll(at(801), 8).0, 0);
+        assert_eq!(clock.poll(at(802), 8).0, 1);
+        for level in [6, 5, 9] {
+            clock.change_at(level, at(802));
+            assert!(!clock.between_frames());
+        }
     }
 
     #[test]

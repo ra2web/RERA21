@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openEngine, presenter, watchProgress } from './runtime.mjs';
+import { openEngine, presentationLoop, presenter, simulationWake, watchProgress } from './runtime.mjs';
 
 function host(overrides, reply) {
   const workers = [];
@@ -177,4 +177,73 @@ test('cancelling during pool startup releases the engine without trying serial',
   assert.equal(platform.workers[0].terminated, true);
   await assert.rejects(openEngine(platform, undefined, controller.signal), { name: 'AbortError' });
   assert.equal(platform.workers.length, 1);
+});
+
+test('simulation wakes interleave input, retain a single dispatch and cancel on hide', () => {
+  const pending = [], timers = new Map(), seen = [];
+  let id = 0;
+  const host = {
+    MessageChannel: class {
+      port1 = {};
+      port2 = { postMessage: () => pending.push(() => this.port1.onmessage()) };
+    },
+    setTimeout(fn, delay) {
+      assert.equal(delay, 3);
+      timers.set(++id, fn);
+      return id;
+    },
+    clearTimeout(token) { timers.delete(token); }
+  };
+  const turns = [0, 2.3, -1];
+  const wake = simulationWake(host, () => {
+    seen.push('turn');
+    if (!turns.length) throw Error('worker failed');
+    return turns.shift();
+  }, e => seen.push(e.message));
+  wake.start();
+  wake.start();
+  pending.push(() => seen.push('input'));
+  while (pending.length) pending.shift()();
+  assert.deepEqual(seen, ['turn', 'input', 'turn']);
+  assert.equal(timers.size, 1);
+  wake.stop();
+  assert.equal(timers.size, 0);
+  wake.start();
+  wake.stop();
+  pending.shift()();
+  assert.equal(seen.length, 3);
+  wake.start();
+  pending.shift()();
+  assert.equal(pending.length + timers.size, 0);
+  wake.start();
+  pending.shift()();
+  assert.equal(seen.at(-1), 'worker failed');
+  assert.equal(pending.length + timers.size, 0);
+});
+
+test('restoring focus during an in-flight frame retains one request', () => {
+  let active = true, drawn = 0;
+  const callbacks = [];
+  const loop = presentationLoop(cb => callbacks.push(cb), () => active, () => drawn++);
+  loop.boot();
+  active = false;
+  callbacks.shift()();
+  active = true;
+  loop.resume();
+  loop.resume();
+  assert.equal(drawn, 0);
+  assert.ok(loop.waiting());
+  loop.complete();
+  assert.equal(drawn, 1);
+  assert.equal(callbacks.length, 1);
+  callbacks.shift()();
+  assert.equal(drawn, 1);
+  loop.complete();
+  assert.equal(drawn, 2);
+  loop.complete();
+  assert.ok(!loop.waiting());
+  active = false;
+  callbacks.shift()();
+  assert.equal(callbacks.length, 0);
+  assert.equal(drawn, 2);
 });

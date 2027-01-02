@@ -53,7 +53,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
       if (hitFull(x, y)) toggleFull();
     }
   }
-  let held = null, active = !document.hidden, unlocking = false, usingTouch = false;
+  let held = null, active = !document.hidden && document.hasFocus(), unlocking = false, usingTouch = false;
   const fingers = new Set();
   const stop = new AbortController();
   const options = { signal: stop.signal };

@@ -24,7 +24,7 @@ use winit::window::{Window, WindowId};
 use crate::canvas::Canvas;
 use crate::commands::Chord;
 use crate::config::Config;
-use crate::game::Game;
+use crate::game::{Game, INPUT_SLICE};
 use crate::menu::font::Overlay;
 use crate::present::{CONTENT_HEIGHT, CONTENT_WIDTH, Presenter, logical};
 
@@ -33,8 +33,6 @@ mod mac_mouse;
 
 // Pace the surface independently. A simulation wake does not imply a repaint.
 const PAINT_PERIOD: Duration = Duration::from_millis(15);
-// Yield to queued input between slices even when simulation is always due.
-const INPUT_SLICE: Duration = Duration::from_millis(5);
 
 /// Run the desktop shell until the window closes, the game quits, or `--frames` completes.
 pub fn run(

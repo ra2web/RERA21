@@ -13,9 +13,9 @@ function dispatch(target, type, props = {}) {
 
 // Exercise the real attachInput and createLock listeners. As in a browser, a
 // request, the document's lock change and the worker's next frame are separate.
-function setup(t, { supported = true, off = false, mouse = false } = {}) {
+function setup(t, { supported = true, off = false, mouse = false, focused = true } = {}) {
   const packets = [], captures = [], requests = [];
-  const state = { focused: true, exits: 0 };
+  const state = { focused, exits: 0 };
   const rect = { left: 20, top: 10, width: 640, height: 320 };
   const classes = new Set();
   state.full = 0;
@@ -178,6 +178,20 @@ for (const first of ['keydown', 'pointerlockchange']) {
     assert.deepEqual(b.packets.at(-1), { key: ['Escape', true] });
   });
 }
+
+test('a visible window that lost focus during loading waits for focus before taking input', t => {
+  const b = setup(t, { focused: false });
+  b.frame();
+  b.fire('pointerdown');
+  assert.equal(b.requests.length, 0);
+  assert.deepEqual(b.packets, []);
+  b.state.focused = true;
+  dispatch(b.window, 'focus');
+  assert.deepEqual(b.packets, [{ focus: true }]);
+  b.frame();
+  b.fire('pointerdown');
+  assert.ok(b.packets.some(packet => packet.pointer));
+});
 
 test('blur cancels a drag and returning to a visible battle requests capture once', async t => {
   const b = setup(t);

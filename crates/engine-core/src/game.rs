@@ -63,6 +63,8 @@ const TILE_HALF_H: i32 = 15;
 const EDGE_SPEED: f64 = 0.55;
 const CAM_KEY_STEP: i32 = 48;
 const MAX_STEP_BATCH: u32 = 8;
+// Check deadlines only between complete local ticks, never inside simulation.
+pub(crate) const INPUT_SLICE: web_time::Duration = web_time::Duration::from_millis(4);
 use crate::config::MAX_SPEED;
 pub(crate) const BAR_Y0: i32 = 928;
 
@@ -1073,12 +1075,14 @@ impl Game {
             .filter(|_| self.running())
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn free_running(&self) -> bool {
         self.clock.free_running() && self.running()
     }
 
     // A new order needs a simulation step before the surface can show its
     // new endpoint. It does not move the normal presentation deadline.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn order_needs_step(&self) -> bool {
         self.pending_order_tick == Some(self.tick()) && self.free_running()
     }
@@ -1106,25 +1110,49 @@ impl Game {
             self.suspend_clock(now);
             return None;
         }
-        let batch = self.step_budget();
-        if batch == 0 {
-            // Leave any remaining time on the clock until the next paint.
-            return None;
-        }
-        // A late wake after a long present must still advance the game.
-        // If the current scene is already newer than the last presentation,
-        // give it to the surface before starting another free-running turn.
+        let mut batch = self.step_budget();
+        let timed = self.clock.between_frames() && self.cfg.setup.lan_humans == 0;
         let free = self.clock.free_running();
-        if free && now >= paint && self.tick() != shown_tick && !self.order_needs_step() {
+        let advanced = self.tick().wrapping_sub(shown_tick);
+        if now >= paint {
+            // When a new endpoint is already ready, give it to the surface.
+            // A pending order still needs its first turn before presentation.
+            if advanced != 0 && (free || timed) && self.pending_order_tick != Some(self.tick()) {
+                return None;
+            }
+            if timed {
+                batch = batch.min(1);
+            }
+        }
+        if batch == 0 {
             return None;
         }
-        // In uncapped play a complete turn includes a scene update. Timed
-        // gears may still dispatch multiple steps to pay down their credit.
         let (steps, next) = self.clock.poll(now, turn_budget(free, batch));
-        if steps > 0 {
+        if steps == 0 {
+            return Some(next);
+        }
+        if !timed {
             self.run_steps(steps);
+            return Some(next);
+        }
+        // The wall clock only decides when to return to the event loop.
+        // Repay unused reservations before polling, even after a speed change.
+        let before = self.tick();
+        self.run_local_batch(steps, Some(paint.min(now + INPUT_SLICE)));
+        let remaining = steps.saturating_sub(self.tick().wrapping_sub(before));
+        if remaining > 0 && self.running() {
+            self.clock.defer(remaining);
+            return Some(now);
         }
         Some(next)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn pump_between_frames(&mut self, now: Instant, shown: u32) -> Option<Instant> {
+        if !self.clock.between_frames() {
+            return None;
+        }
+        self.pump_clock(now, now + INPUT_SLICE, shown)
     }
 
     /// Explicit, frame-indexed playback for deterministic capture scripts.
@@ -2520,10 +2548,14 @@ impl Game {
             if self.hud.paused || self.hud.menu || self.session.is_none() {
                 break;
             }
-            let mut selected = std::mem::take(&mut self.step_selection);
-            selected.clone_from(&self.input.selected);
-            self.dispatch(Request::Step { ticks: n, selected });
+            self.run_local_batch(n, None);
         }
+    }
+
+    fn run_local_batch(&mut self, ticks: u32, deadline: Option<Instant>) {
+        let mut selected = std::mem::take(&mut self.step_selection);
+        selected.clone_from(&self.input.selected);
+        self.apply_order_until(Request::Step { ticks, selected }, None, deadline);
     }
 
     fn dispatch(&mut self, request: Request) {
@@ -2586,7 +2618,16 @@ impl Game {
         self.apply_order(request, _input_at);
     }
 
-    fn apply_order(&mut self, request: Request, _input_at: Option<Instant>) {
+    fn apply_order(&mut self, request: Request, input_at: Option<Instant>) {
+        self.apply_order_until(request, input_at, None);
+    }
+
+    fn apply_order_until(
+        &mut self,
+        request: Request,
+        _input_at: Option<Instant>,
+        deadline: Option<Instant>,
+    ) {
         let tick = self.tick();
         let stepping = matches!(request, Request::Step { .. });
         let attacking = matches!(
@@ -2657,7 +2698,9 @@ impl Game {
         let cue = OrderCue::from_request(&request, session);
         let resp = match request {
             Request::Step { ticks, selected } => {
-                let response = session.step_while(ticks, &selected, || true);
+                let response = session.step_while(ticks, &selected, || {
+                    deadline.is_none_or(|end| Instant::now() < end)
+                });
                 self.step_selection = selected;
                 response
             }

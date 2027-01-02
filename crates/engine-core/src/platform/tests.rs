@@ -65,14 +65,14 @@ fn timer_rechecks_converge_without_spinning_or_rebasing_the_deadline() {
 #[test]
 fn due_batches_share_a_wake_and_yield_to_paint_and_input() {
     let start = Instant::now();
-    for (paint_ms, expected_ms) in [(2, 2), (15, 5)] {
+    for period in [INPUT_SLICE / 2, PAINT_PERIOD] {
         let mut elapsed = Duration::ZERO;
         let mut batches = 0;
         let next = pump_due(
             start,
-            start + Duration::from_millis(paint_ms),
+            start + period,
             |limit| {
-                assert_eq!(limit, start + Duration::from_millis(paint_ms));
+                assert_eq!(limit, start + period);
                 batches += 1;
                 Some(start)
             },
@@ -82,7 +82,10 @@ fn due_batches_share_a_wake_and_yield_to_paint_and_input() {
             },
         );
         assert_eq!(next, Some(start));
-        assert_eq!(batches, expected_ms * 4);
+        assert_eq!(
+            Duration::from_micros(250) * batches,
+            period.min(INPUT_SLICE)
+        );
     }
 }
 
