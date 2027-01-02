@@ -2086,6 +2086,7 @@ dependencies = [
  "socket2",
  "swash",
  "sys-locale",
+ "tactum",
  "tempfile",
  "ureq",
  "wasm-bindgen",
@@ -2533,6 +2534,12 @@ checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "tactum"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "992fcbdbf50d4d803d3bd37c8a707e1538b2febbb1384812550531652d9891ce"
 
 [[package]]
 name = "tempfile"

@@ -58,6 +58,164 @@ pub(crate) fn pick_map(folder: bool) -> Option<std::sync::mpsc::Receiver<PathBuf
 
 static PICKED_PATHS: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
 
+/// Input event pushed from a native host shell (e.g. iPadOS trackpad, mouse,
+/// or hardware keyboard) when `winit` does not expose those events directly.
+#[cfg(any(target_os = "ios", test))]
+pub use tactum::{HostInputEvent, MouseButton, PointerKind};
+#[cfg(target_os = "ios")]
+pub use tactum::{ScrollPhase, ScrollUnit};
+
+/// Device changes share the input FIFO so a cancelled press cannot be
+/// interpreted as a release on the next device.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostEvent {
+    Input(HostInputEvent),
+    CancelPointer,
+    CancelKeys,
+    HardwareChanged(bool),
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl From<HostInputEvent> for HostEvent {
+    fn from(event: HostInputEvent) -> Self {
+        Self::Input(event)
+    }
+}
+
+#[cfg(target_os = "ios")]
+static HARDWARE_INPUT_PRESENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Publish whether a hardware keyboard, trackpad, or mouse is currently attached.
+/// Used on iOS/iPadOS so devices with physical input default to the classic
+/// desktop HUD instead of the floating mobile touch overlay.
+#[cfg(target_os = "ios")]
+pub fn set_hardware_input_present(present: bool) {
+    let changed =
+        HARDWARE_INPUT_PRESENT.swap(present, std::sync::atomic::Ordering::AcqRel) != present;
+    if changed {
+        push_host_input(HostEvent::HardwareChanged(present));
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn hardware_input_present() -> bool {
+    HARDWARE_INPUT_PRESENT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "ios", test))]
+static HOST_INPUTS: Mutex<VecDeque<HostEvent>> = Mutex::new(VecDeque::new());
+
+#[cfg(target_os = "ios")]
+static WAKE_LOOP: Mutex<Option<winit::event_loop::EventLoopProxy<()>>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+static CURSOR_VISIBILITY_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+static POINTER_LOCK_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+static APP_EXIT_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+pub(crate) fn set_event_loop_proxy(proxy: winit::event_loop::EventLoopProxy<()>) {
+    if let Ok(mut slot) = WAKE_LOOP.lock() {
+        *slot = Some(proxy);
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn wake_event_loop() {
+    if let Ok(slot) = WAKE_LOOP.lock()
+        && let Some(proxy) = slot.as_ref()
+    {
+        let _ = proxy.send_event(());
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn wake_event_loop() {}
+
+/// Register a host callback notified when the in-game software cursor should
+/// hide or show the system pointer (used on iPadOS).
+#[cfg(target_os = "ios")]
+pub fn set_cursor_visibility_hook(hook: fn(bool)) {
+    if let Ok(mut slot) = CURSOR_VISIBILITY_HOOK.lock() {
+        *slot = Some(hook);
+    }
+}
+
+/// Notify the host shell whether the software cursor is currently hiding the
+/// system pointer.
+#[cfg(target_os = "ios")]
+pub(crate) fn notify_cursor_hidden(hidden: bool) {
+    if let Ok(slot) = CURSOR_VISIBILITY_HOOK.lock()
+        && let Some(hook) = *slot
+    {
+        hook(hidden);
+    }
+}
+
+/// Register a host callback notified when the battle view should request or
+/// release OS pointer lock (used on iPadOS with `GCMouse` + `prefersPointerLocked`).
+#[cfg(target_os = "ios")]
+pub fn set_pointer_lock_hook(hook: fn(bool)) {
+    if let Ok(mut slot) = POINTER_LOCK_HOOK.lock() {
+        *slot = Some(hook);
+    }
+}
+
+/// Notify the host shell whether pointer lock is currently requested.
+#[cfg(target_os = "ios")]
+pub(crate) fn notify_pointer_lock(locked: bool) {
+    if let Ok(slot) = POINTER_LOCK_HOOK.lock()
+        && let Some(hook) = *slot
+    {
+        hook(locked);
+    }
+}
+
+/// Register a host callback invoked when the user chooses to exit the app on iOS
+/// (`winit::event_loop::ActiveEventLoop::exit` is a no-op on iOS).
+#[cfg(target_os = "ios")]
+pub fn set_app_exit_hook(hook: fn()) {
+    if let Ok(mut slot) = APP_EXIT_HOOK.lock() {
+        *slot = Some(hook);
+    }
+}
+
+/// Notify the iOS host shell to cleanly deactivate services and exit the process.
+#[cfg(target_os = "ios")]
+pub(crate) fn notify_app_exit() {
+    if let Ok(slot) = APP_EXIT_HOOK.lock()
+        && let Some(hook) = *slot
+    {
+        hook();
+    }
+}
+
+/// Enqueue a native host input event and wake the event loop immediately.
+#[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn push_host_input(event: impl Into<HostEvent>) {
+    if let Ok(mut queue) = HOST_INPUTS.lock() {
+        queue.push_back(event.into());
+    }
+    wake_event_loop();
+}
+
+/// Drain all host input events queued since the last poll.
+#[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn take_host_inputs() -> Vec<HostEvent> {
+    let Ok(mut queue) = HOST_INPUTS.lock() else {
+        return Vec::new();
+    };
+    queue.drain(..).collect()
+}
+
 /// Register a host clipboard text reader (used when `arboard` is unavailable).
 #[allow(dead_code)] // Consumed by platform shells (e.g. iOS UIPasteboard) via library entry.
 pub fn set_clipboard_reader(reader: ClipboardReader) {
@@ -105,11 +263,13 @@ pub fn push_picked_path(path: PathBuf) {
         // A closed map dialog drops the receiver. Do not forward late results
         // to a different import flow.
         let _ = tx.send(path);
+        wake_event_loop();
         return;
     }
     if let Ok(mut queue) = PICKED_PATHS.lock() {
         queue.push_back(path);
     }
+    wake_event_loop();
 }
 
 /// Leave later results queued while the client processes an earlier selection.

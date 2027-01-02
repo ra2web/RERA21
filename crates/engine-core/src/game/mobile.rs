@@ -3,7 +3,7 @@
 mod chrome;
 mod layout;
 
-use super::{Canvas, Game, Mode};
+use super::{Canvas, Game, Mode, PressOrigin};
 use crate::commands::{Command, Team};
 use crate::hud::touch::{Button, Panel};
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,18 +166,36 @@ struct StickDrag {
     center: Point,
 }
 
+/// Finger ownership is independent of the optional on-screen controls.
+pub(super) struct Contacts {
+    pub(super) touch: Touch,
+    start: Instant,
+    pub(super) hardware: bool,
+    in_battle: bool,
+    modifiers: (bool, bool, bool),
+}
+
+impl Contacts {
+    pub(super) fn new(hardware: bool) -> Self {
+        Self {
+            touch: Touch::default(),
+            start: Instant::now(),
+            hardware,
+            in_battle: false,
+            modifiers: (false, false, false),
+        }
+    }
+}
+
 pub(super) struct Controls {
     drag: Option<StickDrag>,
-    touch: Touch,
     chrome: Chrome,
     prefs: Prefs,
     pub(super) panel: Panel,
     overlay: Overlay,
     layout: Layout,
-    start: Instant,
     last: Instant,
     carry: (f32, f32),
-    in_battle: bool,
     transmission: bool,
 }
 
@@ -204,16 +222,13 @@ impl Controls {
         let layout = panel.layout(&prefs, &Overlay::default());
         Self {
             drag: None,
-            touch: Touch::default(),
             chrome: Chrome::default(),
             prefs,
             panel,
             overlay: Overlay::default(),
             layout,
-            start: now,
             last: now,
             carry: (0., 0.),
-            in_battle: false,
             transmission: false,
         }
     }
@@ -233,14 +248,14 @@ impl Panel {
     }
 }
 impl Controls {
-    pub(super) fn set_transmission(&mut self, active: bool) {
+    pub(super) fn set_transmission(&mut self, active: bool, touch: &mut Touch) {
         if active != self.transmission {
-            self.touch.cancel_sidebar();
+            touch.cancel_sidebar();
             self.transmission = active;
         }
     }
 
-    fn drag_stick(&mut self, pos: Point, phase: Phase) {
+    fn drag_stick(&mut self, pos: Point, phase: Phase, touch: &mut Touch) {
         match phase {
             Phase::Start => {
                 self.drag = self.layout.stick.map(|(center, _)| StickDrag {
@@ -267,17 +282,17 @@ impl Controls {
                     self.drag = None;
                 }
             }
-            Phase::Cancel => self.refresh(),
+            Phase::Cancel => self.refresh(touch),
         }
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, touch: &mut Touch) {
         if self.drag.take().is_some() {
             // The grip owned all contacts. Reflow invalidates its coordinate space.
-            self.touch.reset();
+            touch.reset();
         }
         self.layout = self.panel.layout(&self.prefs, &self.overlay);
-        self.touch.retain_stick(self.layout.stick);
+        touch.retain_stick(self.layout.stick);
         if self.overlay.settings {
             // The settings sheet covers the controls without resizing the field.
             let base = self.panel.layout(
@@ -294,7 +309,7 @@ impl Controls {
 
     /// Reserve the sidebar, left dock and bottom rail. Individual buttons and
     /// the joystick float over the field and never extend camera travel.
-    pub(super) fn geometry(&mut self, width: i32) -> (i32, Point) {
+    pub(super) fn geometry(&mut self, width: i32, touch: &mut Touch) -> (i32, Point) {
         let next = Panel::new(
             width,
             self.overlay.collapsed && !self.transmission,
@@ -303,20 +318,17 @@ impl Controls {
         .with_columns(self.prefs.columns);
         if self.panel != next {
             self.panel = next;
-            self.refresh();
+            self.refresh(touch);
         }
         (next.reserve(), (self.layout.dock.w, self.layout.bottom.h))
-    }
-    fn time(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
     }
     pub(super) fn disarm(&mut self) {
         self.overlay.armed = None;
     }
-    fn clear(&mut self) {
-        self.touch.reset();
+    fn clear(&mut self, touch: &mut Touch) {
+        touch.reset();
         if self.drag.is_some() {
-            self.refresh();
+            self.refresh(touch);
         }
         self.disarm();
         self.carry = (0., 0.);
@@ -326,24 +338,74 @@ impl Controls {
 impl Game {
     pub(crate) fn cancel_contacts(&mut self) {
         if let Some(controls) = self.mobile.as_mut() {
-            controls.clear();
-            self.leave_canvas();
+            controls.clear(&mut self.contacts.touch);
+        } else {
+            self.contacts.touch.reset();
         }
+        self.leave_canvas();
     }
 
     pub(crate) fn use_mouse(&mut self) {
-        if !cfg!(any(target_os = "ios", target_os = "android")) && self.mobile.is_some() {
+        if !cfg!(target_os = "android") && self.mobile.is_some() {
             self.cancel_contacts();
             self.mobile = None;
         }
     }
 
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn set_hardware_input(&mut self, present: bool) {
+        if self.contacts.hardware == present {
+            return;
+        }
+        self.cancel_contacts();
+        self.contacts.hardware = present;
+        self.contacts.modifiers = (false, false, false);
+        if present {
+            self.mobile = None;
+        }
+        // Restore the overlay on a new contact, never on a release from the old layout.
+    }
+
+    pub(crate) fn has_touch_input(&self) -> bool {
+        self.mobile.is_some() || self.contacts.hardware
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn contact_active(&self) -> bool {
+        self.contacts.touch.active()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn set_contact_modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        self.contacts.modifiers = (shift, ctrl, alt);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_on_field(&self, pt: (i32, i32)) -> bool {
+        self.battle_surface()
+            && !self.hud.paused
+            && !self.mission_locked()
+            && self.viewport.field.contains(pt)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pointer_pan(&mut self, from: (i32, i32), to: (i32, i32)) {
+        if self.hud.paused || self.mission_locked() {
+            return;
+        }
+        let field = self.viewport.field;
+        let (x, y) = field.point(from);
+        let (x1, y1) = field.point(to);
+        self.pan_cam(x - x1, y - y1);
+    }
+
     pub(super) fn reset_controls(&mut self) {
+        self.contacts.touch.reset();
         if let Some(controls) = self.mobile.as_mut() {
-            controls.clear();
+            controls.clear(&mut self.contacts.touch);
             controls.transmission = false;
             controls.overlay = Overlay::default();
-            controls.refresh();
+            controls.refresh(&mut self.contacts.touch);
         }
     }
 
@@ -352,7 +414,14 @@ impl Game {
             return Zone::Ui;
         }
         let Some(m) = self.mobile.as_ref() else {
-            return Zone::Ignore;
+            return match self.viewport.field.zone(raw.0, raw.1, false) {
+                // The HUD retains its briefing and options during mission locks.
+                PressOrigin::Hud => self.radar_zone(raw).unwrap_or(Zone::Scroll),
+                _ if self.hud.paused || self.mission_locked() => Zone::Ignore,
+                PressOrigin::Field if self.input.mode != Mode::Normal => Zone::Aim,
+                PressOrigin::Field => Zone::Field,
+                PressOrigin::Bar => Zone::Ui,
+            };
         };
         if let Some(hit) = m.layout.hit(raw.0, raw.1) {
             return hit;
@@ -369,16 +438,11 @@ impl Game {
                     Button::Event => EVENT,
                 });
             }
-            let (x, y) = raw;
             if self.hud.touch_radar(raw) && !self.touch_radar_enabled() {
                 return Zone::Ignore;
             }
-            if let Some(spot) = self.radar_spot(x, y) {
-                return if self.radar_power(spot).is_some() || self.radar_order(spot).is_some() {
-                    Zone::RadarAction
-                } else {
-                    Zone::Radar
-                };
+            if let Some(zone) = self.radar_zone(raw) {
+                return zone;
             }
             if self.hud.touch_grid(raw) && !self.hud.paused && !self.mission_locked() {
                 return Zone::Production;
@@ -398,57 +462,70 @@ impl Game {
         }
     }
 
+    fn radar_zone(&self, (x, y): Point) -> Option<Zone> {
+        let spot = self.radar_spot(x, y)?;
+        Some(if !self.touch_radar_enabled() {
+            Zone::Ignore
+        } else if self.radar_power(spot).is_some() || self.radar_order(spot).is_some() {
+            Zone::RadarAction
+        } else {
+            Zone::Radar
+        })
+    }
+
     /// Host points are normalized once, before the first contact owns a zone.
     pub(crate) fn contact(&mut self, id: u64, phase: Phase, pos: Point) {
-        if self.mobile.is_none() {
+        if self.mobile.is_none() && !self.contacts.hardware {
             if phase != Phase::Start {
                 return;
             }
             self.leave_canvas();
-            let mut controls = Box::<Controls>::default();
-            controls.in_battle = self.battle_surface();
-            self.mobile = Some(controls);
-            // A hybrid host still shows the mouse layout until the next draw.
-            // Don't reinterpret the initiating contact as a different command.
-            if self.battle_surface() {
+            self.contacts.in_battle = self.battle_surface();
+            self.mobile = Some(Box::default());
+            // Do not interpret the initiating contact against an undrawn layout.
+            if self.contacts.in_battle {
                 return;
             }
         }
         let zone = self.contact_zone(pos);
-        let m = self.mobile.as_mut().unwrap();
-        let mut touch = std::mem::take(&mut m.touch);
-        touch.handle(id, phase, pos, zone, m.time(), |a| self.touch_action(a));
-        if let Some(m) = self.mobile.as_mut() {
-            // An action may have reflowed the controls while Touch was borrowed.
+        let now = self.contacts.start.elapsed().as_millis() as u64;
+        let mut touch = std::mem::take(&mut self.contacts.touch);
+        touch.handle(id, phase, pos, zone, now, |a| self.touch_action(a));
+        if let Some(m) = &self.mobile {
             touch.retain_stick(m.layout.stick);
-            m.touch = touch;
         }
+        self.contacts.touch = touch;
     }
 
     pub(super) fn touch_frame(&mut self) {
-        if self.mobile.is_none() {
+        if !self.has_touch_input() {
             return;
         }
         let battle = self.battle_surface();
         let locked = !battle || self.hud.paused || self.mission_locked();
-        let m = self.mobile.as_mut().unwrap();
-        if m.in_battle != battle {
-            m.clear();
-            m.overlay.settings = false;
-            m.overlay.editing = false;
-            m.refresh();
-            m.in_battle = battle;
+        if self.contacts.in_battle != battle {
+            self.contacts.touch.reset();
+            if let Some(m) = self.mobile.as_mut() {
+                m.clear(&mut self.contacts.touch);
+                m.overlay.settings = false;
+                m.overlay.editing = false;
+                m.refresh(&mut self.contacts.touch);
+            }
+            self.contacts.in_battle = battle;
         }
         let now = Instant::now();
-        let dt = now.saturating_duration_since(m.last).as_secs_f32().min(0.1);
-        m.last = now;
-        let mut touch = std::mem::take(&mut m.touch);
-        touch.tick(m.time(), |a| self.touch_action(a));
-        let (x, y) = touch.stick();
+        let ms = now
+            .saturating_duration_since(self.contacts.start)
+            .as_millis() as u64;
+        let mut touch = std::mem::take(&mut self.contacts.touch);
+        touch.tick(ms, |a| self.touch_action(a));
+        self.contacts.touch = touch;
         let Some(m) = self.mobile.as_mut() else {
             return;
         };
-        m.touch = touch;
+        let dt = now.saturating_duration_since(m.last).as_secs_f32().min(0.1);
+        m.last = now;
+        let (x, y) = self.contacts.touch.stick();
         if locked || m.overlay.settings || (x == 0. && y == 0.) {
             m.carry = (0., 0.);
             return;
@@ -479,17 +556,17 @@ impl Game {
     }
 
     fn touch_action(&mut self, action: Action) {
+        let (shift, ctrl, alt) = self.contacts.modifiers;
         match action {
             Action::StickDrag(p, phase) => {
                 if let Some(m) = self.mobile.as_mut() {
-                    m.drag_stick(p, phase);
+                    m.drag_stick(p, phase, &mut self.contacts.touch);
                 }
             }
             Action::Button(id, held) => self.control_button(id, held),
             Action::Tap(p, key) => {
                 let key = if self.battle_surface() && self.viewport.field.contains(p) {
-                    let m = self.mobile.as_mut().unwrap();
-                    key.or(m.overlay.armed.take())
+                    key.or(self.mobile.as_mut().and_then(|m| m.overlay.armed.take()))
                 } else {
                     None
                 };
@@ -511,7 +588,7 @@ impl Game {
                 }
                 self.contact_click(p, key == Some(FORCE));
             }
-            Action::Right(raw) => {
+            Action::Right(raw @ (x, y)) => {
                 if self.battle_surface()
                     && self.viewport.field.contains(raw)
                     && let Some(m) = self.mobile.as_mut()
@@ -519,22 +596,21 @@ impl Game {
                 {
                     return;
                 }
-                let (x, y) = raw;
                 self.leave_canvas();
-                self.pointer_with_alt("rightdown", x, y, false, false, false);
-                self.pointer_with_alt("rightup", x, y, false, false, false);
+                self.pointer_with_alt("rightdown", x, y, shift, ctrl, alt);
+                self.pointer_with_alt("rightup", x, y, shift, ctrl, alt);
                 self.clear_touch_hover();
             }
             Action::DragStart((x, y)) => {
                 self.touch_move((x, y));
-                self.pointer_with_alt("down", x, y, false, false, false);
+                self.pointer_with_alt("down", x, y, shift, ctrl, alt);
                 if self.battle_surface() {
                     self.input.commit_marquee();
                 }
             }
             Action::Drag(p) => self.touch_move(p),
             Action::DragEnd((x, y)) => {
-                self.pointer_with_alt("up", x, y, false, false, false);
+                self.pointer_with_alt("up", x, y, shift, ctrl, alt);
                 self.clear_touch_hover();
             }
             Action::Preview(p) => self.touch_move(self.placement_point(p)),
@@ -574,7 +650,7 @@ impl Game {
                 }
             }
             Action::Scroll(lines) => {
-                if self.in_shell() || self.results.is_some() {
+                if self.mobile.is_none() || self.in_shell() || self.results.is_some() {
                     self.wheel(lines);
                 } else if !self.battle_surface() {
                     for _ in 0..lines.abs() as usize {
@@ -601,13 +677,15 @@ impl Game {
     }
 
     fn touch_move(&mut self, (x, y): Point) {
-        self.pointer_with_alt("move", x, y, false, false, false);
+        let (shift, ctrl, alt) = self.contacts.modifiers;
+        self.pointer_with_alt("move", x, y, shift, ctrl, alt);
         self.mouse_scroll.stop();
     }
 
     fn contact_click(&mut self, (x, y): Point, force: bool) {
+        let (shift, ctrl, alt) = self.contacts.modifiers;
         for edge in ["move", "down", "up"] {
-            self.pointer_with_alt(edge, x, y, false, force, false);
+            self.pointer_with_alt(edge, x, y, shift, force || ctrl, alt);
         }
         self.clear_touch_hover();
     }
@@ -643,7 +721,7 @@ impl Game {
             MENU => {
                 overlay.settings = false;
                 overlay.editing = false;
-                m.refresh();
+                m.refresh(&mut self.contacts.touch);
                 self.open_battle_menu();
                 return;
             }
@@ -695,7 +773,7 @@ impl Game {
         if m.prefs != before {
             m.prefs.save();
         }
-        m.refresh();
+        m.refresh(&mut self.contacts.touch);
     }
 
     pub(super) fn draw_controls(&mut self, c: &mut Canvas) {
@@ -720,7 +798,7 @@ impl Game {
             c,
             &m.layout,
             &m.prefs,
-            &m.touch,
+            &self.contacts.touch,
             m.drag.is_some(),
             active,
             matches!(self.input.mode, Mode::Place(_)),
@@ -733,6 +811,31 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_changes_drop_old_contacts_and_never_switch_layout_on_release() {
+        let mut cfg = crate::config::parse_from([], None).unwrap();
+        cfg.offscreen = true;
+        cfg.roots.clear();
+        let mut game = Game::new_boxed(cfg).unwrap();
+        game.set_hardware_input(false);
+        let point = (200, 200);
+        game.contact(1, Phase::Start, point);
+        assert!(game.mobile.is_some() && game.contacts.touch.active());
+        game.set_hardware_input(true);
+        assert!(game.mobile.is_none() && !game.contacts.touch.active());
+        game.contact(1, Phase::End, point);
+        game.contact(2, Phase::Start, point);
+        game.set_hardware_input(true);
+        assert!(game.mobile.is_none() && game.contacts.touch.active());
+        game.set_hardware_input(false);
+        game.contact(2, Phase::End, point);
+        assert!(game.mobile.is_none() && !game.contacts.touch.active());
+        game.contact(3, Phase::Start, point);
+        assert!(game.mobile.is_some() && game.contacts.touch.active());
+        game.cancel_contacts();
+        assert!(!game.contacts.touch.active());
+    }
+
     #[test]
     fn custom_shortcuts_preserve_order_and_reject_invalid_data() {
         let mut prefs = Prefs::default();
@@ -779,11 +882,12 @@ mod tests {
         assert_eq!(p.stick_position, None);
         assert_eq!(&p.shortcuts[..p.count], &[4, 3]);
         let mut c = Controls::new(p);
+        let mut touch = Touch::default();
         let before = c.layout.handle().unwrap();
-        c.drag_stick(before, Phase::Start);
-        c.drag_stick((before.0 + 55, before.1 - 40), Phase::Move);
+        c.drag_stick(before, Phase::Start, &mut touch);
+        c.drag_stick((before.0 + 55, before.1 - 40), Phase::Move, &mut touch);
         assert_eq!(c.layout.handle(), Some((before.0 + 55, before.1 - 40)));
-        c.drag_stick((0, 0), Phase::Cancel);
+        c.drag_stick((0, 0), Phase::Cancel, &mut touch);
         assert_eq!(c.layout.handle(), Some(before));
         assert_eq!(c.prefs, p);
     }
@@ -795,25 +899,18 @@ mod tests {
             ..Prefs::default()
         };
         let mut controls = Controls::new(prefs);
+        let mut touch = Touch::default();
         let pos = controls.layout.handle().unwrap();
-        controls
-            .touch
-            .handle(1, Phase::Start, pos, Zone::StickHandle, 0, |_| {});
-        controls.drag_stick(pos, Phase::Start);
-        controls.drag_stick((pos.0 + 40, pos.1 - 40), Phase::Move);
-        controls.geometry(2080);
+        touch.handle(1, Phase::Start, pos, Zone::StickHandle, 0, |_| {});
+        controls.drag_stick(pos, Phase::Start, &mut touch);
+        controls.drag_stick((pos.0 + 40, pos.1 - 40), Phase::Move, &mut touch);
+        controls.geometry(2080, &mut touch);
         assert!(controls.drag.is_none());
         assert_eq!(controls.prefs, prefs);
         let mut actions = Vec::new();
-        controls
-            .touch
-            .handle(1, Phase::End, pos, Zone::Field, 100, |a| actions.push(a));
-        controls
-            .touch
-            .handle(2, Phase::Start, pos, Zone::Field, 110, |a| actions.push(a));
-        controls
-            .touch
-            .handle(2, Phase::End, pos, Zone::Field, 140, |a| actions.push(a));
+        touch.handle(1, Phase::End, pos, Zone::Field, 100, |a| actions.push(a));
+        touch.handle(2, Phase::Start, pos, Zone::Field, 110, |a| actions.push(a));
+        touch.handle(2, Phase::End, pos, Zone::Field, 140, |a| actions.push(a));
         assert_eq!(actions, [Action::Tap(pos, None)]);
     }
 
@@ -821,18 +918,19 @@ mod tests {
     fn hidden_panel_gives_the_world_its_full_width_until_video_opens() {
         let mut c = Controls::new(Prefs::default());
         let width = 2080;
-        let (sidebar, open) = c.geometry(width);
+        let mut touch = Touch::default();
+        let (sidebar, open) = c.geometry(width, &mut touch);
         assert!(sidebar > 0);
         c.overlay.collapsed = true;
         c.overlay.map_folded = true;
-        let hidden = c.geometry(width);
+        let hidden = c.geometry(width, &mut touch);
         assert_eq!(hidden.0, 0);
         assert_eq!(hidden.1, open);
         assert_eq!(open.0, 0);
-        c.set_transmission(true);
-        assert_eq!(c.geometry(width), (sidebar, open));
-        c.set_transmission(false);
-        assert_eq!(c.geometry(width), hidden);
+        c.set_transmission(true, &mut touch);
+        assert_eq!(c.geometry(width, &mut touch), (sidebar, open));
+        c.set_transmission(false, &mut touch);
+        assert_eq!(c.geometry(width, &mut touch), hidden);
         assert!(c.overlay.map_folded);
     }
 }
