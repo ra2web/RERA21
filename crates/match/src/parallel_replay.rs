@@ -2,7 +2,7 @@
 //! Ordinary object frames keep the production handler. Arrays belong only to
 //! this harness, so release builds expose no extra authority over other seats.
 use crate::{
-    battle::{BattleResponse, BattleSession, Request},
+    battle::{BattleResponse, BattleSession, NativeOpening, Request},
     lan_order,
 };
 
@@ -11,6 +11,30 @@ use crate::{
 pub fn frame(session: &mut BattleSession, input: &[u8]) -> BattleResponse {
     if !input.starts_with(b"[") {
         return session.handle_frame(input);
+    }
+    // [start, terrain] binds a typed map in the diagnostic harness. Terrain
+    // stays out of the public start message and out of network orders.
+    if input.starts_with(b"[{") {
+        let Ok((Request::Start(start), terrain)) =
+            serde_json::from_slice::<(Request, Vec<u8>)>(input)
+        else {
+            return BattleResponse::error("invalid_replay");
+        };
+        let cells = terrain.len();
+        return session.start_native(
+            *start,
+            NativeOpening {
+                playable: vec![true; cells],
+                ground_levels: vec![0; cells],
+                facings: &Default::default(),
+                terrain,
+                ramps: Vec::new(),
+                terrain_objects: Vec::new(),
+                overlays: Vec::new(),
+                smudges: Vec::new(),
+                bridges: Vec::new(),
+            },
+        );
     }
     let Ok((side, order, wire)) = serde_json::from_slice::<(u8, Option<Request>, Vec<u8>)>(input)
     else {

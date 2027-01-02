@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { lanScenario, parallelScenario } from './parallel-scenario.mjs';
+import { lanScenario, marchScenario, parallelScenario } from './parallel-scenario.mjs';
 
 const target = resolve(process.env.CARGO_TARGET_DIR || 'target');
 const lanes = [1, 2, 4];
@@ -18,6 +18,7 @@ for (const profile of ['ra2', 'yuri']) {
     const opts = { profile, size, ticks: size === 'timed' ? 64 : size === 'wide' ? Math.min(64, ticks) : ticks };
     scenarios.push({ name: profile + '-' + size, ...parallelScenario(opts) });
   }
+  scenarios.push(marchScenario(profile, 'move'), marchScenario(profile, 'attackMove'));
   for (let localRow = 0; localRow < 12; localRow++) {
     const host = profile + '-lan-0';
     scenarios.push({ name: profile + '-lan-' + localRow, host, ...lanScenario({ profile, ticks, localRow }) });
@@ -72,7 +73,11 @@ function inspect(platform, { name, threads, results }) {
   }
   const tasks = results.at(-1)[2] - results[0][2];
   if (threads === 1) assert.equal(tasks, 0, label);
-  if (threads > 1 && !name.endsWith('quick')) {
+  if (threads > 1 && name.endsWith('march')) {
+    const firstTurn = scenario.requests.findIndex(r => r.op === 'step');
+    assert.ok(results[firstTurn - 1][2] > results[0][2], label + ' missing parallel terrain work');
+    assert.ok(results.at(-1)[2] > results[firstTurn - 1][2], label + ' missing paired route work');
+  } else if (threads > 1 && !name.endsWith('quick')) {
     const large = name.endsWith('wide') || name.endsWith('timed');
     const helpers = large ? threads - 1 : 1;
     const steps = scenario.requests.filter(x => x.op === 'step').length;
@@ -164,7 +169,7 @@ const all = await browser();
 const runs = all.filter(r => !r.interactive);
 const clients = all.filter(r => r.interactive);
 if (interactive) {
-  const playable = scenarios.filter(s => !s.host);
+  const playable = scenarios.filter(s => !s.host && !s.diagnostic);
   assert.deepEqual(clients.map(r => [r.name, r.threads]), lanes.flatMap(t => playable.map(s => [s.name, t])));
   for (const client of clients) inspect('play', client);
 }
