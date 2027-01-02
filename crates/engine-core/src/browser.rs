@@ -60,13 +60,14 @@ pub struct Client {
 #[wasm_bindgen]
 impl Client {
     #[wasm_bindgen(constructor)]
-    pub fn new(profile: &str, direct: bool) -> Result<Client, String> {
+    pub fn new(profile: &str, direct: bool, locale: Option<String>) -> Result<Client, String> {
         std::panic::set_hook(Box::new(|e| fail(&e.to_string())));
         let mut args = vec!["--assets", "/game", "--profile", profile];
         if direct {
             args.push("--direct");
         }
-        let cfg = config::parse_from(args.into_iter().map(String::from), None)?;
+        let mut cfg = config::parse_from(args.into_iter().map(String::from), None)?;
+        cfg.lobby_launch.ui = locale.as_deref().into();
         let mut game = Game::new(cfg)?;
         game.display.use_virtual_screen();
         let mut surface = Canvas::new();

@@ -205,7 +205,9 @@ impl Menu {
     /// Build skin, movie, setup panel, gallery, and map catalog from `lib` / `cfg`.
     pub fn new(lib: &Library, cfg: &Config) -> Self {
         let csf = load_csf(lib, &cfg.profile);
-        let movie_zh = movie::chinese_ui(|key| csf.get(key).map_or("", String::as_str));
+        let movie_zh = cfg.lobby_launch.ui.chinese_or(movie::chinese_ui(|key| {
+            csf.get(key).map_or("", String::as_str)
+        }));
         let panel = Panel::with_csf(lib, &csf);
         let maps = Catalog::with_csf(lib, cfg, csf);
         Self {
@@ -507,7 +509,7 @@ impl Menu {
 
         let mut rows = self.rail_rows(cfg, &self.maps, display.applied().fullscreen);
         if self.page == "campaign" && self.campaigns.levels {
-            rows[0].1 = "選擇陣營";
+            rows[0].1 = self.maps.ui.text("選擇陣營", "Select Side");
         }
         let hint = if self.nav.show_labels {
             if self.page == "campaign"
@@ -536,14 +538,19 @@ impl Menu {
                 "multiplayer" => self.lan.t("联机", "Multiplayer"),
                 "lan" => self.lan.t("局域网联机", "LAN"),
                 "setup" if self.panel.room.is_some() => self.lan.t("联机房间", "LAN Game"),
-                "load" => self
-                    .maps
-                    .caption("gui:loadmissionmenu", page_title(self.page)),
-                "campaign" => self.maps.caption("gui:campaignmenu", "戰役"),
-                "options" => self.maps.caption(
+                "load" => {
+                    self.maps
+                        .control("gui:loadmissionmenu", page_title(self.page), "Load Mission")
+                }
+                "campaign" => self.maps.control("gui:campaignmenu", "戰役", "Campaign"),
+                "options" => self.maps.control(
                     "gui:optionsmenu",
                     self.lan.t(page_title("options"), "Options"),
+                    "Options",
                 ),
+                "setup" => self.maps.ui.text(page_title("setup"), "Skirmish"),
+                "maps" => self.maps.ui.text(page_title("maps"), "Select Map"),
+                "display" => self.maps.ui.text(page_title("display"), "Display"),
                 _ => page_title(self.page),
             },
             &rows,
@@ -590,7 +597,7 @@ impl Menu {
         }
         if self.page == "display" && show_body {
             self.display_page
-                .draw(&mut self.logic, display, logic_hover);
+                .draw(&mut self.logic, display, logic_hover, self.maps.ui);
         }
         if self.page == "load" && show_body {
             self.saves.draw(
@@ -1659,9 +1666,10 @@ impl Menu {
                 (0, lan.t("新戰役", "New Campaign"), true),
                 (
                     1,
-                    maps.caption(
+                    maps.control(
                         "gui:loadsavedgame",
                         lan.t("載入儲存遊戲", "Load Saved Game"),
+                        "Load Saved Game",
                     ),
                     self.saves.can_run(),
                 ),
@@ -1671,55 +1679,70 @@ impl Menu {
             ],
             "multiplayer" | "lan" => lan.rows(page, !maps.name(false).is_empty()),
             "setup" => vec![
-                (1, "開始遊戲", true),
-                (2, "自訂戰役", true),
-                (8, "上一頁", true),
+                (1, maps.ui.text("開始遊戲", "Start Game"), true),
+                (2, maps.ui.text("自訂戰役", "Select Map"), true),
+                (8, maps.ui.text("上一頁", "Back"), true),
             ],
             "maps" if maps.manager.open => vec![
                 (
                     0,
                     if maps.manager.installed() {
-                        "選取地圖"
+                        maps.ui.text("選取地圖", "Select Map")
                     } else {
-                        "匯入並選取"
+                        maps.ui.text("匯入並選取", "Import & Select")
                     },
                     maps.manager.can_select(),
                 ),
-                (8, "返回", true),
+                (8, maps.ui.text("返回", "Back"), true),
             ],
             "maps" => {
                 let idle = !maps.manager.busy() && maps.field_area().is_none();
                 let random = if maps.is_random() {
-                    "更換種子"
+                    maps.ui.text("更換種子", "New Seed")
                 } else {
-                    "隨機地圖"
+                    maps.ui.text("隨機地圖", "Random Map")
                 };
                 let mut actions = vec![
-                    (0, "使用地圖", idle && !maps.name(true).is_empty()),
+                    (
+                        0,
+                        maps.ui.text("使用地圖", "Use Map"),
+                        idle && !maps.name(true).is_empty(),
+                    ),
                     (1, random, idle),
-                    (2, "地圖管理", idle),
+                    (2, maps.ui.text("地圖管理", "Manage Maps"), idle),
                 ];
                 if maps.is_random() {
-                    actions.extend([(3, "存入地圖庫", idle), (4, "匯出地圖", idle)]);
+                    actions.extend([
+                        (3, maps.ui.text("存入地圖庫", "Save Map"), idle),
+                        (4, maps.ui.text("匯出地圖", "Export Map"), idle),
+                    ]);
                 }
-                actions.push((8, "取消", true));
+                actions.push((8, maps.ui.text("取消", "Cancel"), true));
                 actions
             }
             "campaign" => vec![
-                (0, "選關", true),
-                (8, maps.caption("gui:back", "上一頁"), true),
+                (0, maps.ui.text("選關", "Missions"), true),
+                (8, maps.control("gui:back", "上一頁", "Back"), true),
             ],
             "load" => vec![
-                (0, maps.caption("gui:load", "載入"), self.saves.can_run()),
-                (8, maps.caption("gui:back", "上一頁"), true),
+                (
+                    0,
+                    maps.control("gui:load", "載入", "Load"),
+                    self.saves.can_run(),
+                ),
+                (8, maps.control("gui:back", "上一頁", "Back"), true),
             ],
             "options" => vec![
-                (0, "減慢速度", cfg.speed > 0),
-                (1, "加快速度", cfg.speed < MAX_SPEED),
-                (2, "顯示設定", true),
+                (0, maps.ui.text("減慢速度", "Slower"), cfg.speed > 0),
+                (1, maps.ui.text("加快速度", "Faster"), cfg.speed < MAX_SPEED),
+                (2, maps.ui.text("顯示設定", "Display"), true),
                 (8, lan.t(page_title("main"), "Main Menu"), true),
             ],
-            "display" => vec![(0, "套用", true), (1, "重設縮放", true), (8, "取消", true)],
+            "display" => vec![
+                (0, maps.ui.text("套用", "Apply"), true),
+                (1, maps.ui.text("重設縮放", "Reset Zoom"), true),
+                (8, maps.ui.text("取消", "Cancel"), true),
+            ],
             "gallery" => self.gallery.rail_rows(|zh, en| lan.t(zh, en)),
             _ => Vec::new(),
         }
@@ -1741,20 +1764,35 @@ fn hover_hint(
                 .find(|(_, rect)| dialogs::contains(hover, *rect))
             {
                 match ch {
-                    Channel::Music => maps.caption("stt:mainoptslidermusic", "調整音樂音量大小。"),
-                    Channel::Effects => {
-                        maps.caption("stt:mainoptslidersound", "調整音效音量大小。")
-                    }
-                    Channel::Voice => maps.caption("stt:mainoptslidervoice", "調整語音音量大小。"),
+                    Channel::Music => maps.control(
+                        "stt:mainoptslidermusic",
+                        "調整音樂音量大小。",
+                        "Adjust the music volume.",
+                    ),
+                    Channel::Effects => maps.control(
+                        "stt:mainoptslidersound",
+                        "調整音效音量大小。",
+                        "Adjust the effects volume.",
+                    ),
+                    Channel::Voice => maps.control(
+                        "stt:mainoptslidervoice",
+                        "調整語音音量大小。",
+                        "Adjust the voice volume.",
+                    ),
                 }
                 .into()
             } else {
-                format!("遊戲速度：{}", crate::config::speed_label(cfg.speed))
+                format!(
+                    "{}{}",
+                    maps.ui.text("遊戲速度：", "Game Speed: "),
+                    maps.ui.speed_label(cfg.speed)
+                )
             }
         } else if page == "display" {
-            display_page::hint(hover).into()
+            display_page::hint(hover, maps.ui).into()
         } else if page == "load" && dialogs::contains(hover, SHELL_LIST) {
-            maps.caption("stt:loadlist", "列出可供載入的遊戲。").into()
+            maps.control("stt:loadlist", "列出可供載入的遊戲。", "List saved games.")
+                .into()
         } else if page == "gallery" {
             lan.t(
                 "選擇動畫或製作人員名單，或返回單人遊戲",
@@ -1774,7 +1812,7 @@ fn hover_hint(
         } else if page == "gallery" {
             format!("{label}{}", lan.t("（缺少資源）", " (missing files)"))
         } else {
-            format!("{label}（暫不支援）")
+            format!("{label}{}", maps.ui.text("（暫不支援）", " (unavailable)"))
         };
     }
     match (page, row) {
@@ -1812,16 +1850,25 @@ fn hover_hint(
             .t("瀏覽戰役任務列表", "Browse campaign missions.")
             .into(),
         ("single", 1) => maps
-            .caption(
+            .control(
                 "stt:singlebuttonloadsavedgame",
                 lan.t("載入之前儲存的遊戲。", "Load a saved game."),
+                "Load a saved game.",
             )
             .into(),
         ("load", 0) => maps
-            .caption("stt:loadbuttonload", "載入選定的已儲存遊戲。")
+            .control(
+                "stt:loadbuttonload",
+                "載入選定的已儲存遊戲。",
+                "Load the selected game.",
+            )
             .into(),
         ("load", 8) => maps
-            .caption("stt:loadbuttonback", "回到前一個選單。")
+            .control(
+                "stt:loadbuttonback",
+                "回到前一個選單。",
+                "Return to the previous menu.",
+            )
             .into(),
         ("single", 2) => lan.t("進入遭遇戰設定", "Set up a skirmish.").into(),
         ("single", 3) => lan
@@ -1831,18 +1878,70 @@ fn hover_hint(
             )
             .into(),
         ("single" | "options", 8) => lan.t("返回主選單", "Return to the main menu.").into(),
-        ("setup", 1) => "使用目前地圖開始戰鬥".into(),
-        ("setup", 2) => "選擇或更換地圖".into(),
-        ("setup", 8) => "返回單人遊戲".into(),
-        ("maps", 0) => "套用目前選取的地圖".into(),
-        ("maps", 1) if maps.is_random() => "保留地圖設定並更換種子".into(),
-        ("maps", 1) => "編輯隨機地圖的環境、席位和種子".into(),
-        ("maps", 2) => "管理本機地圖、搜尋資料夾或瀏覽地圖伺服器".into(),
-        ("maps", 3) => "將目前地圖存入本機地圖庫".into(),
-        ("maps", 4) => "選擇檔案位置並匯出地圖".into(),
-        ("maps", 8) => "取消並保留原地圖".into(),
-        ("campaign", 0) => "切換陣營與關卡選擇".into(),
-        ("campaign", 8) => "返回單人遊戲".into(),
+        ("setup", 1) => maps
+            .ui
+            .text("使用目前地圖開始戰鬥", "Start a battle on this map.")
+            .into(),
+        ("setup", 2) => maps.ui.text("選擇或更換地圖", "Choose a map.").into(),
+        ("setup", 8) => maps
+            .ui
+            .text("返回單人遊戲", "Return to Single Player.")
+            .into(),
+        ("maps", 0) => maps
+            .ui
+            .text("套用目前選取的地圖", "Use the selected map.")
+            .into(),
+        ("maps", 1) if maps.is_random() => maps
+            .ui
+            .text(
+                "保留地圖設定並更換種子",
+                "Keep the settings and generate a new seed.",
+            )
+            .into(),
+        ("maps", 1) => maps
+            .ui
+            .text(
+                "編輯隨機地圖的環境、席位和種子",
+                "Choose terrain, player count and seed.",
+            )
+            .into(),
+        ("maps", 2) => maps
+            .ui
+            .text(
+                "管理本機地圖、搜尋資料夾或瀏覽地圖伺服器",
+                "Manage maps and browse available sources.",
+            )
+            .into(),
+        ("maps", 3) => maps
+            .ui
+            .text(
+                "將目前地圖存入本機地圖庫",
+                "Save the current map to your library.",
+            )
+            .into(),
+        ("maps", 4) => maps
+            .ui
+            .text("選擇檔案位置並匯出地圖", "Choose where to export this map.")
+            .into(),
+        ("maps", 8) => maps
+            .ui
+            .text("取消並保留原地圖", "Keep the original map.")
+            .into(),
+        ("campaign", 0) => maps
+            .ui
+            .text("切換陣營與關卡選擇", "Switch between sides and missions.")
+            .into(),
+        ("campaign", 8) => maps
+            .ui
+            .text("返回單人遊戲", "Return to Single Player.")
+            .into(),
+        ("options", row @ (0 | 1)) if maps.ui.english_or(false) => {
+            let direction = if row == 0 { "Decrease" } else { "Increase" };
+            format!(
+                "{direction} game speed (currently {}).",
+                maps.ui.speed_label(cfg.speed)
+            )
+        }
         ("options", 0) => format!(
             "目前速度 {}，再減慢一檔",
             crate::config::speed_label(cfg.speed)
@@ -1851,10 +1950,31 @@ fn hover_hint(
             "目前速度 {}，再加快一檔",
             crate::config::speed_label(cfg.speed)
         ),
-        ("options", 2) => "設定螢幕、解析度與戰場縮放".into(),
-        ("display", 0) => "儲存並套用顯示設定".into(),
-        ("display", 1) => "將戰場初始倍率重設為 100%，按套用後生效".into(),
-        ("display", 8) => "放棄變更並返回選項".into(),
+        ("options", 2) => maps
+            .ui
+            .text(
+                "設定螢幕、解析度與戰場縮放",
+                "Adjust the display and battlefield zoom.",
+            )
+            .into(),
+        ("display", 0) => maps
+            .ui
+            .text("儲存並套用顯示設定", "Save and apply the display settings.")
+            .into(),
+        ("display", 1) => maps
+            .ui
+            .text(
+                "將戰場初始倍率重設為 100%，按套用後生效",
+                "Reset the initial zoom to 100% when you apply.",
+            )
+            .into(),
+        ("display", 8) => maps
+            .ui
+            .text(
+                "放棄變更並返回選項",
+                "Discard changes and return to Options.",
+            )
+            .into(),
         ("gallery", 0) => lan
             .t("播放預告片（renegade）", "Play the Renegade trailer.")
             .into(),
@@ -1956,7 +2076,16 @@ fn draw_options_body(
     panel: &Panel,
     hover: (i32, i32),
 ) {
-    font::label(c, "遭遇戰輔助", 40, 212, 500, 20, false, YELLOW);
+    font::label(
+        c,
+        maps.ui.text("遭遇戰輔助", "Skirmish Assists"),
+        40,
+        212,
+        500,
+        20,
+        false,
+        YELLOW,
+    );
     for (item, y, title) in Assist::ROWS {
         let enabled = match item {
             Assist::MinerLane => cfg.setup.assists.miner_lane,
@@ -1968,11 +2097,21 @@ fn draw_options_body(
         } else {
             dialogs::INK
         };
+        let title = maps.ui.text(
+            title,
+            match item {
+                Assist::MinerLane => "Fewer miner turns",
+                Assist::AiExit => "AI keeps exits clear",
+            },
+        );
         font::label(c, title, 68, y, 280, 17, false, color);
     }
     font::label(
         c,
-        "僅套用於新開的遭遇戰，不影響戰役或存檔。",
+        maps.ui.text(
+            "僅套用於新開的遭遇戰，不影響戰役或存檔。",
+            "Applies only to new skirmishes.",
+        ),
         40,
         350,
         500,
@@ -1982,7 +2121,10 @@ fn draw_options_body(
     );
     font::label(
         c,
-        maps.caption("gui:audiooptions", "Audio Options"),
+        maps.ui.text(
+            maps.caption("gui:audiooptions", "Audio Options"),
+            "Audio Options",
+        ),
         30,
         416,
         420,
@@ -1994,7 +2136,7 @@ fn draw_options_body(
         let (k, title) = channel.label();
         font::label(
             c,
-            maps.caption(k, title),
+            maps.ui.text(maps.caption(k, title), title),
             bar.0,
             448,
             bar.2 + 50,
@@ -2012,7 +2154,11 @@ fn draw_options_body(
     }
     font::label(
         c,
-        &format!("遊戲速度：{}", crate::config::speed_label(cfg.speed)),
+        &format!(
+            "{}{}",
+            maps.ui.text("遊戲速度：", "Game Speed: "),
+            maps.ui.speed_label(cfg.speed)
+        ),
         40,
         120,
         500,
@@ -2022,7 +2168,10 @@ fn draw_options_body(
     );
     font::label(
         c,
-        "使用右側按鈕或上下方向鍵調整（0–9）",
+        maps.ui.text(
+            "使用右側按鈕或上下方向鍵調整（0–9）",
+            "Use the buttons or Up and Down arrows (0–9).",
+        ),
         40,
         160,
         560,

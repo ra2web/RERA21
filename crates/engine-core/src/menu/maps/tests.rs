@@ -3,6 +3,7 @@ use crate::canvas::{as_pixels, as_pixels_mut};
 
 fn empty_catalog() -> Catalog {
     Catalog {
+        ui: Default::default(),
         captions: HashMap::new(),
         campaign: false,
         opened: false,
@@ -588,5 +589,22 @@ fn random_options_edit_seed_reroll_and_cancel_without_rewriting_a_legacy_pick() 
         assert!(!cat.is_random());
         cat.random_action(|| panic!("reopening discards uncommitted edits"));
         assert_eq!(cat.name(true), classic);
+    }
+}
+
+#[test]
+fn ui_language_overrides_controls_but_preserves_resource_text() {
+    let mut maps = empty_catalog();
+    maps.captions.insert("gui:back", "返回".into());
+    for (locale, expected) in [
+        (None, "返回"),
+        (Some("other"), "返回"),
+        (Some("en"), "Back"),
+        (Some("zh"), "上一頁"),
+    ] {
+        maps.ui = locale.into();
+        assert_eq!(maps.control("gui:back", "上一頁", "Back"), expected);
+        assert_eq!(maps.caption("gui:back", ""), "返回");
+        assert_eq!(maps.committed_label, "贝塔");
     }
 }

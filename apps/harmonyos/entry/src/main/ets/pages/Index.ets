@@ -88,7 +88,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const options = new picker.DocumentSelectOptions();
       options.maxSelectNumber = multiple ? 500 : 1;
-      options.fileSuffixFilters = multiple ? ['Game files|.mix,.bik,.txt'] : ['Fonts|.ttf,.ttc,.otf,.otc'];
+      options.fileSuffixFilters = multiple ? ['Game files|.mix,.bik,.txt,.zip'] : ['Fonts|.ttf,.ttc,.otf,.otc'];
       const selected = await new picker.DocumentViewPicker(context).select(options);
       if (this.attached && this.controller.getUrl() === page) files = selected;
     } catch {

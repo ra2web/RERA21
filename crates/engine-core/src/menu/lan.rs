@@ -43,7 +43,7 @@ impl Lobby {
             |locale| locale.to_ascii_lowercase().starts_with("en"),
         );
         Self {
-            english,
+            english: maps.ui.english_or(english),
             view: View::default(),
             list: List::default(),
             addresses: addresses::Addresses::default(),

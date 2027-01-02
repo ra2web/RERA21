@@ -77,10 +77,11 @@ impl TouchStyle {
         });
         Self {
             theme: material.finish(),
-            zh: hud
-                .tab_title(TAB_STRUCTURES)
-                .chars()
-                .any(|ch| ('一'..='鿿').contains(&ch)),
+            zh: hud.ui.chinese_or(
+                hud.tab_title(TAB_STRUCTURES)
+                    .chars()
+                    .any(|ch| ('一'..='鿿').contains(&ch)),
+            ),
             radar,
             crops,
         }

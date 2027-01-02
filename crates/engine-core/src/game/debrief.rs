@@ -240,7 +240,13 @@ impl Game {
             acts,
             page: None,
             origin: now,
-            movie_zh: crate::menu::movie_chinese_ui(|key| self.hud.panel_text(key, "")),
+            movie_zh: self
+                .cfg
+                .lobby_launch
+                .ui
+                .chinese_or(crate::menu::movie_chinese_ui(|key| {
+                    self.hud.panel_text(key, "")
+                })),
         });
     }
 

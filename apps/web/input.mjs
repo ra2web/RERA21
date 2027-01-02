@@ -29,7 +29,7 @@ export function mousePacket(canvas, action, event, relative) {
   return [action, x * canvas.width / rect.width, y * canvas.height / rect.height, relative, flags];
 }
 
-export function attachInput(canvas, button, send) {
+export function attachInput(canvas, button, send, labels = {locked:'已锁定 · Esc',lock:'锁定鼠标',free:'自由鼠标'}) {
   let held = null, active = !document.hidden, unlocking = false, usingTouch = false;
   const fingers = new Set();
   const stop = new AbortController();
@@ -56,7 +56,7 @@ export function attachInput(canvas, button, send) {
   let enabled = !button.disabled;
   try { enabled &&= localStorage.getItem('rera21.pointerLock') !== 'off'; } catch {}
   function updateButton(locked) {
-    button.textContent = locked ? '已锁定 · Esc' : enabled ? '锁定鼠标' : '自由鼠标';
+    button.textContent = locked ? labels.locked : enabled ? labels.lock : labels.free;
   }
   function apply() {
     updateButton(lock.locked && enabled);
