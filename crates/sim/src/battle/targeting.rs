@@ -774,7 +774,7 @@ impl Battle {
         let origin = self.object_center_256(leader);
         let mut best = None;
         for (ti, u) in self.units.iter().enumerate() {
-            if u.hp <= 0
+            if !u.has_combat_position()
                 // Jumpjets leave the ground roster on ascent without
                 // joining the aircraft roster. A fresh team search skips
                 // them, but existing orders and local AA keep tracking.

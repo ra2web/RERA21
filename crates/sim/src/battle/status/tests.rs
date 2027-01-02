@@ -702,6 +702,71 @@ fn an_attached_parasite_has_no_recruitment_order_or_world_position() {
 }
 
 #[test]
+fn team_orders_and_rally_skip_attached_members() {
+    let mut b = infested_vehicle(8);
+    b.set_campaign(true);
+    assert!(b.script_regroup(SIDE_PLAYER, &[1, 3], 1));
+    assert_eq!(b.surface_position(1), None);
+    assert_eq!(b.script_shroud_escape(1), None);
+    assert_eq!(b.script_chrono_destination(1), None);
+    b.script_move(SIDE_PLAYER, &[1], 6, 3);
+    assert!(b.order_idle(1));
+    assert!(b.configure_lift(1, 0, 1, 1));
+    assert!(b.configure_lift(3, 2, 1, 1));
+    assert!(b.script_load(SIDE_PLAYER, &[1, 3], true));
+    assert!(!b.is_carried(1));
+    b.scenario_hunt(&[1, 3]);
+    assert!(!b.agents[0].hunting);
+    assert!(b.agents[2].hunting);
+    assert!(b.is_infested(2));
+}
+
+#[test]
+fn a_hunter_in_flight_skips_its_retry_without_losing_the_mission() {
+    let mut b = Battle::new(
+        8,
+        4,
+        vec![
+            u(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+            u(2, SIDE_PLAYER, KIND_TANK, 2, 1),
+            u(3, SIDE_PLAYER, KIND_TANK, 4, 1),
+        ],
+        open(8, 4),
+    );
+    b.set_campaign(true);
+    b.scenario_hunt(&[1]);
+    assert!(b.agents[0].hunting);
+    b.start_boarding(0, 2, false);
+    b.tick = 1;
+    b.tick_hunters(&|_, _, _| true);
+    assert!(b.agents[0].hunting);
+    assert!(b.order_idle(1));
+    assert!(b.units[0].in_parasite_limbo());
+}
+
+#[test]
+fn group_pointers_skip_a_member_that_left_the_map_after_selection() {
+    let b = infested_vehicle(8);
+    assert_eq!(b.cell_pointer_member(&[1], 2, 1), None);
+    assert_eq!(b.cell_pointer_member(&[1, 3], 2, 1), Some(3));
+    assert_eq!(b.group_pointer(&[1, 3], 2), b.group_pointer(&[3], 2));
+    assert_eq!(b.group_pointer(&[3], 1), None);
+    assert_eq!(b.attack_pointer(&[1, 3], 1), None);
+    assert!(!b.attack_in_reach(&[1], 2));
+}
+
+#[test]
+fn radiation_skips_a_boarder_but_still_damages_its_host() {
+    let mut b = infested_vehicle(8);
+    let boarder = b.units[0].hp;
+    let host = b.units[1].hp;
+    assert!(b.create_rad_site(3, 2, 100, 1));
+    b.tick_radiation(1);
+    assert_eq!(b.units[0].hp, boarder);
+    assert!(b.units[1].hp < host);
+}
+
+#[test]
 fn a_locked_boarder_stops_being_a_world_target_during_launch() {
     use crate::battle::Order;
     for order in [Order::Attack { target: 2 }, Order::Guard { target: 2 }] {

@@ -53,7 +53,7 @@ impl Battle {
     fn response_source(&self, i: usize, source: u32, owner: u8) -> Option<usize> {
         let a = &self.agents[i];
         let guarding = a.order == Order::Idle || a.maneuver == Maneuver::GuardMove;
-        if self.units[i].hp <= 0
+        if !self.units[i].has_combat_position()
             || a.sleeping
             || (guarding
                 && !self
@@ -72,6 +72,7 @@ impl Battle {
         // A self-detonating source still owns its hit during the death
         // callback. A projectile outliving its owner has no such contact.
         ((self.units[si].hp > 0 || self.resolving_death_weapon())
+            && !self.units[si].in_parasite_limbo()
             && self.hostile_damage_source(i, si, owner)
             && self.auto_target_visible(i, si)
             && self.answers_from_afar(i, si))

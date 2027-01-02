@@ -445,7 +445,7 @@ impl Battle {
         let Some(ui) = self.index_of(id) else {
             return false;
         };
-        if self.units[ui].side != side || self.units[ui].hp <= 0 {
+        if self.units[ui].side != side || !self.units[ui].has_combat_position() {
             return false;
         }
         let from = self.object_center_256(ui);
@@ -660,7 +660,7 @@ impl Battle {
             return false;
         }
         let u = self.units[ui];
-        if u.hp <= 0 || u.kind == KIND_BASE {
+        if !u.has_combat_position() || u.kind == KIND_BASE {
             return false;
         }
         if self.agents[ui].mobility == MOBILITY_FLY || self.agents[ui].motion.bridge_fall != 0 {

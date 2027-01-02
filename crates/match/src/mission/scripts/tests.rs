@@ -250,6 +250,81 @@ fn script_transport_lands_unloads_detaches_and_flies_back() {
 }
 
 #[test]
+fn hunt_refresh_keeps_an_attached_member_until_it_returns() {
+    use rera21_sim::battle::{RecruitMission, WarheadEffects};
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "hunt")]),
+        ("hunt", &[("0", "11,15")]),
+        ("TeamTypes", &[("0", "team")]),
+        ("team", &[("Script", "hunt")]),
+    ]));
+    let mut battle = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+        unit(2, SIDE_PLAYER, KIND_TANK, 1, 2),
+        unit(3, SIDE_ENEMY, KIND_TANK, 3, 2),
+        unit(4, SIDE_PLAYER, KIND_TANK, 4, 2),
+    ]);
+    let group = teams.start("team", SIDE_ENEMY);
+    teams.attach(group, 1);
+    teams.attach(group, 3);
+    let mut locals = HashMap::new();
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+    battle.warhead_hit(
+        0,
+        1,
+        1,
+        0,
+        Some(WarheadEffects {
+            parasite: true,
+            paralyzes: 1,
+            ..Default::default()
+        }),
+    );
+    assert!(battle.is_infested(2));
+    battle.script_stop(SIDE_ENEMY, &[3]);
+    for _ in 0..ASSIGN_REFRESH_TICKS {
+        teams.tick(&mut battle, &mut locals);
+    }
+    assert!(battle.order_idle(1));
+    assert_eq!(teams.unit_group.get(&1), Some(&group));
+    assert!(matches!(
+        battle.inventory_mission(3),
+        Some(RecruitMission::Hunt)
+    ));
+    assert_eq!(team_leader(&battle, &[1, 3]), Some((3, 3, 2)));
+    assert_eq!(team_leader(&battle, &[1]), None);
+
+    battle.warhead_hit(
+        3,
+        1,
+        0,
+        0,
+        Some(WarheadEffects {
+            sonic: true,
+            ..Default::default()
+        }),
+    );
+    assert!(!battle.is_infested(2));
+    for _ in 1..ASSIGN_REFRESH_TICKS {
+        teams.tick(&mut battle, &mut locals);
+    }
+    assert!(!matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        battle.inventory_mission(1),
+        Some(RecruitMission::Hunt)
+    ));
+}
+
+#[test]
 fn interrupted_waypoint_resumes_after_release_instead_of_advancing() {
     use rera21_sim::battle::WarheadEffects;
     for (line, already_moving) in [
@@ -865,6 +940,50 @@ fn attack_quarry_keeps_the_line_until_the_last_eligible_target() {
         teams.tick(&mut b, &mut locals);
     }
     assert_eq!(locals.get(&7), Some(&true));
+}
+
+#[test]
+fn boarding_does_not_exhaust_the_last_member_of_an_attack_line() {
+    use rera21_sim::battle::WarheadEffects;
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "sc")]),
+        ("sc", &[("0", "0,5"), ("1", "39,7")]),
+        ("TeamTypes", &[("0", "tm")]),
+        ("tm", &[("Script", "sc")]),
+    ]));
+    let group = teams.start("tm", SIDE_ENEMY);
+    let mut b = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 1, 1),
+        unit(2, SIDE_PLAYER, KIND_TANK, 1, 2),
+    ]);
+    teams.attach(group, 1);
+    let mut locals = HashMap::new();
+    teams.tick(&mut b, &mut locals);
+    assert!(matches!(
+        teams.groups[&group].phase,
+        Phase::Attacking {
+            target: Some(2),
+            issued: true,
+            ..
+        }
+    ));
+
+    b.warhead_hit(
+        0,
+        1,
+        1,
+        0,
+        Some(WarheadEffects {
+            parasite: true,
+            paralyzes: 1,
+            ..Default::default()
+        }),
+    );
+    assert!(b.is_infested(2));
+    teams.tick(&mut b, &mut locals);
+    assert!(locals.is_empty());
+    assert_eq!(teams.groups[&group].index, 0);
 }
 
 #[test]

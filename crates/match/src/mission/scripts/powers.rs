@@ -347,7 +347,7 @@ impl Teams {
             let Ok(i) = units.binary_search_by_key(&id, |u| u.id) else {
                 continue;
             };
-            if units[i].hp <= 0 {
+            if !units[i].has_combat_position() {
                 continue;
             }
             sx += i64::from(units[i].x);

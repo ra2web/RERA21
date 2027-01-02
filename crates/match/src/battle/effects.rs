@@ -520,7 +520,7 @@ fn house_units(
         return ids;
     };
     for (index, unit) in battle.units().iter().enumerate() {
-        if unit.hp <= 0 || !wanted(unit.kind) {
+        if !unit.has_combat_position() || !wanted(unit.kind) {
             continue;
         }
         if battle

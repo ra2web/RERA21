@@ -24,10 +24,17 @@ pub enum MemberAction {
 }
 
 impl Battle {
+    fn pointer_actor(&self, ui: usize) -> bool {
+        self.player_controls_at(ui) && !self.units[ui].in_parasite_limbo()
+    }
+
     /// Higher priority wins. Within a class use the nearest center in world
     /// space, retaining selection order on equal quantized distances.
     pub(super) fn pointer_member(&self, ids: &[u32], target: u32) -> Option<u32> {
         let ti = self.index_of(target)?;
+        if !self.units[ti].has_combat_position() {
+            return None;
+        }
         self.pointer_member_at(ids, self.object_center_256(ti))
     }
 
@@ -37,7 +44,7 @@ impl Battle {
             return None;
         }
         if let [id] = ids {
-            return self.player_controls(*id).then_some(*id);
+            return self.pointer_actor(self.index_of(*id)?).then_some(*id);
         }
         self.pointer_member_at(ids, [x * 256, y * 256, 0])
     }
@@ -48,7 +55,7 @@ impl Battle {
             .filter_map(|id| {
                 let ui = self.index_of(id)?;
                 let unit = self.units[ui];
-                if !self.player_controls_at(ui) {
+                if !self.pointer_actor(ui) {
                     return None;
                 }
                 let spec = self.agents[ui].spec.as_ref();
@@ -138,7 +145,7 @@ impl Battle {
         let ui = self.index_of(id)?;
         let tgt = self.units[ti];
         if ui == ti
-            || !self.player_controls_at(ui)
+            || !self.pointer_actor(ui)
             || self.is_berserk(id)
             || self.agents[ui].motion.bridge_fall != 0
         {
@@ -250,14 +257,14 @@ impl Battle {
     /// The chosen member only supplies a pointer. Orders still use each member's weapon.
     pub fn attack_pointer(&self, ids: &[u32], target: u32) -> Option<MemberAction> {
         let ti = self.index_of(target)?;
-        if self.units[ti].hp <= 0 {
+        if !self.units[ti].has_combat_position() {
             return None;
         }
         let ui = match ids {
             [id] => self.index_of(*id)?,
             _ => self.index_of(self.pointer_member_at(ids, self.object_center_256(ti))?)?,
         };
-        if !self.player_controls_at(ui) {
+        if !self.pointer_actor(ui) {
             return None;
         }
         Some(self.attack_action(ui, ti, true))
@@ -270,7 +277,7 @@ impl Battle {
 
     pub fn ground_attack_slot(&self, id: u32, x: i32, y: i32) -> Option<u8> {
         let ui = self.index_of(id)?;
-        if !self.player_controls_at(ui) {
+        if !self.pointer_actor(ui) {
             return None;
         }
         self.ground_weapon(ui, x, y).map(|(slot, _)| slot)
@@ -285,8 +292,8 @@ impl Battle {
         };
         let (a, t) = (&self.units[ai], &self.units[ti]);
         ai != ti
-            && self.player_controls_at(ai)
-            && t.hp > 0
+            && self.pointer_actor(ai)
+            && t.has_combat_position()
             && self.designated_weapon_reaches(ai, ti, super::chebyshev(a.x, a.y, t.x, t.y))
     }
 
@@ -328,7 +335,7 @@ impl Battle {
     /// Hover is read-only and does not run path finding or materialize ids.
     pub fn group_pointer(&self, ids: &[u32], target: u32) -> Option<MemberAction> {
         let ti = self.index_of(target)?;
-        if self.winner.is_some() || self.units[ti].hp <= 0 {
+        if self.winner.is_some() || !self.units[ti].has_combat_position() {
             return None;
         }
         let open = self.shelter_open(ti);

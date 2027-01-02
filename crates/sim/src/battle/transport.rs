@@ -1453,7 +1453,7 @@ impl Battle {
             }
             TransportOrder::Script(side) => u.side == side,
         };
-        if !permitted || u.hp <= 0 {
+        if !permitted || !u.has_combat_position() {
             return false;
         }
         // Passengers stay restricted even for campaign air carriers.

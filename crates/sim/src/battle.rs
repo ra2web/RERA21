@@ -2825,7 +2825,7 @@ impl Battle {
         for &id in ids {
             if let Some(i) = self.index_of(id) {
                 let u = self.units[i];
-                if u.side == side && u.hp > 0 && self.unit_mobile(i) {
+                if u.side == side && u.has_combat_position() && self.unit_mobile(i) {
                     self.order_ids.push(id);
                 }
             }
@@ -2893,7 +2893,7 @@ impl Battle {
                 // A script's attack line leaves members that are walking into a
                 // building to finish their visit.
                 if u.side == side
-                    && u.hp > 0
+                    && u.has_combat_position()
                     && self.script_weapon_target(i, ti, target)
                     && !(self.campaign && self.entering_structure(i))
                 {
@@ -2957,7 +2957,8 @@ impl Battle {
         for &id in ids {
             if let Some(i) = self.index_of(id) {
                 let u = self.units[i];
-                if u.side == side && u.hp > 0 && !(disband && self.drop_rally_at(i)) {
+                if u.side == side && u.has_combat_position() && !(disband && self.drop_rally_at(i))
+                {
                     self.order_ids.push(id);
                 }
             }
