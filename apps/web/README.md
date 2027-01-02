@@ -7,6 +7,18 @@ the game, menu, battlefield, picking, cursor geometry, rendering and mixer.
 Platform adapters own the display surface, resource reads, system input and
 audio device.
 
+## Play the main branch
+
+[Open the browser client](https://main.rera21.org/) or start a quick battle
+with [Red Alert 2](https://main.rera21.org/?game=ra2&start=battle) or
+[Yuri’s Revenge](https://main.rera21.org/?game=yuri&start=battle).
+Select your own MIX files and a local font. The files stay on your device.
+
+After checks pass on a push to main, GitHub Actions publishes the tested
+client using a short-lived identity scoped to the main workflow. The
+[deployment record](https://main.rera21.org/version.json) identifies the
+active commit. Reload to start a new session on the latest published build.
+
 ## Local browser build
 
 Install the stable Rust target and the wasm-bindgen CLI version in Cargo.lock.

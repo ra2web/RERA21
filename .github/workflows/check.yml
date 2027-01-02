@@ -125,6 +125,65 @@ jobs:
           node --test apps/web/*.test.mjs apps/harmonyos/*.test.mjs
           node apps/harmonyos/prepare.mjs --stage-only
       - run: ./tools/check.sh compare-parallel
+      # The staging step validates the Wasm module and copies only browser files.
+      - name: Save the tested browser client
+        if: github.repository == 'ra2web/RERA21' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-browser
+          path: apps/harmonyos/entry/src/main/resources/rawfile/play/
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+
+  publish-main:
+    name: Publish playable main
+    if: github.repository == 'ra2web/RERA21' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [format, check, parallel, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: main-browser
+          path: play
+      - name: Stage files, activate the complete build and verify the public client
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          site=https://main.rera21.org
+          is_current() {
+            local head
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) || exit 1
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              echo "Superseded by $head. Keeping the current site."
+              exit 0
+            fi
+          }
+          is_current
+          token=$(curl -fsS --get --data-urlencode "audience=$site" \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$token"
+          auth=(-H "Authorization: Bearer $token")
+          for file in play/*; do
+            curl --fail-with-body -sS --retry 2 "${auth[@]}" \
+              --upload-file "$file" "$site/_publish/${file##*/}"
+          done
+          is_current
+          curl --fail-with-body -sS --retry 2 "${auth[@]}" -X POST "$site/_publish"
+          build="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          curl -fsS --retry 2 "$site/version.json" | jq -e --arg build "$build" '.build == $build'
+          curl -fsS --retry 2 "$site/" | grep -F "/builds/$build/"
+          for file in play/*; do
+            curl -fsS --retry 2 "$site/builds/$build/${file##*/}" | cmp - "$file"
+          done
+          echo "[Play main at $GITHUB_SHA]($site/)" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
     name: Windows match and desktop tests
