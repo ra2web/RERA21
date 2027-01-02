@@ -26,7 +26,7 @@ mod rubble;
 pub use gas::{GasEmitter, GasProfile, GasSample};
 mod walls;
 
-pub use walls::WallMaterial;
+pub use walls::{WallMaterial, WallSite};
 
 use alloc::{collections::BTreeMap, vec::Vec};
 

@@ -119,6 +119,7 @@ impl Default for WarheadHitResult {
 /// Global combat-damage knobs consumed by special warheads / status ticks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CombatDamage {
+    pub player_return_fire: bool,
     pub player_scatter: bool,
     pub mission_responses: crate::battle::MissionResponses,
     /// Infantry sequence selected by the demolition warhead on elimination.
@@ -138,6 +139,7 @@ pub struct CombatDamage {
 impl Default for CombatDamage {
     fn default() -> Self {
         Self {
+            player_return_fire: false,
             player_scatter: false,
             mission_responses: Default::default(),
             c4_infantry_death: 1,

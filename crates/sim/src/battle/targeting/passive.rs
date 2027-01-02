@@ -85,6 +85,16 @@ impl GroundGuard {
         }
     }
 
+    /// A script may assign Guard while the locomotor is still centering
+    /// over its final cell. That last Move belongs to the new guard duty.
+    pub(in crate::battle) fn scripted(rate: u32, order: Order) -> Self {
+        let mut guard = Self::new(rate);
+        if matches!(order, Order::Move { .. }) {
+            guard.duty = Duty::Stopping;
+        }
+        guard
+    }
+
     /// The drive ends in a local guard. The last stride keeps its own clock.
     pub(super) fn arrive(&mut self) {
         self.watch = Watch::Local;
@@ -112,6 +122,8 @@ pub(in crate::battle) struct PassiveScan {
     /// Stop cancels horizontal travel but keeps an accepted lift. Only
     /// opportunity fire can search for a new contact during the wait.
     pub(in crate::battle) hover_stopped: bool,
+    /// A hovering vehicle can finish travel without leaving the Move mission.
+    pub(in crate::battle) hover_move: bool,
     /// A weapon contact never takes the place of a navigation order.
     opportunity: u32,
     /// A computer-led Move may search on its next visit, independently of the unit flag.
@@ -141,6 +153,7 @@ impl PassiveScan {
             intercepting: false,
             flight: FlightContact::None,
             hover_stopped: false,
+            hover_move: false,
             opportunity: 0,
             team_search: false,
             crew: false,
@@ -179,6 +192,12 @@ impl PassiveScan {
     }
 
     pub(in crate::battle) fn ordered(&mut self) {
+        self.hover_move = false;
+        self.clear_contact();
+    }
+
+    /// A passive contact can expire without replacing the flight mission.
+    fn clear_contact(&mut self) {
         if self.foot_attack == FootAttack::ReplyEnding {
             self.foot_attack = FootAttack::Inactive;
         }
@@ -210,7 +229,7 @@ impl PassiveScan {
         }
         let reply = self.drive_response;
         let intercepting = self.intercepting;
-        self.ordered();
+        self.clear_contact();
         if intercepting {
             // An impact follows the building visit. Advance the cadence to
             // the first remaining Attack visit without polling every tick.
@@ -285,6 +304,12 @@ impl Battle {
                 state.optional(scan.flight.target());
             }
             state.word(scan.opportunity);
+            if let Some(cycle) = &a.distribution {
+                state.word(cycle.served.len() as u32);
+                for &(target, _) in &cycle.served {
+                    state.word(target);
+                }
+            }
             state.word(scan.foot_attack as u32);
             state.word(
                 u32::from(scan.drive_response)
@@ -292,7 +317,8 @@ impl Battle {
                     | u32::from(scan.intercepting) << 2
                     | u32::from(scan.crew) << 3
                     | u32::from(scan.hover_stopped) << 4
-                    | u32::from(a.hunting) << 5,
+                    | u32::from(a.hunting) << 5
+                    | u32::from(scan.hover_move) << 6,
             );
             if a.wing_slots != 0 {
                 state.word(a.wing_command as u32);
@@ -431,7 +457,7 @@ impl Battle {
                 }
                 let a = &mut self.agents[i];
                 if self.targeting_delay == 0 {
-                    a.scan.ordered();
+                    a.scan.clear_contact();
                 } else {
                     a.scan.lost(self.tick, &mut self.scenario_rng);
                 }
@@ -689,6 +715,7 @@ impl Battle {
         self.watch_new_contact(ui, target);
         let drive = self.is_ground_drive(ui);
         let a = &mut self.agents[ui];
+        a.scan.hover_move = false;
         a.scan.drive_response = drive && !a.worker && a.ground_guard.is_some();
         a.order = Order::Attack { target };
     }
@@ -977,9 +1004,13 @@ impl Battle {
         let Some(guard) = &mut a.ground_guard else {
             return;
         };
-        // The walking mission visits next to its own spot reservation.
+        // Walkers reserve a spot and hovering guards finish centering.
         // Keep the guard profile for the first update after arrival.
-        if (teleport || a.maneuver == Maneuver::WalkMove) && matches!(a.order, Order::Move { .. }) {
+        if (teleport
+            || a.maneuver == Maneuver::WalkMove
+            || (a.motion.jet != 0 && guard.duty == Duty::Stopping))
+            && matches!(a.order, Order::Move { .. })
+        {
             return;
         }
         let rate = guard.rate;

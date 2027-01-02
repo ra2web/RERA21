@@ -158,6 +158,7 @@ pub(crate) enum PointerOverride {
     Escort(u32),
     NoEnter,
     NoAction,
+    Reticle,
     Blocked,
 }
 
@@ -172,13 +173,17 @@ impl PointerOverride {
             Self::Guard(..) | Self::Escort(_) => Icon::Guard,
             Self::NoEnter => Icon::NoEnter,
             Self::NoAction => Icon::Arrow,
+            Self::Reticle => Icon::AttackInRange,
             Self::Approach(..) | Self::Blocked => Icon::Blocked,
             Self::Gather(..) => Icon::Gather,
         }
     }
 
     fn request(self, selected: &[u32]) -> Option<Request> {
-        if matches!(self, Self::Blocked | Self::NoEnter | Self::NoAction) {
+        if matches!(
+            self,
+            Self::Blocked | Self::NoEnter | Self::NoAction | Self::Reticle
+        ) {
             return None;
         }
         let ids = selected.to_vec();
@@ -196,7 +201,7 @@ impl PointerOverride {
             Self::Escort(target) => Request::Escort { ids, target },
             Self::Move(x, y) | Self::Approach(x, y) => Request::Move { ids, x, y },
             Self::Gather(x, y) => Request::Gather { ids, x, y },
-            Self::Blocked | Self::NoEnter | Self::NoAction => return None,
+            Self::Blocked | Self::NoEnter | Self::NoAction | Self::Reticle => return None,
         })
     }
 }
@@ -820,12 +825,18 @@ impl Input {
             if self.is_hostile(t.side) && session.can_attack(ids, t.id) {
                 return TargetAction::Attack(TargetAction::attack_icon(session, ids, t.id));
             }
-            if let [id] = ids
-                && self.is_hostile(t.side)
-            {
-                match session.fixed_fire(*id) {
+            if self.is_hostile(t.side) {
+                if session.full_control_reticle(ids, t.id) {
+                    return TargetAction::Blocked(crate::cursor::Icon::AttackInRange);
+                }
+                match session.fixed_selection(ids) {
                     // A gun with no legal shot keeps the plain pointer,
                     // but a normal click still inspects the visible enemy.
+                    Some(FixedFire::Emplacement | FixedFire::UnarmedBuilding)
+                        if !session.inspectable(t.id) =>
+                    {
+                        return TargetAction::Blocked(crate::cursor::Icon::Arrow);
+                    }
                     Some(FixedFire::Emplacement) => {
                         return TargetAction::Inspect(crate::cursor::Icon::Arrow);
                     }
@@ -957,14 +968,15 @@ impl Input {
                     };
                     return Some(Fire(t.id, icon));
                 }
-                if let [id] = ids.as_slice() {
-                    match session.fixed_fire(*id) {
-                        Some(FixedFire::Emplacement) => {
-                            return (!t.player_commands()).then_some(NoAction);
-                        }
-                        Some(FixedFire::UnarmedBuilding) if self.is_hostile(t.side) => return None,
-                        _ => {}
+                if self.is_hostile(t.side) && session.full_control_reticle(ids, t.id) {
+                    return Some(Reticle);
+                }
+                match session.fixed_selection(ids) {
+                    Some(FixedFire::Emplacement) => {
+                        return (!t.player_commands()).then_some(NoAction);
                     }
+                    Some(FixedFire::UnarmedBuilding) if self.is_hostile(t.side) => return None,
+                    _ => {}
                 }
                 return Some(Blocked);
             }
@@ -984,14 +996,8 @@ impl Input {
             return Some(match session.ground_attack_reach(ids, x, y) {
                 Some(near) => Ground(x, y, near),
                 None if session.can_gather(ids, x, y) => Gather(x, y),
-                None => match ids.as_slice() {
-                    [id] if matches!(
-                        session.fixed_fire(*id),
-                        Some(FixedFire::Emplacement | FixedFire::UnarmedBuilding)
-                    ) =>
-                    {
-                        NoAction
-                    }
+                None => match session.fixed_selection(ids) {
+                    Some(FixedFire::Emplacement | FixedFire::UnarmedBuilding) => NoAction,
                     _ => Blocked,
                 },
             });
@@ -1360,8 +1366,8 @@ impl Input {
     ) -> Option<Request> {
         let (x, y) = cell?;
         if let Some(session) = world.session
-            && let [id] = self.selected.as_slice()
-            && session.in_tank_berth(*id)
+            && (session.grounded_emplacement(&self.selected)
+                || matches!(self.selected.as_slice(), [id] if session.in_tank_berth(*id)))
         {
             return None;
         }

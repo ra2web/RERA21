@@ -3069,6 +3069,9 @@ impl Game {
         {
             return Icon::Blocked;
         }
+        if session.grounded_emplacement(&self.input.selected) {
+            return Icon::Arrow;
+        }
         if !scene::selection_has_mobile(&self.input.selected, units) {
             let [id] = self.input.selected.as_slice() else {
                 return Icon::Arrow;

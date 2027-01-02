@@ -261,6 +261,7 @@ pub struct UnitAbilityBind {
     /// AttackFriendlies: auto / ordered fire ignores alliance.
     pub attack_friendlies: bool,
     pub opportunity_fire: bool,
+    pub distributed_fire: bool,
     /// BerserkFriendly: immune to berserk auto / fire targeting.
     pub berserk_friendly: bool,
     pub special_threat_q16: i32,
@@ -326,6 +327,7 @@ pub struct UnitAbility {
     pub no_retaliation: bool,
     pub fearless: bool,
     pub crusher: bool,
+    pub wall_zone: Option<crate::map::terrain::WallPass>,
     pub crushable: Option<bool>,
     pub deployed_crushable: bool,
     pub omni_crush_resistant: bool,
@@ -403,6 +405,7 @@ impl Default for UnitAbility {
             no_retaliation: false,
             fearless: false,
             crusher: false,
+            wall_zone: None,
             crushable: None,
             deployed_crushable: true,
             omni_crush_resistant: false,
@@ -688,6 +691,10 @@ impl Battle {
         row.fixed_approach = bind.fixed_approach;
         row.attack_friendlies = bind.attack_friendlies;
         self.agents[ui].opportunity_fire = bind.opportunity_fire;
+        let cycle = &mut self.agents[ui].distribution;
+        if cycle.is_some() != bind.distributed_fire {
+            *cycle = bind.distributed_fire.then(Default::default);
+        }
         if !bind.opportunity_fire {
             self.agents[ui].scan.clear_opportunity();
         }

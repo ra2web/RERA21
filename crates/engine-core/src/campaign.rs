@@ -42,7 +42,15 @@ impl PlacementOrder {
         req.placement_order.clear();
         req.placement_order.reserve(self.0.len());
         req.unplaced_reports.clear();
+        // Both lists follow source order. Invisible rows share the preceding
+        // actor's visit and retain their own relative order within that gap.
+        let mut hidden = req.hidden_sites.iter_mut().peekable();
         for (slot, object) in self.0.into_iter().enumerate() {
+            if object.section == STRUCTURE_SECTION
+                && let Some(site) = hidden.next_if(|s| s.source_row == object.row)
+            {
+                site.visit = req.placement_order.len() as u64;
+            }
             if let Some(item) = object.placement {
                 req.placement_order.push(item);
             } else {

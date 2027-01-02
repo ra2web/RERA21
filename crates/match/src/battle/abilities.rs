@@ -476,6 +476,7 @@ impl SessionAbilities {
             }
         }
         battle.set_tilts_when_crushing(id, profile.tilts_when_crushing);
+        battle.set_wall_zone(id, profile.wall_zone);
         battle.configure_crushing(
             id,
             rera21_sim::battle::CrushProfile {
@@ -689,6 +690,7 @@ impl SessionAbilities {
             fixed_approach: !profile.can_recalc_approach_target,
             attack_friendlies: profile.attack_friendlies,
             opportunity_fire: profile.opportunity_fire,
+            distributed_fire: profile.distributed_fire,
             berserk_friendly: profile.berserk_friendly,
             special_threat_q16: profile.special_threat_q16,
             dont_score: profile.dont_score,
@@ -775,6 +777,7 @@ impl SessionAbilities {
         battle.set_water_impact_count(rules.weapons.water_impact_count());
         let c4 = rules.warhead(&c.c4_warhead);
         battle.set_combat_damage(CombatDamage {
+            player_return_fire: c.player_return_fire,
             player_scatter: c.player_scatter,
             mission_responses: c.mission_responses,
             c4_infantry_death: c4.map_or(CombatDamage::default().c4_infantry_death, |wh| {

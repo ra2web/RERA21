@@ -487,6 +487,78 @@ fn a_parked_bomber_guards_from_the_ground_without_hurting_itself() {
 }
 
 #[test]
+fn a_parked_vehicle_can_answer_but_a_settled_flight_keeps_move_until_reordered() {
+    use crate::battle::{CombatDamage, MissionResponses, RecruitMission};
+    let mut b = vertical_bomber(19);
+    b.scenario_jumpjet_guard(1);
+    assert_eq!(
+        b.agents[0].maneuver,
+        crate::battle::maneuvers::Maneuver::None
+    );
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    b.move_to(&[1], 14, 10);
+    for _ in 0..400 {
+        b.tick();
+        if b.order_idle(1) {
+            break;
+        }
+    }
+    assert!(b.order_idle(1) && b.air_height(1) > 0);
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+    b.set_combat_damage(CombatDamage {
+        player_return_fire: true,
+        ..Default::default()
+    });
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    b.set_combat_damage(CombatDamage {
+        player_return_fire: true,
+        mission_responses: MissionResponses::default().with(RecruitMission::Move, true, false),
+        ..Default::default()
+    });
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+    b.stop(&[1]);
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+}
+
+#[test]
+fn losing_a_hover_contact_keeps_move_until_guard_takes_over() {
+    for delay in [0, 27] {
+        let mut b = vertical_bomber(19);
+        b.move_to(&[1], 14, 10);
+        assert!((0..400).any(|_| {
+            b.tick();
+            b.order_idle(1)
+        }));
+        b.set_passive_search(delay, None);
+        b.watch_new_contact(0, 2);
+        b.agents[0].order = Order::Guard { target: 2 };
+        b.expire_tracked_target(2);
+        assert!(b.order_idle(1));
+        assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+        b.script_assign(SIDE_PLAYER, &[1], 5);
+        assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    }
+}
+
+#[test]
+fn a_script_guard_centering_a_moving_airship_can_still_answer_fire() {
+    let mut b = vertical_bomber(1);
+    b.set_infantry_guard_ticks(26, 35, 26, 36);
+    b.move_to(&[1], 22, 10);
+    assert!((0..400).any(|_| {
+        b.tick();
+        b.units[0].x >= 14 && b.agents[0].motion.jet_leg.velocity != 0
+    }));
+    b.script_guard(SIDE_PLAYER, &[1]);
+    assert!(matches!(b.agents[0].order, Order::Move { .. }));
+    assert!((0..400).any(|_| {
+        b.tick();
+        b.order_idle(1)
+    }));
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+}
+
+#[test]
 fn an_ordered_bomber_climbs_and_shares_its_first_blast() {
     let mut b = parked_bomber(SIDE_PLAYER);
     assert_eq!(b.order_attack(&[1], 2, false), 1);
@@ -2006,6 +2078,37 @@ fn stopping_before_the_first_vertical_step_keeps_a_hovering_unit_quiet() {
             b.shots().iter().any(|s| s.from == 1 && s.to == 2)
         });
         assert_eq!(fired, opportunity);
+    }
+}
+
+#[test]
+fn a_guard_line_during_flight_keeps_its_watch_after_centering() {
+    for kind in [KIND_INFANTRY, KIND_TANK] {
+        let mut b = idle_hover(kind);
+        b.set_script_members(&[1]);
+        b.script_move(SIDE_PLAYER, &[1], 11, 0);
+        for _ in 0..180 {
+            b.tick();
+            if b.units[0].x >= 5 {
+                break;
+            }
+        }
+        let x = b.units[0].x;
+        assert!((5..11).contains(&x));
+        b.script_guard(SIDE_PLAYER, &[1]);
+        assert!(matches!(b.agents[0].order, Order::Move { .. }));
+        for _ in 0..180 {
+            b.tick();
+        }
+        assert!(b.order_idle(1));
+        assert_eq!(b.units[0].x, x);
+        assert!(b.is_local_watch(0));
+        assert!(b.reinforce_exact(unit(2, KIND_TANK, x + 2), MOBILITY_LAND));
+        b.scenario_sleep(&[2]);
+        assert!((0..180).any(|_| {
+            b.tick();
+            b.shots().iter().any(|s| s.from == 1 && s.to == 2)
+        }));
     }
 }
 

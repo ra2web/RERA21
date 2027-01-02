@@ -546,6 +546,20 @@ impl SkirmishAssists {
     }
 }
 
+/// Authored buildings without a tactical entity still contribute to map
+/// initialization. One record describes a whole site, independent of its tag.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct HiddenSite {
+    pub origin: [i32; 2],
+    pub foundation: [i32; 2],
+    pub owner: String,
+    pub type_id: String,
+    pub source_row: usize,
+    /// Count of placed actors preceding this row in the opening visit order.
+    #[serde(default)]
+    pub visit: u64,
+}
+
 /// An authored tag may be discovered by sight even without a tactical object.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct MapMarker {
@@ -688,6 +702,8 @@ pub struct StartRequest {
     /// Cells under map buildings that are never shown, such as light posts.
     #[serde(default, rename = "hiddenCells", skip_serializing_if = "Vec::is_empty")]
     pub hidden_cells: Vec<[i32; 2]>,
+    #[serde(default, rename = "hiddenSites", skip_serializing_if = "Vec::is_empty")]
+    pub hidden_sites: Vec<HiddenSite>,
     #[serde(default, rename = "mapMarkers", skip_serializing_if = "Vec::is_empty")]
     pub map_markers: Vec<MapMarker>,
     /// Skirmish AI. Default false; only skirmish + rules + true starts it.
@@ -795,6 +811,7 @@ impl Default for StartRequest {
             placement_order: Vec::new(),
             unplaced_reports: Vec::new(),
             hidden_cells: Vec::new(),
+            hidden_sites: Vec::new(),
             map_markers: Vec::new(),
             skirmish_ai: false,
             skirmish_assists: SkirmishAssists::default(),
@@ -1160,6 +1177,7 @@ pub struct BattleSession {
     vision: Option<VisionState>,
     screen_sight: Option<ScreenSight>,
     observer_rings: vision::ObserverRings,
+    map_observers: Vec<vision::MapObserver>,
     satellite: vision::SatelliteSight,
     /// Unit ids already passed to `Mission::register_owner`.
     registered_owners: HashSet<u32>,
@@ -1252,6 +1270,7 @@ impl Default for BattleSession {
             opponents: Vec::new(),
             vision: None,
             screen_sight: None,
+            map_observers: Vec::new(),
             observer_rings: vision::ObserverRings::default(),
             satellite: vision::SatelliteSight::default(),
             registered_owners: HashSet::new(),
@@ -2422,6 +2441,25 @@ impl BattleSession {
         self.battle
             .as_ref()
             .is_some_and(|battle| battle.bunker_host(id).is_some())
+    }
+
+    pub fn grounded_emplacement(&self, ids: &[u32]) -> bool {
+        matches!(ids, [id] if self.battle.as_ref().is_some_and(|b| b.grounded_emplacement(*id)))
+    }
+
+    pub fn full_control_reticle(&self, ids: &[u32], target: u32) -> bool {
+        matches!(ids, [id] if self.battle.as_ref().is_some_and(|b| b.full_control_reticle(*id, target)))
+    }
+
+    /// Only a homogeneous battery of fixed guns owns the group pointer.
+    /// A mobile escort or a deployed infantryman retains its own actions.
+    pub fn fixed_selection(&self, ids: &[u32]) -> Option<FixedFire> {
+        let (&first, rest) = ids.split_first()?;
+        let kind = self.fixed_fire(first)?;
+        (rest.is_empty()
+            || (kind == FixedFire::Emplacement
+                && rest.iter().all(|&id| self.fixed_fire(id) == Some(kind))))
+        .then_some(kind)
     }
 
     pub fn fixed_fire(&self, id: u32) -> Option<FixedFire> {
@@ -3884,6 +3922,7 @@ impl BattleSession {
                     &mut pending_overlays,
                 );
             }
+            let (wall_sites, excluded) = field::wall_sources(mission.as_ref(), &req.hidden_sites);
             session_bindings.seed_field(
                 &mut prepared,
                 bindings::MapSurface {
@@ -3896,6 +3935,8 @@ impl BattleSession {
                     overlays: &pending_overlays,
                     smudges: &pending_smudges,
                     bridges: &pending_bridges,
+                    hidden_wall_sites: &wall_sites,
+                    excluded_wall_owners: &excluded,
                 },
             );
             prepared.field_seed_bridge_spans(spans);
@@ -4203,6 +4244,7 @@ impl BattleSession {
                 .as_ref()
                 .map_or(0, |r| r.general.leptons_per_sight_increase),
         );
+        self.bind_map_observers(&req.hidden_sites);
         self.satellite = vision::SatelliteSight::default();
         self.registered_owners = registered_owners;
         self.wings = wings::Wings::default();
@@ -8023,6 +8065,18 @@ impl BattleSession {
             self.screen_sight.as_mut(),
             order.as_mut(),
         );
+        for observer in &self.map_observers {
+            if !observer.shared && battle.mission_sight_from(Some(observer.house)) != Some(true) {
+                continue;
+            }
+            if let Some(visits) = &mut order {
+                visits.push((observer.visit, self.sight_scratch.len()));
+            }
+            self.sight_scratch.push(observer.source);
+            if let Some(screen) = &mut self.screen_sight {
+                screen.sources.push((observer.source, observer.height));
+            }
+        }
         self.bindings.broadcasts.observe(
             battle,
             self.observer_rings,

@@ -1211,8 +1211,7 @@ impl Battle {
         };
         self.agents[i].garrison_target = None;
         self.leave_stance(i);
-        self.agents[i].order = Order::Move { x, y };
-        self.agents[i].retaliate = false;
+        self.assign_move_mission(i, x, y);
         self.agents[i].path_outside = true;
         self.agents[i].outside_source = super::MoveSource::Player;
         self.agents[i].maneuver = Maneuver::None;

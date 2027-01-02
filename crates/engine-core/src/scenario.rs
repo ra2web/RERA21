@@ -1375,7 +1375,8 @@ fn merge_section_entries(
         if (((key.eq_ignore_ascii_case("Scatter") || key.eq_ignore_ascii_case("Retaliate"))
             && rera21_match::rules::CombatGlobals::is_mission_section(section))
             || (section.eq_ignore_ascii_case("CombatDamage")
-                && key.eq_ignore_ascii_case("PlayerScatter"))
+                && (key.eq_ignore_ascii_case("PlayerScatter")
+                    || key.eq_ignore_ascii_case("PlayerReturnFire")))
             || key.eq_ignore_ascii_case("ClearAllWeapons")
             || key.eq_ignore_ascii_case("IsTrain")
             || key.eq_ignore_ascii_case("LeaveRubble")
@@ -2523,6 +2524,7 @@ fn skirmish_units_with_sites(
             types: &mut req.types,
             foundations: &mut req.foundations,
             facings: &mut facings,
+            sites: Some(&mut req.hidden_sites),
             hidden: Some(&mut req.hidden_cells),
             markers: None,
             placements: Some(&mut order),

@@ -777,6 +777,51 @@ pub fn shares_live_sight(side: u8) -> bool {
     side == SIDE_PLAYER || side == SIDE_ALLY
 }
 
+pub(super) struct MapObserver {
+    pub(super) house: u32,
+    pub(super) source: SightSource,
+    pub(super) height: i32,
+    pub(super) shared: bool,
+    pub(super) visit: u64,
+}
+
+impl super::BattleSession {
+    pub(super) fn bind_map_observers(&mut self, sites: &[super::HiddenSite]) {
+        self.map_observers.clear();
+        let (Some(mission), Some(rules), Some(battle), Some(world)) =
+            (&self.mission, &self.rules, &self.battle, &self.vision)
+        else {
+            return;
+        };
+        for site in sites {
+            let [x, y] = site.origin;
+            if !(0..world.width).contains(&x) || !(0..world.height).contains(&y) {
+                continue;
+            }
+            let Some(house) = mission.house_slot(&site.owner) else {
+                continue;
+            };
+            if battle.passive_house(house) {
+                continue;
+            }
+            let Some(kind) = rules.get(&site.type_id).filter(|t| t.sight > 0) else {
+                continue;
+            };
+            let height = super::observer_floor(battle, x, y);
+            let radius = self
+                .observer_rings
+                .ring(self.observer_rings.elevated(kind.sight, height));
+            self.map_observers.push(MapObserver {
+                house,
+                source: SightSource::observer(x, y, radius),
+                height,
+                shared: kind.reveal_to_all,
+                visit: site.visit,
+            });
+        }
+    }
+}
+
 /// Direct sight selects a ring after applying experience. This affects neither
 /// the authored unit statistic nor script reveals, detectors or gap fields.
 #[derive(Clone, Copy, Default)]

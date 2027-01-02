@@ -605,6 +605,77 @@ fn unarmed_sentry(side: u8) -> Battle {
 }
 
 #[test]
+fn sticky_ends_only_when_a_sentry_accepts_the_counterattack() {
+    use crate::battle::{TARGETS_GROUND, UnitSpec};
+    for (armed, airborne, permitted, leaves) in [
+        (true, false, true, true),
+        (true, true, true, false),
+        (false, false, true, false),
+        (true, false, false, false),
+    ] {
+        let mut b = drive_sentry();
+        b.set_passive_search(28, None);
+        assert!(b.configure(
+            1,
+            UnitSpec {
+                max_hp: 100,
+                targets: if armed { TARGETS_GROUND } else { 0 },
+                range_256: 5 * 256,
+                damage: if armed { 10 } else { 0 },
+                rof: 30,
+                speed: 6,
+                armor: 0,
+                verses: [1000; 11],
+                secondary: None,
+            }
+        ));
+        if airborne {
+            assert!(b.set_mobility(2, MOBILITY_FLY));
+        }
+        b.set_combat_damage(CombatDamage {
+            mission_responses: MissionResponses::default().with(
+                RecruitMission::Sticky,
+                false,
+                permitted,
+            ),
+            ..Default::default()
+        });
+        b.scenario_sticky(1);
+        let due = b.agents[0].scan.visit;
+        hit_sentry(&mut b);
+        assert_eq!(b.is_sticky_watch(0), !leaves);
+        assert_eq!(b.agents[0].scan.visit, due);
+        if leaves {
+            assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+            // The shooter clears the ground layer during the reply.
+            assert!(b.set_mobility(2, MOBILITY_FLY));
+            b.expire_combat_target(2);
+            b.tick = due;
+            b.visit_foot_attack_mission(0);
+            b.tick += 1;
+            b.visit_foot_attack_mission(0);
+        }
+        assert_eq!(b.agents[0].order, Order::Idle);
+        b.scatter_on_wound(0, 2, SIDE_PLAYER);
+        assert_eq!(b.agents[0].maneuver == Maneuver::GuardMove, leaves);
+    }
+}
+
+#[test]
+fn a_player_building_needs_no_permission_to_return_fire_on_guard() {
+    let mut b = sentry(SIDE_PLAYER);
+    b.units[0].kind = KIND_BASE;
+    assert!(b.reserve_structure(1, 1, 1));
+    for enabled in [false, true] {
+        b.set_combat_damage(CombatDamage {
+            player_return_fire: enabled,
+            ..Default::default()
+        });
+        assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    }
+}
+
+#[test]
 fn vehicles_keep_sticky_posts_even_when_infantry_may_scatter() {
     let mut b = unarmed_sentry(SIDE_ENEMY);
     b.scenario_sticky(1);

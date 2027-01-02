@@ -890,6 +890,24 @@ fn automatic_charging_yields_to_a_nearby_enemy_and_resumes_after_loss() {
 }
 
 #[test]
+fn an_electric_sentry_keeps_its_sticky_post_when_a_threat_interrupts_charging() {
+    let mut b = electric_scene((6, 4));
+    b.scenario_sticky(1);
+    b.set_house_alliance(4, 5, true);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    b.set_house_alliance(4, 5, false);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Attack { target: 3 });
+    assert!(b.is_sticky_watch(0));
+    b.units[2].hp = 0;
+    b.expire_tracked_target(3);
+    assert!(b.visit_electric_guard(0));
+    assert_eq!(b.agents[0].order, Order::Guard { target: 2 });
+    assert!(b.is_sticky_watch(0));
+}
+
+#[test]
 fn an_enemy_in_range_preempts_the_first_charge_but_not_a_forced_order() {
     let mut b = electric_scene((6, 4));
     b.visit_ground_guard(0);

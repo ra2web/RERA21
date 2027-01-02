@@ -407,6 +407,7 @@ fn empty_out<'a>(
         types,
         foundations,
         facings,
+        sites: None,
         hidden: None,
         markers: None,
         placements: None,
@@ -537,6 +538,14 @@ InvisibleInGame=no
     adopt_campaign_sites(&mut req, &mut land, &map, &mut facings, &mut order);
     order.finish(&mut req);
 
+    // All four markers are between the single tank and the first live site.
+    assert_eq!(
+        req.hidden_sites
+            .iter()
+            .map(|s| (s.visit, s.source_row))
+            .collect::<Vec<_>>(),
+        [(1, 0), (1, 1), (1, 2), (1, 3)]
+    );
     // The tank keeps its authored cell, even on a marker of its own house.
     assert_eq!(req.units.len(), 4);
     let at = |x| {

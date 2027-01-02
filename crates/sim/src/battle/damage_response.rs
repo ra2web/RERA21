@@ -3,8 +3,9 @@
 //! The unit's next mission visit may change its goal without snapping that stride.
 
 use super::{
-    Battle, KIND_INFANTRY, KIND_TANK, MOBILITY_FLY, Order, RecruitMission, abilities::ability_bits,
-    engineers::Errand, infantry_scatter::Scatter, maneuvers::Maneuver, motion::loco::LocomotorKind,
+    Battle, KIND_BASE, KIND_INFANTRY, KIND_TANK, MOBILITY_FLY, Order, RecruitMission,
+    abilities::ability_bits, engineers::Errand, infantry_scatter::Scatter, maneuvers::Maneuver,
+    motion::loco::LocomotorKind,
 };
 
 /// Each mission permits both reactions unless explicitly disabled.
@@ -38,6 +39,8 @@ impl Battle {
             RecruitMission::Unload
         } else if self.agents[i].hunting {
             RecruitMission::Hunt
+        } else if self.agents[i].scan.hover_move && !self.is_area_watch(i) {
+            RecruitMission::Move
         } else {
             self.stationary_mission(i)
         }
@@ -53,13 +56,20 @@ impl Battle {
     fn response_source(&self, i: usize, source: u32, owner: u8) -> Option<usize> {
         let a = &self.agents[i];
         let guarding = a.order == Order::Idle || a.maneuver == Maneuver::GuardMove;
+        if guarding {
+            let mission = self.wound_mission(i);
+            let rules = self.combat_damage_rules();
+            if !rules.mission_responses.retaliate(mission)
+                || (matches!(mission, RecruitMission::Move | RecruitMission::Sticky)
+                    && !rules.player_return_fire
+                    && self.units[i].kind != KIND_BASE
+                    && self.person_controlled(i))
+            {
+                return None;
+            }
+        }
         if !self.units[i].has_combat_position()
             || a.sleeping
-            || (guarding
-                && !self
-                    .combat_damage_rules()
-                    .mission_responses
-                    .retaliate(self.wound_mission(i)))
             || self
                 .abilities
                 .rows

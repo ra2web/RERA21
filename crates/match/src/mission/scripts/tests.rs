@@ -1087,6 +1087,77 @@ fn attack_quarry_has_no_movement_timeout() {
 }
 
 #[test]
+fn vehicle_quarry_attacks_the_wing_host_and_skips_the_aircraft() {
+    let secs = sections(&[
+        ("VehicleTypes", &[("0", "Host")]),
+        ("AircraftTypes", &[("0", "Plane")]),
+        (
+            "Host",
+            &[
+                ("Primary", "Launch"),
+                ("Spawns", "Plane"),
+                ("SpawnsNumber", "1"),
+            ],
+        ),
+        (
+            "Launch",
+            &[("Spawner", "yes"), ("Range", "8"), ("Damage", "1")],
+        ),
+        ("Plane", &[("Spawned", "yes"), ("Primary", "Gun")]),
+        ("Gun", &[("Damage", "20"), ("Range", "5")]),
+        ("ScriptTypes", &[("0", "route")]),
+        ("route", &[("0", "0,5"), ("1", "39,7")]),
+        ("TeamTypes", &[("0", "squad")]),
+        ("squad", &[("Script", "route")]),
+    ]);
+    let rules = crate::rules::Rules::new(&secs);
+    assert!(rules.get("Host").unwrap().wing.is_some());
+    let mut teams = Teams::new(&secs);
+    teams.bind_patrol(&secs, &rules);
+    let group = teams.start("squad", SIDE_ENEMY);
+    teams.attach(group, 1);
+    let mut battle = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 6, 10),
+        unit(2, SIDE_PLAYER, KIND_TANK, 14, 10),
+        unit(3, SIDE_PLAYER, KIND_TANK, 26, 10),
+    ]);
+    for (id, name) in [(2, "Plane"), (3, "Host")] {
+        let index = rules.get(name).unwrap().index;
+        assert!(battle.configure_catalog_unit(id, Some(index), mobile_spec(5)));
+    }
+    fighter(&mut battle, 2);
+    assert!(!battle.aircraft_airborne(2));
+    // The same aircraft qualifies while parked and leaves the vehicle
+    // roster on takeoff. Its host remains a surface target.
+    assert_eq!(
+        teams.pick_quarry_target(&mut battle, SIDE_ENEMY, &[1], 5),
+        Some(2)
+    );
+    battle.script_move(SIDE_PLAYER, &[2], 32, 20);
+    assert!((0..120).any(|_| {
+        battle.tick();
+        battle.air_height(2) >= rera21_sim::battle::AIR_TARGET_HEIGHT
+    }));
+    let mut locals = HashMap::new();
+    teams.tick(&mut battle, &mut locals);
+    assert!(matches!(
+        teams.groups[&group].phase,
+        Phase::Attacking {
+            target: Some(3),
+            issued: true,
+            ..
+        }
+    ));
+    assert!(locals.is_empty());
+    battle.scenario_destroy(&[3]);
+    assert_eq!(
+        teams.pick_quarry_target(&mut battle, SIDE_ENEMY, &[1], 1),
+        Some(2)
+    );
+    wait_local(&mut teams, &mut battle, &mut locals, 7);
+}
+
+#[test]
 fn quarry_ranks_eligible_targets_by_the_configured_threat() {
     use rera21_sim::battle::UnitAbilityBind;
     let teams = Teams::new(&sections(&[]));

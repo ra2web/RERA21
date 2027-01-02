@@ -3188,3 +3188,50 @@ fn unload_checks_visible_carrier_ids_and_skips_empty_seats() {
     }
     assert!(!carrier_has_cargo(None, 2));
 }
+
+#[test]
+fn selected_guns_agree_on_force_fire_without_masking_an_in_range_shot() {
+    use crate::cursor::Icon;
+    use serde_json::json;
+    for profile in ["ra2", "yuri"] {
+        let mut body = shelter_body(400);
+        body["profileId"] = json!(profile);
+        body["rules"]["GACNST"] =
+            json!([["Strength", "1000"], ["Sight", "12"], ["Primary", "105mm"]]);
+        body["units"][4]["side"] = json!(0);
+        body["types"]["10"] = json!("GACNST");
+        body["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":10,"side":0,"kind":2,"x":13,"y":10,"hp":1000}));
+        for (x, icon) in [(5, Icon::Arrow), (10, Icon::Attack)] {
+            body["units"][1]["x"] = json!(x);
+            let mut session = BattleSession::new();
+            let state = session.handle(&serde_json::to_vec(&body).unwrap());
+            let BattleResponse::State { units, .. } = &state else {
+                panic!("{state:?}")
+            };
+            let target = units.iter().find(|u| u.id == 2).unwrap();
+            let mut input = Input {
+                selected: vec![10, 9],
+                ..Default::default()
+            };
+            let cell = Some((target.x, target.y));
+            assert_eq!(input.target_action(target, &session, None).icon(), icon);
+            input.set_modifiers(false, true, false);
+            let over = input
+                .pointer_override(Some(target), &session, units, cell)
+                .unwrap();
+            assert_eq!(over.icon(), icon);
+            assert_eq!(over.request(&input.selected).is_some(), x == 10);
+            if x == 5 {
+                assert_eq!(
+                    input
+                        .pointer_override(None, &session, units, cell)
+                        .map(PointerOverride::icon),
+                    Some(Icon::Arrow)
+                );
+            }
+        }
+    }
+}

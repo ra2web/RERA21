@@ -502,7 +502,6 @@ impl Teams {
             if let Some(q) = self.quarry.get_mut(usize::from(t.index)) {
                 *q = Quarry {
                     harvester: t.harvester,
-                    aircraft: t.wing.is_some() || t.mobility == rera21_sim::battle::MOBILITY_FLY,
                     factory: !t.factory.is_empty(),
                     armed: t.primary.is_some() || t.secondary.is_some(),
                     power: t.power > 0,
@@ -3518,7 +3517,6 @@ fn target_alive(battle: &Battle, id: u32) -> bool {
 #[derive(Default, Clone, Copy)]
 struct Quarry {
     harvester: bool,
-    aircraft: bool,
     factory: bool,
     armed: bool,
     power: bool,
@@ -3544,7 +3542,9 @@ impl Teams {
                 2 => u.kind == KIND_BASE,
                 3 => u.kind == KIND_TANK && profile.harvester,
                 4 => u.kind == KIND_INFANTRY,
-                5 => u.kind == KIND_TANK && !profile.aircraft,
+                // The vehicle roster includes parked aircraft and wing hosts.
+                // Jumpjets are filtered by their altitude in the team search.
+                5 => u.kind == KIND_TANK && !battle.aircraft_airborne(u.id),
                 6 => u.kind == KIND_BASE && profile.factory,
                 7 => {
                     u.kind == KIND_BASE

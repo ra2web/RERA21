@@ -137,7 +137,7 @@ pub use field::{
     BridgeHead, BridgeKind, BridgePiece, BridgeSite, BridgeSpec, CrateBonuses, CrateGrant,
     CrateRules, DeathSequence, FieldCrate, FieldGlobals, FieldOverlay, FieldSmudge, GasEmitter,
     GasParticleView, GasProfile, GasSample, GroundEffect, LightingState, PowerupKind,
-    PowerupWeight, RadSite, RadiationRules, WallMaterial, overlay_ids,
+    PowerupWeight, RadSite, RadiationRules, WallMaterial, WallSite, overlay_ids,
 };
 pub use garrison::{FacilityCue, GarrisonCue, Quarters};
 pub use gattling::{SpinProfile, SpinStage};
@@ -924,6 +924,7 @@ struct Agent {
     no_passive: bool,
     /// Type rule, independent of contact timers and navigation.
     opportunity_fire: bool,
+    distribution: Option<Box<targeting::FireCycle>>,
     /// Independent turret aim (`None` = no facing gate). See [`turret`].
     turret: Option<turret::Turret>,
     /// Hull facing / scripted body turn (`None` = no body-turn binding). See [`turret`].
@@ -1034,6 +1035,7 @@ fn idle_agent() -> Agent {
         air_range_bonus_256: 0,
         no_passive: false,
         opportunity_fire: false,
+        distribution: None,
         turret: None,
         body: None,
         buildup: None,
@@ -2537,6 +2539,16 @@ impl Battle {
         goals
     }
 
+    /// Only a new Move mission owns the hover after arrival. Short
+    /// centering routes issued by Stop or Guard keep their own mission.
+    fn assign_move_mission(&mut self, i: usize, x: i32, y: i32) {
+        self.agents[i].scan.hover_move = self.agents[i].motion.jet != 0
+            && self.units[i].kind != KIND_INFANTRY
+            && self.jet_profile(i).balloon_hover;
+        self.agents[i].order = Order::Move { x, y };
+        self.agents[i].retaliate = false;
+    }
+
     /// Give slots around one goal to the units in `order_ids` and start them.
     /// The player has named the cell `ordered`.
     fn send_group(
@@ -2564,8 +2576,7 @@ impl Battle {
                 // A new route can replace a pending landing, never a deployed post.
                 self.leave_stance(i);
                 self.accept_move_facing(i);
-                self.agents[i].order = Order::Move { x: dx, y: dy };
-                self.agents[i].retaliate = false;
+                self.assign_move_mission(i, dx, dy);
                 self.agents[i].path_outside = false;
                 self.agents[i].outside_source = MoveSource::Player;
                 self.start_move_maneuver(i, selection.is_some());
@@ -2858,8 +2869,7 @@ impl Battle {
                 self.leave_stance(i);
                 self.interrupt_watch(i);
                 turret::cancel_body_turning(&mut self.agents[i].body);
-                self.agents[i].order = Order::Move { x: dx, y: dy };
-                self.agents[i].retaliate = false;
+                self.assign_move_mission(i, dx, dy);
                 self.agents[i].path_outside = allow_outside;
                 self.agents[i].outside_source = source;
                 self.agents[i].maneuver = maneuvers::Maneuver::None;
@@ -2988,7 +2998,8 @@ impl Battle {
                     // remains able to engage even after its script expires.
                     self.agents[i].scan.hover_stopped = false;
                     if let Some(rate) = self.infantry_guard_ticks {
-                        self.agents[i].ground_guard = Some(targeting::GroundGuard::new(rate));
+                        self.agents[i].ground_guard =
+                            Some(targeting::GroundGuard::scripted(rate, self.agents[i].order));
                         self.agents[i].scan.visit = self.tick.saturating_add(1);
                         self.set_sentry_post(i, None);
                     }
@@ -4528,6 +4539,9 @@ impl Battle {
                 continue;
             }
             if self.enqueue_shot(s, w, ai, ti) {
+                if self.agents[ai].distribution.is_some() && !self.bursting(ai) {
+                    self.finish_distributed_shot(ai, to_id);
+                }
                 self.agents[ai].scan.note_interceptor_release(self.tick);
                 self.note_turret_fire(ai);
                 if self.agents[ai].mobility == MOBILITY_FLY {
