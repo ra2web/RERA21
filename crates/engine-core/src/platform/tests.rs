@@ -590,3 +590,11 @@ fn host_input_queue_preserves_fifo_order() {
     assert_eq!(take_host_inputs(), events);
     assert!(take_host_inputs().is_empty());
 }
+
+#[test]
+fn format_refresh_hz_handles_known_and_unknown_rates() {
+    assert_eq!(format_refresh_hz(Some(120_000)), "120.000");
+    assert_eq!(format_refresh_hz(Some(59_940)), "59.940");
+    assert_eq!(format_refresh_hz(Some(0)), "unknown");
+    assert_eq!(format_refresh_hz(None), "unknown");
+}

@@ -162,6 +162,80 @@ fn offscreen_capture_must_be_bounded() {
 }
 
 #[test]
+fn present_mode_switch_parses_known_modes_and_rejects_invalid_or_offscreen() {
+    let root = temp_dir("present-mode");
+    let assets = root.to_str().unwrap();
+    let cases = [
+        ("fifo", PresentMode::Fifo),
+        ("FIFO", PresentMode::Fifo),
+        ("mailbox", PresentMode::Mailbox),
+        ("immediate", PresentMode::Immediate),
+        ("fifo_relaxed", PresentMode::FifoRelaxed),
+        ("auto_vsync", PresentMode::AutoVsync),
+        ("auto_no_vsync", PresentMode::AutoNoVsync),
+    ];
+    for (raw, expected) in cases {
+        let cfg = parse_from(
+            args(&["--assets", assets, "--frames", "240", "--present-mode", raw]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.present_mode, expected);
+        let eq_cfg = parse_from(
+            args(&["--assets", assets, &format!("--present-mode={raw}")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(eq_cfg.present_mode, expected);
+    }
+    let default_cfg = parse_from(args(&["--assets", assets]), None).unwrap();
+    assert_eq!(default_cfg.present_mode, PresentMode::Fifo);
+    assert!(default_cfg.receipt.is_none());
+
+    let with_receipt = parse_from(
+        args(&[
+            "--assets",
+            assets,
+            "--frames",
+            "240",
+            "--present-mode",
+            "mailbox",
+            "--receipt",
+            "/tmp/rera21-receipt.json",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        with_receipt.receipt.as_deref(),
+        Some(Path::new("/tmp/rera21-receipt.json"))
+    );
+
+    assert!(
+        parse_from(
+            args(&["--assets", assets, "--present-mode", "adaptive"]),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        parse_from(
+            args(&[
+                "--assets",
+                assets,
+                "--offscreen",
+                "--frames",
+                "10",
+                "--present-mode",
+                "fifo"
+            ]),
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn defaults_with_explicit_assets() {
     let root = temp_dir("defaults");
     let cfg = parse_from(args(&["--assets", root.to_str().unwrap()]), None).unwrap();
