@@ -2642,14 +2642,21 @@ fn demolition_feedback_keeps_the_forced_object_command() {
 }
 
 #[test]
-fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
+fn fixed_guns_inspect_only_selectable_targets_when_they_cannot_fire() {
     use crate::cursor::Icon;
-    for (weapon, air_only, expected) in [
-        ("105mm", false, Icon::Arrow),
-        ("105mm", true, Icon::Arrow),
-        ("none", false, Icon::Select),
+    for (weapon, air_only, selectable, expected) in [
+        ("105mm", false, true, Icon::Arrow),
+        ("105mm", true, true, Icon::Arrow),
+        ("105mm", false, false, Icon::Arrow),
+        ("none", false, true, Icon::Select),
     ] {
         let mut body = shelter_body(400);
+        if !selectable {
+            body["rules"]["HTK"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!(["Selectable", "no"]));
+        }
         body["rules"]["GACNST"] =
             serde_json::json!([["Strength", "1000"], ["Sight", "12"], ["Primary", weapon]]);
         body["units"][4]["side"] = serde_json::json!(0);
@@ -2710,7 +2717,7 @@ fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
                     )
                     .is_none()
             );
-            if weapon == "none" || !ctrl {
+            if selectable {
                 assert!(input.selected.is_empty());
                 assert_eq!(input.inspected, Some(2));
                 input.set_modifiers(false, false, false);
@@ -2733,9 +2740,15 @@ fn fixed_guns_inspect_unreachable_targets_unless_forcing_fire() {
 
 #[test]
 fn grouped_sentry_guns_keep_the_arrow_when_no_shot_is_available() {
+    for profile in ["ra2", "yuri"] {
+        check_grouped_sentry_guns(profile);
+    }
+}
+
+fn check_grouped_sentry_guns(profile: &str) {
     use crate::cursor::Icon;
     let body = serde_json::json!({
-        "op": "start", "profileId": "ra2", "width": 16, "height": 12,
+        "op": "start", "profileId": profile, "width": 16, "height": 12,
         "blocked": [], "credits": 10000,
         "rules": {
             "BuildingTypes": [["0", "NALASR"]],
@@ -2800,12 +2813,12 @@ fn grouped_sentry_guns_keep_the_arrow_when_no_shot_is_available() {
             "ctrl={ctrl}, cell={cell:?}"
         );
         assert!(click(&mut input, target, cell, ctrl).is_none());
-        if ctrl {
+        if let Some(target) = target {
+            assert!(input.selected.is_empty());
+            assert_eq!(input.inspected, Some(target.id));
+        } else {
             assert_eq!(input.selected, [1, 2]);
             assert_eq!(input.inspected, None);
-        } else {
-            assert!(input.selected.is_empty());
-            assert_eq!(input.inspected, Some(far.id));
         }
     }
     let mut input = Input {
