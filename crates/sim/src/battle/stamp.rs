@@ -69,6 +69,15 @@ impl Battle {
         self.stamp_mission_visits(&mut state);
         for i in 0..self.units.len() {
             self.stamp_relief(i, &mut state);
+            // Peers can agree on a target and still be braking for different
+            // hover stations. Include the reservation before they diverge.
+            let agent = &self.agents[i];
+            if agent.motion.jet != 0
+                && let Some((x, y)) = agent.firing_goal
+            {
+                state.word(self.units[i].id);
+                state.point((x.into(), y.into()));
+            }
         }
         for transfer in &self.scripted_warps {
             transfer.stamp(&mut state);

@@ -1120,15 +1120,16 @@ impl Battle {
                 self.visit_area_watch(i, post, rate, explored);
                 return;
             }
-            if let Some(target) = self.adjacent_receiver(i) {
-                self.agents[i].order = Order::Guard { target };
-            }
+            let charging = self.visit_electric_guard(i);
             // A foot sentry makes its idle decision before the Guard timer
             // is rearmed. Parked jumpjets have a separate mission dispatcher.
             if self.foot_sentry(i) {
                 self.visit_sentry_idle(i);
             }
-            let delay = if cooldown > 0 {
+            let delay = if charging && let Some(attack) = self.infantry_attack_ticks {
+                // The next threat check does not wait for the bolt to reload.
+                self.next_mission_interval(attack)
+            } else if cooldown > 0 {
                 u32::from(cooldown)
             } else {
                 self.next_mission_interval(rate)

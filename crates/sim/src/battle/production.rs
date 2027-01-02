@@ -683,11 +683,31 @@ impl Battle {
     /// Check the door before choosing an infantry spot. A vehicle requires
     /// the whole cell, while a foot passenger can share it with other infantry.
     pub fn airlift_outlet_open(&mut self, x: i32, y: i32, mode: u8, kind: u8) -> bool {
-        if kind == KIND_INFANTRY {
-            self.foot_arrival(x, y, mode, 0, false).is_some()
-        } else {
-            self.spawn_cell_open(x, y, mode)
+        self.airlift_outlet_open_for(x, y, mode, kind, None)
+    }
+
+    /// Test the passenger's ground speed class before choosing a spot. A
+    /// land override can block an otherwise empty cell under the aircraft.
+    pub fn airlift_outlet_open_for(
+        &mut self,
+        x: i32,
+        y: i32,
+        mode: u8,
+        kind: u8,
+        speed: Option<crate::map::terrain::SpeedClass>,
+    ) -> bool {
+        if kind != KIND_INFANTRY {
+            return self.spawn_cell_open(x, y, mode);
         }
+        if mode != super::MOBILITY_FLY
+            && let Some(grid) = self.terrain_grid()
+        {
+            let walker = self.recruit_facts(mode, speed, 0);
+            if grid.passable_speed(x, y, walker.speed, true, false, walker.crush_walls) == 0 {
+                return false;
+            }
+        }
+        self.foot_arrival(x, y, mode, 0, false).is_some()
     }
 
     /// Unload once at the actual door position. A walking passenger keeps

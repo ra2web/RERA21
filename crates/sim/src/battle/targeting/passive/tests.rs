@@ -480,6 +480,40 @@ fn opportunity_fire_keeps_navigation_and_respects_search_deadlines() {
 }
 
 #[test]
+fn revisiting_the_same_mining_route_keeps_the_gun_contact() {
+    for campaign in [false, true] {
+        let mut b = scene(None);
+        b.set_campaign(campaign);
+        b.set_worker(2, true);
+        assert!(b.configure_abilities(
+            2,
+            crate::battle::UnitAbilityBind {
+                opportunity_fire: true,
+                ..Default::default()
+            }
+        ));
+        b.move_computer_worker(SIDE_ENEMY, 2, 6, 1);
+        b.tick = b.agents[1].scan.next;
+        b.visit_opportunity(1);
+        assert_eq!(b.weapon_order(1), Order::Guard { target: 1 });
+        let scan = b.agents[1].scan;
+        let rng = b.scenario_rng.clone();
+        b.tick += 15;
+        b.move_computer_worker(SIDE_ENEMY, 2, 6, 1);
+        b.visit_opportunity(1);
+        assert_eq!(b.agents[1].scan, scan);
+        assert_eq!(b.scenario_rng, rng);
+        b.resolve_combat();
+        assert!(b.shots().iter().any(|s| s.from == 2 && s.to == 1));
+        assert_eq!(b.agents[1].order, Order::Move { x: 6, y: 1 });
+
+        // A different deposit still replaces the drive and its contact.
+        b.move_computer_worker(SIDE_ENEMY, 2, 5, 2);
+        assert_eq!(b.weapon_order(1), Order::Move { x: 5, y: 2 });
+    }
+}
+
+#[test]
 fn placed_miner_keeps_the_guard_deadline_until_a_dock_is_found() {
     let mut b = scene(None);
     b.set_campaign(true);

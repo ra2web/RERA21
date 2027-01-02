@@ -3542,9 +3542,16 @@ impl Battle {
                 continue;
             }
             let exit = self.advance_drive_path(ui);
+            // A spontaneous scatter can reserve the next walking spot on
+            // arrival. The walk update was spent reaching this spot, so only
+            // a later visit may advance the next stride. A queued movement
+            // order, including a directed escape, waits for its normal turn.
+            let arrived = self.tick != 0 && self.agents[ui].motion.walk_arrival == self.tick;
+            let reserve_only =
+                arrived && immediate && self.agents[ui].maneuver == maneuvers::Maneuver::GuardMove;
             if self.waiting_for_drive_turn(ui)
                 || self.agents[ui].move_cooldown > 0
-                || (self.tick != 0 && self.agents[ui].motion.walk_arrival == self.tick)
+                || (arrived && !reserve_only)
             {
                 continue;
             }
@@ -3566,7 +3573,7 @@ impl Battle {
                 None
             };
             let mut coasting = false;
-            let mut immediate_walk = immediate;
+            let mut immediate_walk = immediate && !reserve_only;
             let goal = match self.agents[ui].order {
                 _ if station.is_some() => station,
                 _ if exit.is_some() => exit,

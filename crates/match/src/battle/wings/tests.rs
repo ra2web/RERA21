@@ -388,6 +388,50 @@ fn active_and_recalled_flights_adopt_the_latest_order_on_the_same_visit() {
 }
 
 #[test]
+fn only_an_untouched_pass_is_ready_immediately_after_recovery() {
+    let (mut battle, mut meta, mut next) = battle_host_target();
+    battle.set_campaign(true);
+    spawn_bound_flyer(&mut battle, &mut meta, 9, 1, 2, 8, 8);
+    assert!(battle.configure_craft(9, 1, 1, true));
+    let mut wings = Wings::default();
+    seed_carrier(&mut wings, 1, 2, 1, 1);
+    let c = wings.carriers.get_mut(&1).unwrap();
+    c.flight_level = 1500;
+    c.reload = 150;
+    c.hangar.clear();
+    let mut flight = Airborne {
+        craft: 9,
+        ammo: 1,
+        return_to: None,
+        returning: true,
+        last_refresh: 0,
+        staging: false,
+        on_deck: false,
+        pass_left: 5,
+        pass_size: 5,
+    };
+    flight.abandon_pass(&mut battle);
+    assert_eq!(battle.craft_ammo(9), Some(1));
+    c.recover(flight, 51);
+    assert!(c.servicing.is_empty());
+    assert_eq!(c.hangar.pop_front(), Some(1));
+    flight.pass_left = 1;
+    c.air.push(flight);
+    battle.scenario_destroy(&[2]);
+    wings.tick(&mut battle, None, &mut meta, &mut next);
+    let c = wings.carriers.get_mut(&1).unwrap();
+    let interrupted = c.air.pop().unwrap();
+    assert_eq!(battle.craft_ammo(9), Some(0));
+    assert_eq!((interrupted.ammo, interrupted.pass_left), (0, 5));
+    // Stop before the target dies preserves the unfinished pass in
+    // flight, but the berth must replenish it just the same.
+    c.recover(flight, 241);
+    assert!(c.hangar.is_empty());
+    assert_eq!(c.servicing.front(), Some(&391));
+    assert_eq!(c.following_launch(241), Some(401));
+}
+
+#[test]
 fn dock_near_home_clears_meta_and_starts_reload() {
     let (mut battle, mut meta, _) = battle_host_target();
     let mut next_id = 10;

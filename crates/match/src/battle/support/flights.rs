@@ -517,9 +517,13 @@ fn release(
     let (x, y) = p;
     let techno = rules.get(&f.cargo.infantry)?;
     if !live.battle.cell_playable(x, y)
-        || !live
-            .battle
-            .airlift_outlet_open(x, y, techno.mobility, techno.kind)
+        || !live.battle.airlift_outlet_open_for(
+            x,
+            y,
+            techno.mobility,
+            techno.kind,
+            techno.speed_class,
+        )
         || !ensure_next_id(live.battle, live.meta, live.next_id)
     {
         return None;

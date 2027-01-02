@@ -13,6 +13,9 @@ pub(super) enum Variable {
 
 #[derive(Default)]
 pub(super) struct Delays {
+    // Battle visits report completed ticks, starting with one. A standalone
+    // mission receives the scenario frame index directly.
+    first_frame_tick: u32,
     listeners: HashMap<Variable, Vec<usize>>,
     /// Only arming event 51 consumes randomness. Checking the clock does not.
     pending: Vec<(usize, u32)>,
@@ -88,6 +91,16 @@ impl Delays {
 }
 
 impl Mission {
+    pub(crate) fn bind_scenario_clock(&mut self) {
+        self.delays.first_frame_tick = 1;
+    }
+
+    /// Frame zero includes initial setup and the first live map visit.
+    /// A later rearm starts at that visit, without adding the offset again.
+    pub(super) fn event_elapsed(&self, tick: u32, origin: u32) -> u64 {
+        u64::from(tick.saturating_sub(origin.max(self.delays.first_frame_tick)))
+    }
+
     pub(crate) fn roll_delays(&mut self, battle: &mut rera21_sim::battle::Battle) {
         self.delays
             .roll(&mut self.triggers, |n| battle.next_ai_choice(0..=n));
@@ -120,6 +133,29 @@ impl Mission {
 mod tests {
     use super::*;
     use crate::mission::tests::sections;
+
+    #[test]
+    fn map_clock_starts_at_frame_zero_and_preserves_rearmed_intervals() {
+        for event in ["1,13,0,1", "1,51,0,2", "1,47,0,1", "1,13,0,0"] {
+            let mut m = Mission::new(&sections(&[
+                ("Tags", &[("tag", "0,Wait,wait")]),
+                ("Triggers", &[("wait", "A,<none>,Wait,0,1,1,1,0")]),
+                ("Events", &[("wait", event)]),
+            ]));
+            m.bind_scenario_clock();
+            m.delays.roll(&mut m.triggers, |_| 0);
+            if event == "1,13,0,0" {
+                assert!(m.conditions_met(0, 0));
+                continue;
+            }
+            assert!(!m.conditions_met(0, 15));
+            assert!(m.conditions_met(0, 16));
+            m.restart_timer(0, 20);
+            m.delays.roll(&mut m.triggers, |_| 0);
+            assert_eq!(m.conditions_met(0, 34), event == "1,47,0,1");
+            assert!(m.conditions_met(0, 35));
+        }
+    }
 
     #[test]
     fn opening_draws_follow_tag_order_without_reordering_polls_or_rearms() {

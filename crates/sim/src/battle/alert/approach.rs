@@ -209,7 +209,7 @@ impl Battle {
     }
 
     fn hunt_surface(&self, ai: usize, (x, y): Cell) -> Option<([i32; 3], bool)> {
-        let mode = if self.hover_patrol(ai) || self.needs_clear_hover(ai) {
+        let mode = if self.agents[ai].motion.jet != 0 {
             crate::battle::MOBILITY_FLY
         } else {
             self.agents[ai].mobility
@@ -226,11 +226,10 @@ impl Battle {
     /// the regular edge search and rechecks occupancy when committing a step.
     pub(in crate::battle) fn hunt_cell_open(&mut self, ai: usize, (x, y): Cell) -> bool {
         let a = self.units[ai];
-        let clear_hover = self.needs_clear_hover(ai);
-        if self.hover_patrol(ai) || clear_hover {
+        if self.agents[ai].motion.jet != 0 {
             return self.cell_playable(x, y)
                 && self.spawn_cell_open_ready(x, y, crate::battle::MOBILITY_FLY)
-                && (!clear_hover || self.hover_ground_open(ai, x, y));
+                && (!self.needs_clear_hover(ai) || self.hover_ground_open(ai, x, y));
         }
         let Some((cell, deck)) = self.move_surface(x, y, self.agents[ai].mobility, Some(a.id))
         else {

@@ -174,9 +174,8 @@ impl Battle {
                 self.agents[i].order = Order::Move { x, y };
                 self.agents[i].maneuver = Maneuver::GuardMove;
                 self.agents[i].path_outside = false;
-                // Reserve the walking spot before rearming Guard. The first
-                // stride already advances here, so the movement pass sees
-                // the cooldown or the arrival stamp and will not step twice.
+                // Reserve before rearming Guard. Arrival may already have
+                // used this visit's displacement allowance.
                 self.resolve_movers(i..i + 1, true);
                 self.invalidate_targeting_index();
             }

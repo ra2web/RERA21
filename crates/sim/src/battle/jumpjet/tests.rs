@@ -300,6 +300,80 @@ fn vertical_bomber(x: i32) -> Battle {
 }
 
 #[test]
+fn an_airship_fires_on_approach_then_finishes_at_its_firing_cell() {
+    // Ground distances after the approach are six cells along an axis
+    // and four cells along each axis on the diagonal. A shorter weapon
+    // selects a different station. A shot already in range needs no move.
+    for (dx, dy, range, station) in [
+        (10, 0, 7, (4, 0)),
+        (-8, -8, 7, (-4, -4)),
+        (0, 10, 5, (0, 6)),
+        (6, 0, 7, (0, 0)),
+    ] {
+        let mut b = armed_balloon(12 + dx, 10 + dy);
+        b.agents[0].spec.as_mut().unwrap().range_256 = range * 256;
+        b.agents[0].ballistics[0].omni_fire = true;
+        assert!(b.configure_jumpjet(
+            1,
+            JumpjetProfile {
+                speed: 16,
+                climb: 8,
+                ..b.jet_profile(0)
+            }
+        ));
+        assert_eq!(b.order_attack(&[1], 2, false), 1);
+        let mut release = None;
+        for _ in 0..360 {
+            b.tick();
+            if b.shots().iter().any(|s| s.from == 1 && s.to == 2) {
+                release.get_or_insert(position(&b));
+            }
+        }
+        let stop = (station.0 * 256, station.1 * 256);
+        assert_eq!(position(&b), stop, "approach ({dx}, {dy})");
+        let first = release.expect("airship never fired");
+        assert_eq!(first == stop, station == (0, 0));
+        assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+    }
+}
+
+#[test]
+fn an_airships_committed_firing_cell_affects_the_sync_check() {
+    let mut b = armed_balloon(22, 10);
+    let saved = b.save_stamp();
+    let idle = b.sync_stamp();
+    b.agents[0].firing_goal = Some((16, 10));
+    let committed = b.sync_stamp();
+    assert_ne!(idle, committed);
+    b.agents[0].firing_goal = Some((16, 11));
+    assert_ne!(committed, b.sync_stamp());
+    assert_eq!(saved, b.save_stamp());
+}
+
+#[test]
+fn an_airship_leaves_its_firing_cell_when_the_contact_moves() {
+    let mut b = armed_balloon(22, 10);
+    b.agents[0].spec.as_mut().unwrap().range_256 = 7 * 256;
+    assert!(b.configure_motion(2, 100));
+    assert_eq!(b.order_attack(&[1], 2, false), 1);
+    for _ in 0..20 {
+        b.tick();
+    }
+    assert_eq!(b.agents[0].firing_goal, Some((16, 10)));
+    b.script_move(SIDE_ENEMY, &[2], 22, 19);
+    for _ in 0..30 {
+        b.tick();
+        if b.locomotion_active(2) {
+            b.tick();
+            assert_eq!(b.agents[0].firing_goal, None);
+            assert_eq!(b.agents[0].order, Order::Attack { target: 2 });
+            return;
+        }
+    }
+    panic!("the contact never started moving");
+}
+
+#[test]
 fn vertical_attack_keeps_flying_after_the_first_release() {
     let mut b = vertical_bomber(8);
     assert_eq!(b.order_attack(&[1], 2, false), 1);

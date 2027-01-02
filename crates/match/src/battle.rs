@@ -3587,6 +3587,11 @@ impl BattleSession {
                     mission.opening.player_rof,
                     mission.opening.computer_rof,
                 );
+                // Map openings tick the simulation before dispatching the
+                // first live frame. Raw requests retain explicit tick timing.
+                if native {
+                    mission.bind_scenario_clock();
+                }
                 mission.bind_campaign_profile(&profile.module);
                 mission.seed_recruitment(&req.map_recruitment);
                 mission.carry_globals(req.mission_globals);

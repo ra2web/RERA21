@@ -350,14 +350,13 @@ impl Battle {
                     return None;
                 }
                 let (slot, _) = self.select_engage_weapon(ui, ti)?;
-                // A vertical payload falls from the moving mount. Range
-                // enables release, but does not retire the approach.
-                let gun = &a.ballistics[usize::from(slot)];
-                if gun.vertical_drop().is_some() && gun.minimum_256 == 0 {
-                    return Some(RotorGoal::over(self.object_center_256(ti)));
-                }
-                if let Some(middle) = self.drain_station(ui, ti, slot) {
+                if let Some(middle) = self.overhead_station(ui, ti, slot) {
                     return Some(RotorGoal::over(middle));
+                }
+                // The weapon may start firing while the airship is still
+                // braking towards the station chosen on approach.
+                if let Some((x, y)) = a.firing_goal {
+                    return Some(RotorGoal::centered((i32::from(x), i32::from(y))));
                 }
                 if self.in_attack_range(ui, ti, distance) {
                     return None;

@@ -132,18 +132,52 @@ impl Battle {
         }
     }
 
+    /// An automatic sidestep may already have reserved a spot. A frightened
+    /// walker can redirect its next leg without interrupting the current one.
+    fn flee_attacker(&mut self, i: usize, source: u32) {
+        let Some(si) = self.index_of(source) else {
+            return;
+        };
+        if si == i || !self.units[si].has_combat_position() {
+            return;
+        }
+        let [x, y, _] = self.surface_position_at(i).0;
+        let [sx, sy, _] = self.surface_position_at(si).0;
+        let yaw = super::turret::yaw32_from_delta(x - sx, y - sy);
+        let start = self.scatter_jitter(super::infantry_scatter::scatter_octant(yaw));
+        self.ensure_occupancy();
+        if let Some((x, y)) = self.scatter_neighbor(i, None, start) {
+            let a = &mut self.agents[i];
+            a.order = Order::Move { x, y };
+            a.maneuver = Maneuver::GuardMove;
+            a.path_outside = false;
+        }
+    }
+
     fn scatter_sentry(&mut self, i: usize, source: u32, source_side: u8) {
         let u = self.units[i];
         let a = &self.agents[i];
         let rules = self.combat_damage_rules();
+        let flee = source != 0 && a.motion.posture.fraidycat && self.is_walking_infantry(i);
+        let redirect = flee
+            && a.engineer_target.is_none()
+            && a.garrison_target.is_none()
+            && a.move_cooldown != 0
+            && !self.walking_to_post(i)
+            && matches!(
+                (a.order, a.maneuver),
+                (Order::Idle, Maneuver::None | Maneuver::Hold)
+                    | (Order::Move { .. }, Maneuver::GuardMove)
+            );
         if u.hp <= 0
             || !matches!(u.kind, KIND_INFANTRY | KIND_TANK)
-            || a.order != Order::Idle
+            || (!redirect
+                && (a.order != Order::Idle
+                    || !matches!(a.maneuver, Maneuver::None | Maneuver::Hold)
+                    || a.move_cooldown != 0))
             || self.guard_unavailable(i)
-            || !matches!(a.maneuver, Maneuver::None | Maneuver::Hold)
             || a.sleeping
             || a.hunting
-            || a.move_cooldown != 0
             || a.ground_handoff
             || a.mobility == MOBILITY_FLY
             || a.motion.guard_station.is_some()
@@ -206,6 +240,10 @@ impl Battle {
         {
             return;
         }
+        if redirect {
+            self.flee_attacker(i, source);
+            return;
+        }
         let destination = if u.kind == KIND_INFANTRY {
             self.undirected_scatter(i, None)
         } else {
@@ -235,6 +273,9 @@ impl Battle {
             // destination now, but do not spend next turn's walking update.
             self.resolve_movers(i..i + 1, false);
             self.invalidate_targeting_index();
+            if flee && self.agents[i].move_cooldown != 0 {
+                self.flee_attacker(i, source);
+            }
         }
     }
 }

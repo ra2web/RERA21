@@ -249,10 +249,16 @@ impl Cell {
     }
 }
 
-/// Terrain modifiers indexed by surface and movement class, in thousandths.
-/// A zero modifier closes that surface to the class.
+/// Movement rates in thousandths. A zero surface rate closes the land to
+/// the class. Grade factors affect travel time only, after path admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LandSpeeds([[u16; SpeedClass::Winged as usize + 1]; LandKind::Cliff as usize + 1]);
+pub struct LandSpeeds {
+    surfaces: [[u16; SpeedClass::Winged as usize + 1]; LandKind::Cliff as usize + 1],
+    pub tracked_uphill: u16,
+    pub tracked_downhill: u16,
+    pub wheeled_uphill: u16,
+    pub wheeled_downhill: u16,
+}
 
 impl Default for LandSpeeds {
     fn default() -> Self {
@@ -261,22 +267,26 @@ impl Default for LandSpeeds {
         let classes = [
             Foot, Track, Wheel, Hover, Float, FloatBeach, Amphibious, Winged,
         ];
-        Self(
-            [
+        Self {
+            surfaces: [
                 Clear, Road, Rock, Beach, Rough, Railroad, Weeds, Water, Wall, Tiberium, Cliff,
             ]
             .map(|land| classes.map(|class| land_speed(land, class))),
-        )
+            tracked_uphill: 1000,
+            tracked_downhill: 1200,
+            wheeled_uphill: 1000,
+            wheeled_downhill: 1200,
+        }
     }
 }
 
 impl LandSpeeds {
     pub fn set(&mut self, land: LandKind, class: SpeedClass, value: u16) {
-        self.0[land as usize][class as usize] = value;
+        self.surfaces[land as usize][class as usize] = value;
     }
 
     pub fn get(&self, land: LandKind, class: SpeedClass) -> u16 {
-        self.0[land as usize][class as usize]
+        self.surfaces[land as usize][class as usize]
     }
 }
 
@@ -422,7 +432,21 @@ impl Grid {
     /// Lower bounds based on full-speed terrain require that no land
     /// modifier in this movement class grants a speed bonus.
     pub(crate) fn has_speed_bonus(&self, speed: SpeedClass) -> bool {
-        self.speeds.0.iter().any(|row| row[speed as usize] > 1000)
+        self.speeds
+            .surfaces
+            .iter()
+            .any(|row| row[speed as usize] > 1000)
+    }
+
+    pub(crate) fn drive_grade(&self, class: SpeedClass, from: i32, to: i32) -> u16 {
+        use core::cmp::Ordering::{Greater, Less};
+        match (class, to.cmp(&from)) {
+            (SpeedClass::Track, Greater) => self.speeds.tracked_uphill,
+            (SpeedClass::Track, Less) => self.speeds.tracked_downhill,
+            (SpeedClass::Wheel, Greater) => self.speeds.wheeled_uphill,
+            (SpeedClass::Wheel, Less) => self.speeds.wheeled_downhill,
+            _ => 1000,
+        }
     }
 
     pub(crate) fn surface_speed(&self, land: LandKind, class: SpeedClass) -> u16 {

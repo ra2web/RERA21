@@ -36,6 +36,18 @@ impl Battle {
         {
             return;
         }
+        // A harvest revisit is not a new drive. Replacing the same order
+        // would also discard the gun's opportunity target and the route.
+        if let Some(i) = self.index_of(id) {
+            let a = &self.agents[i];
+            if a.worker
+                && a.outside_source == super::MoveSource::Automatic
+                && a.maneuver == super::maneuvers::Maneuver::None
+                && a.order == (Order::Move { x, y })
+            {
+                return;
+            }
+        }
         self.issue_side_move(side, &[id], x, y, super::MoveSource::Automatic);
     }
 
