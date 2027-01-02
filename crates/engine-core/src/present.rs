@@ -525,7 +525,10 @@ mod tests {
         use super::no_vsync_present_mode;
         use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
 
-        assert_eq!(no_vsync_present_mode(&[Fifo, Mailbox, Immediate]), Immediate);
+        assert_eq!(
+            no_vsync_present_mode(&[Fifo, Mailbox, Immediate]),
+            Immediate
+        );
         assert_eq!(no_vsync_present_mode(&[Fifo, Mailbox]), Mailbox);
         assert_eq!(no_vsync_present_mode(&[Fifo]), Fifo);
     }
