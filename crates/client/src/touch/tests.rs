@@ -251,6 +251,20 @@ fn replacing_a_target_drops_its_press_but_not_a_camera_pair() {
 }
 
 #[test]
+fn replacing_a_radar_order_invalidates_a_tap_but_keeps_radar_panning() {
+    let mut r = Replay::default();
+    r.event(1, Start, A, RadarAction, 0);
+    r.input.cancel_field_press();
+    r.event(1, End, A, RadarAction, 20);
+    r.expect(&[]);
+    r.event(2, Start, A, RadarAction, 25);
+    r.frame(600);
+    r.input.cancel_field_press();
+    r.event(2, Move, B, RadarAction, 620);
+    r.expect(&[Radar(A), Radar(B)]);
+}
+
+#[test]
 fn simultaneous_swipe_is_a_single_pan_without_intermediate_zoom() {
     for order in [[0, 1], [1, 0]] {
         let mut r = Replay::default();

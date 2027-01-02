@@ -151,7 +151,12 @@ impl Touch {
     /// A two-finger camera gesture is independent of the target.
     pub fn cancel_field_press(&mut self) {
         match &mut self.gesture {
-            Gesture::Single(s) if s.zone.world() => self.gesture = Gesture::Idle,
+            Gesture::Single(s)
+                if s.zone.world()
+                    || s.zone == Zone::RadarAction && matches!(s.mode, Mode::Pending) =>
+            {
+                self.gesture = Gesture::Idle;
+            }
             Gesture::Pair(p) => p.can_tap = false,
             _ => {}
         }
