@@ -7,7 +7,7 @@ export const POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
   "base-uri 'none'; form-action 'none'";
 export const ASSETS: string[] = [
   'index.html', 'style.css', 'page.mjs', 'input.mjs', 'lock.mjs',
-  'engine.mjs', 'resources.mjs', 'client.js', 'client_bg.wasm',
+  'engine.mjs', 'runtime.mjs', 'resources.mjs', 'client.js', 'client_bg.wasm',
   'library.mjs', 'launcher.mjs', 'download.mjs', 'offline.mjs',
   'app-icon.png', 'brand.png', 'site.webmanifest'
 ];

@@ -69,6 +69,8 @@ pub use host_hooks::{push_picked_path, set_clipboard_reader, set_file_picker};
 pub use host_hooks::{set_touch_insets, set_website_opener};
 #[cfg(not(target_arch = "wasm32"))]
 pub use menu::font::{FontMetrics, PlatformFont, RasterGlyph, set_platform_font};
+#[cfg(all(target_arch = "wasm32", feature = "web-threads"))]
+pub use rera21_match::init_thread_pool;
 
 pub const BUILD_LABEL: &str = env!("RERA21_BUILD_LABEL");
 

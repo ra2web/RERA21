@@ -49,6 +49,8 @@ const words = {
   fullError:['浏览器未允许切换全屏。','Your browser did not allow fullscreen.'],
   back:['返回游戏','Back to game'],close:['关闭','Close'],
   blocked:['浏览器未打开新窗口，请点击下方网址。','Click below to open the website.'],
+  stalled:['游戏线程失去响应，请重新启动游戏。','The game stopped responding. Please restart the game.'],
+  displayError:['无法显示游戏画面。','Could not display the game.'],
   worker:['未能启动游戏线程。','Could not start the game worker.'],
   failed:['游戏加载失败','Game load failed'],quit:['已退出游戏。','Game closed.']
 };
@@ -316,9 +318,11 @@ export async function launcher(start) {
         }
       }
       signal.throwIfAborted();
-      body.hidden=true;status.textContent=t('launch');status.hidden=false;
+      report('launch');
       const id=profile;
-      start({files:mount,font,profile,direct,locale,t,mouse,lock,audio,stop,ready:()=>{
+      await start({files:mount,font,profile,direct,locale,t,mouse,lock,audio,stop,signal,prepared:()=>{
+        body.hidden=true;status.textContent=t('launch');status.hidden=false;
+      },ready:()=>{
         if(save) store(mount,id);
       }});
     } catch(e) {

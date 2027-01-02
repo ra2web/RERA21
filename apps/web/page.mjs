@@ -1,5 +1,6 @@
 import { attachInput, readControls, saveControls } from './input.mjs';
 import { launcher } from './launcher.mjs';
+import { openEngine, watchProgress } from './runtime.mjs';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#stage');
@@ -10,9 +11,18 @@ const exitFull = document.exitFullscreen || document.webkitExitFullscreen;
 const isFull = () => document.fullscreenElement || document.webkitFullscreenElement;
 $('#website button').onclick = () => website.close();
 
-function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,ready}) {
+// Read-only diagnostics. The count is sampled on the coordinator and sent
+// only when it changes, on an existing frame message.
+let runtime = null;
+Object.defineProperty(window, 'rera21Workers', {
+  value: () => runtime && Object.freeze({ ...runtime })
+});
+
+async function start({files,font,profile,direct,locale,t,lock,mouse,audio,signal,prepared,stop:done,ready}) {
   const canvas = $('canvas');
-  const worker = new Worker(new URL('./engine.mjs', import.meta.url), { type: 'module' });
+  const { worker, stats } = await openEngine(window, undefined, signal);
+  prepared();
+  runtime = stats;
   canvas.hidden=false;
   website.onclose=()=>canvas.focus();
   let nextSample = 0;
@@ -61,7 +71,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
   document.addEventListener('webkitfullscreenerror', fullError);
   document.addEventListener('fullscreenchange', updateFull);
   document.addEventListener('webkitfullscreenchange', updateFull);
-  let context, surface;
+  let context, surface, recycled;
   let live = false, active = !document.hidden, busy = false, stopped = false;
   function send(m) {
     if (m.focus !== undefined) active = m.focus;
@@ -69,12 +79,17 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
     if (m.focus) paint();
   }
   const input = attachInput(canvas, send, { lock, mouse, toggleFull: supported ? toggleFull : null });
+  // A coordinator waiting for a failed helper cannot process its own timer.
+  const watch = watchProgress(document, () => !live || busy, () => stop(t('stalled')));
   function stop(message) {
     if (stopped) return;
     stopped = true;
     live = false;
+    watch.dispose();
+    worker.onerror = worker.onmessageerror = worker.onmessage = null;
     input.dispose();
     worker.terminate();
+    runtime = null;
     clearTimeout(noticeTimer);
     $('#notice').hidden = true;
     document.removeEventListener('fullscreenchange',updateFull);
@@ -93,7 +108,12 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
     if (!live || !active || busy) return;
     busy = true;
     input.beforeFrame();
-    send({ frame: true });
+    // Without OffscreenCanvas, return the last blitted frame's private
+    // backing store instead of allocating another full image on every tick.
+    if (recycled) {
+      worker.postMessage({ frame: true, recycled }, [recycled.buffer]);
+      recycled = null;
+    } else send({ frame: true });
   }
   if (audio) {
     const syncAudio = () => {
@@ -104,6 +124,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
     audio.onstatechange = syncAudio;
     syncAudio();
   }
+  worker.onmessageerror = () => stop(t('stalled'));
   worker.onerror = e => stop(e.message || t('worker'));
   worker.onmessage = ({ data: m }) => {
     if (m.error) {
@@ -123,6 +144,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
     }
     if (m.controls !== undefined) saveControls(m.controls);
     if (m.ready) {
+      watch.progress();
       document.title = [m.label, t(profile), 'Web'].join(' · ');
 
       if (!surface) {
@@ -135,7 +157,17 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
     }
     if (m.pcm) play(m.pcm, m.rate);
     if (m.frame) {
-      if (m.pixels) context.putImageData(new ImageData(m.pixels, canvas.width, canvas.height), 0, 0);
+      watch.progress();
+      if (m.completedTasks !== undefined) stats.completedTasks = m.completedTasks;
+      if (m.renderTasks !== undefined) stats.renderTasks = m.renderTasks;
+      if (m.pixels) {
+        try {
+          context.putImageData(new ImageData(m.pixels, canvas.width, canvas.height), 0, 0);
+        } catch {
+          return stop(t('displayError'));
+        }
+        recycled = m.pixels;
+      }
       if (m.quit) return stop('');
       if (!status.hidden) {
         status.hidden = true;
@@ -150,6 +182,7 @@ function start({files,font,profile,direct,locale,t,lock,mouse,audio,stop:done,re
   try {
     surface = canvas.transferControlToOffscreen?.();
     context = surface ? null : canvas.getContext('2d', { alpha: false });
+    if (!surface && !context) return stop(t('displayError'));
     worker.postMessage({
       boot: true, files, font, surface, profile, direct, locale, fullscreen: fullState(), controls: readControls()
     }, surface ? [surface] : []);

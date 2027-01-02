@@ -10,6 +10,7 @@ import { lanScenario, parallelScenario } from './parallel-scenario.mjs';
 
 const target = resolve(process.env.CARGO_TARGET_DIR || 'target');
 const lanes = [1, 2, 4];
+const interactive = process.argv.includes('--interactive');
 const scenarios = [];
 for (const profile of ['ra2', 'yuri']) {
   const ticks = Number(process.env.RERA21_REPLAY_STEPS || 32);
@@ -66,6 +67,9 @@ function inspect(platform, { name, threads, results }) {
     }
     expected.set(name, results);
   }
+  for (const result of results) {
+    assert.ok(Number.isSafeInteger(result[2]) && result[2] >= 0, label + ' missing task count');
+  }
   const tasks = results.at(-1)[2] - results[0][2];
   if (threads === 1) assert.equal(tasks, 0, label);
   if (threads > 1 && !name.endsWith('quick')) {
@@ -105,7 +109,7 @@ async function browser() {
         export const initThreadPool = () => new Promise(() => {});
       `);
     } else if (req.url === '/inputs') {
-      res.end(JSON.stringify({ scenarios, lanes }));
+      res.end(JSON.stringify({ scenarios, lanes, interactive }));
     } else if (req.method === 'POST' && req.url === '/result') {
       let text = '';
       req.setEncoding('utf8');
@@ -122,7 +126,11 @@ async function browser() {
       } catch (e) { fail(e); }
     } else {
       let file;
-      if (['/tools/parallel-browser.mjs', '/tools/movie-browser.mjs'].includes(req.url)) {
+      if (interactive && (req.url === '/tools/parallel-play.mjs' ||
+        /^\/play\/(?:engine\.mjs|runtime\.mjs|resources\.mjs|pool\.mjs|(?:threaded|client)(?:\.js|_bg\.wasm))$/.test(req.url))) {
+        res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'");
+        file = req.url.startsWith('/tools/') ? req.url.slice(1) : join(target, req.url.slice(1));
+      } else if (['/tools/parallel-browser.mjs', '/tools/movie-browser.mjs'].includes(req.url)) {
         file = req.url.slice(1);
       } else if (req.url === '/serial/serial.wasm' || req.url === '/stalled/serial.wasm' ||
         /^\/pkg\/(?:media\.wasm|rera21-(?:movie|match)\.mjs|battle-worker\.mjs|threaded\.js|threaded_bg\.wasm|serial\.wasm|snippets\/[\w-]+\/(?:src\/)?[\w.-]+\.js)$/.test(req.url)) {
@@ -152,7 +160,14 @@ async function browser() {
     rmSync(dir, { force: true, recursive: true });
   }
 }
-const runs = await browser();
+const all = await browser();
+const runs = all.filter(r => !r.interactive);
+const clients = all.filter(r => r.interactive);
+if (interactive) {
+  const playable = scenarios.filter(s => !s.host);
+  assert.deepEqual(clients.map(r => [r.name, r.threads]), lanes.flatMap(t => playable.map(s => [s.name, t])));
+  for (const client of clients) inspect('play', client);
+}
 assert.deepEqual(runs.map(r => [r.name, r.threads]), lanes.flatMap(t => scenarios.map(s => [s.name, t])));
 for (const run of runs) inspect('wasm', run);
 console.log('PASS: Native and browser serial / parallel battle replays, helper work and serial fallback');

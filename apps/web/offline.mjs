@@ -6,10 +6,27 @@ const prefix = 'rera21-web-shell:';
 const cacheName = prefix + build.pathname;
 const config = new URL('/launcher.json', root).href;
 const assets = new Set([
-  'style.css', 'page.mjs', 'input.mjs', 'lock.mjs', 'engine.mjs', 'resources.mjs',
+  'style.css', 'page.mjs', 'input.mjs', 'lock.mjs', 'engine.mjs', 'resources.mjs', 'runtime.mjs',
   'client.js', 'client_bg.wasm', 'library.mjs', 'launcher.mjs', 'download.mjs',
   'app-icon.png', 'brand.png', 'site.webmanifest'
 ].map(file => new URL(file, build).href));
+
+// Keep serial startup available even when shared memory is unsupported.
+// The larger parallel client enters this build's cache only when requested.
+const optional = new Set(['threaded.js', 'threaded_bg.wasm', 'pool.mjs']
+  .map(file => new URL(file, build).href));
+
+async function onDemand(event) {
+  const { request } = event;
+  const hit = await caches.match(request, { cacheName }).catch(() => null);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.status === 200) {
+    const copy = response.clone();
+    event.waitUntil(caches.open(cacheName).then(cache => cache.put(request, copy)).catch(() => {}));
+  }
+  return response;
+}
 
 async function install() {
   // Never use the current tab URL, which can contain user-supplied parameters.
@@ -66,6 +83,8 @@ self.addEventListener('fetch', event => {
     event.respondWith(latest(request, root));
   } else if (url.href === config) {
     event.respondWith(latest(request, config));
+  } else if (optional.has(url.href)) {
+    event.respondWith(onDemand(event));
   } else if (assets.has(url.href)) {
     event.respondWith(caches.match(url.href, { cacheName }).then(hit => hit ?? fetch(request)));
   }

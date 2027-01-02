@@ -45,6 +45,24 @@ pub(crate) fn host_font() -> Option<Vec<u8>> {
     font().ok().filter(|b| !b.is_empty())
 }
 
+/// Read on the coordinator after awaiting initThreadPool, before creating a client.
+#[wasm_bindgen]
+pub fn helpers() -> usize {
+    rera21_parallel::helper_count()
+}
+
+/// Monotonic wrapping counter per Wasm instance, independent of battle state.
+#[wasm_bindgen]
+pub fn completed_tasks() -> u32 {
+    rera21_parallel::completed_tasks()
+}
+
+/// Completed render partitions, counted independently of simulation tasks.
+#[wasm_bindgen]
+pub fn render_tasks() -> u32 {
+    rera21_parallel::render_tasks()
+}
+
 #[wasm_bindgen]
 pub struct Client {
     game: Game,
@@ -147,10 +165,7 @@ impl Client {
                     .and_then(|(x, y)| present::logical(WIDTH, HEIGHT, x, y))
                     .is_some_and(|p| g.draw_pointer(&mut self.surface, p, dt));
             self.overlay.update(&self.surface.labels);
-            self.rgba
-                .pixels
-                .copy_from_slice(&self.overlay.pixels.pixels);
-            present::composite(&self.surface, &mut self.rgba);
+            present::composite_web(&self.surface, &self.overlay.pixels, &mut self.rgba);
             g.presented();
             self.shown = g.tick();
         }
