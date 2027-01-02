@@ -71,6 +71,7 @@ fn due_batches_share_a_wake_and_yield_to_paint_and_input() {
         let next = pump_due(
             start,
             start + period,
+            true,
             |limit| {
                 assert_eq!(limit, start + period);
                 batches += 1;
@@ -90,6 +91,34 @@ fn due_batches_share_a_wake_and_yield_to_paint_and_input() {
 }
 
 #[test]
+fn blocking_present_allows_one_shared_slice_without_postponing_ready_feedback() {
+    let shown_at = Instant::now();
+    let paint = shown_at + PAINT_PERIOD;
+    let now = shown_at + Duration::from_millis(33);
+    for catch_up in [true, false] {
+        let mut elapsed = Duration::ZERO;
+        let mut batches = 0;
+        let next = pump_due(
+            now,
+            paint,
+            catch_up,
+            |deadline| {
+                assert_eq!(deadline, if catch_up { now + INPUT_SLICE } else { paint });
+                batches += 1;
+                Some(now)
+            },
+            || {
+                elapsed += INPUT_SLICE / 4;
+                now + elapsed
+            },
+        );
+        assert_eq!(next, Some(now));
+        assert_eq!(batches, if catch_up { 4 } else { 1 });
+        assert!(presentation_due(now + elapsed, paint, false, false, 0, 1));
+    }
+}
+
+#[test]
 fn a_future_tick_or_feedback_barrier_ends_the_slice_immediately() {
     let start = Instant::now();
     for stop in [None, Some(start + Duration::from_millis(1))] {
@@ -97,6 +126,7 @@ fn a_future_tick_or_feedback_barrier_ends_the_slice_immediately() {
         let next = pump_due(
             start,
             start + PAINT_PERIOD,
+            false,
             |_| deadlines.next().expect("advanced past the barrier"),
             || start,
         );

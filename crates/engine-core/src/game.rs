@@ -1092,6 +1092,14 @@ impl Game {
         self.pending_order_tick.is_some() && self.step_budget() == 0 && self.running()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn can_catch_up_before_paint(&self, shown_tick: u32) -> bool {
+        self.clock.between_frames()
+            && self.cfg.setup.lan_humans == 0
+            && self.pending_order_tick.is_none()
+            && self.tick() == shown_tick
+    }
+
     fn step_budget(&self) -> u32 {
         self.pending_order_tick.map_or(MAX_STEP_BATCH, |issued| {
             steps_before_feedback(self.tick().wrapping_sub(issued))

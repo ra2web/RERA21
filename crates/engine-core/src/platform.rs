@@ -696,7 +696,8 @@ impl App {
         let next = pump_due(
             now,
             self.next_paint,
-            |paint| self.game.pump_clock(now, paint, self.shown_tick),
+            self.game.can_catch_up_before_paint(self.shown_tick),
+            |deadline| self.game.pump_clock(now, deadline, self.shown_tick),
             Instant::now,
         );
         let at = Instant::now();
@@ -1983,12 +1984,21 @@ fn presentation_due(
 fn pump_due(
     now: Instant,
     paint: Instant,
+    catch_up: bool,
     mut dispatch: impl FnMut(Instant) -> Option<Instant>,
     mut read_time: impl FnMut() -> Instant,
 ) -> Option<Instant> {
-    let yield_at = paint.min(now + INPUT_SLICE);
+    // A blocking present can consume the entire frame period. If the last
+    // displayed state is still current, give all overdue batches one shared
+    // input slice. Keep the actual surface deadline due for this dispatch.
+    let deadline = if catch_up && paint <= now {
+        now + INPUT_SLICE
+    } else {
+        paint
+    };
+    let yield_at = deadline.min(now + INPUT_SLICE);
     loop {
-        let next = dispatch(paint)?;
+        let next = dispatch(deadline)?;
         if next > now || read_time() >= yield_at {
             return Some(next);
         }
