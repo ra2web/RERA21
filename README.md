@@ -80,6 +80,8 @@ cargo fetch --locked
 
 On Linux, windowed launches default to native Wayland with Vulkan. Use a Wayland session with `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) set. There is no automatic fallback: for an X11 or XWayland session, set `RERA21_WINDOW_BACKEND=x11` and make sure `DISPLAY` is set. This setting does not affect `--offscreen`.
 
+Linux uses wgpu's adapter conformance check by default. For development with an experimental Vulkan driver that reports no conformance version, opt in with `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`.
+
 | Game | Launch option | Required MIX archives |
 | --- | --- | --- |
 | Red Alert 2 | `--profile ra2` | `language.mix`, `ra2.mix`, `multi.mix` |

@@ -127,6 +127,15 @@ impl Presenter {
                 .map_err(|e| format!("window handle: {e}"))?
                 .as_raw()
         };
+        // Keep the default conformance check, but honor wgpu's environment
+        // flags so developers can explicitly test an experimental Vulkan ICD.
+        #[cfg(target_os = "linux")]
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            flags: wgpu::InstanceFlags::default().with_env(),
+            ..Default::default()
+        });
+        #[cfg(not(target_os = "linux"))]
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window)

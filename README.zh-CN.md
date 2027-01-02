@@ -78,6 +78,8 @@ cargo fetch --locked
 
 Linux 下默认使用原生 Wayland 和 Vulkan，请在已设置 `WAYLAND_DISPLAY`（或 `WAYLAND_SOCKET`）的 Wayland 会话中启动。不会自动回退；如需使用 X11 或 XWayland，请设置 `RERA21_WINDOW_BACKEND=x11`，并确认 `DISPLAY` 已设置。此设置不影响 `--offscreen`。
 
+Linux 默认启用 wgpu 的适配器一致性检查。若要测试未报告一致性版本的实验性 Vulkan 驱动，可显式设置 `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`。
+
 | 游戏 | 启动参数 | 必需的 MIX 资源包 |
 | --- | --- | --- |
 | 红色警戒2 | `--profile ra2` | `language.mix`、`ra2.mix`、`multi.mix` |
