@@ -150,6 +150,71 @@ impl Battle {
         self.index_of(id).is_some_and(|i| self.drop_rally_at(i))
     }
 
+    /// A timed guard keeps gathering after the first landing. Released
+    /// passengers contribute to the centre, but only the sorted ground
+    /// roster can receive orders. Active routes outside Stray stay intact.
+    pub fn maintain_drop_guard(&mut self, side: u8, released: &[u32], landed: &[u32], stray: u32) {
+        if !self.campaign || self.winner.is_some() || released.len() < 2 {
+            return;
+        }
+        // A temporary change of control only affects this visit. The
+        // assignment itself survives until the member leaves the group.
+        let mut active = core::mem::take(&mut self.order_ids);
+        active.clear();
+        active.extend(released.iter().copied().filter(|&id| {
+            self.index_of(id).is_some_and(|i| {
+                self.units[i].side == side
+                    && self.units[i].has_combat_position()
+                    && !self.is_controlled(id)
+                    && (landed.binary_search(&id).is_ok()
+                        || (self.parachuting_at(i) && self.drop_rally_at(i)))
+            })
+        }));
+        if active.len() >= 2
+            && let Some((x, y, zone)) = self.team_rally_zone(side, &active)
+        {
+            let limit = (u64::from(stray) + 1).saturating_pow(2);
+            active.retain(|&id| {
+                let Some(i) = self.index_of(id) else {
+                    return false;
+                };
+                let a = &self.agents[i];
+                if self.parachuting_at(i)
+                    || self.is_carried(id)
+                    || a.sleeping
+                    || a.hunting
+                    || a.maneuver != Maneuver::None
+                    || self.is_area_watch(i)
+                    || !self.accepts_move_destination(i)
+                {
+                    return false;
+                }
+                if Self::within_rally_zone(self.object_center_256(i), zone, limit) {
+                    // Drop the navigation goal, keeping the current stride,
+                    // its reserved spot and the guard's weapon clocks.
+                    if matches!(a.order, Order::Move { .. })
+                        && matches!(
+                            a.outside_source,
+                            super::MoveSource::Script | super::MoveSource::DropRally
+                        )
+                    {
+                        self.agents[i].order = Order::Idle;
+                        self.agents[i].path_outside = false;
+                    }
+                    return false;
+                }
+                a.move_cooldown == 0
+                    && a.order == Order::Idle
+                    && (self.units[i].x, self.units[i].y) != (x, y)
+            });
+            self.order_ids = active;
+            self.commit_side_move(x, y, super::MoveSource::Script);
+        } else {
+            active.clear();
+            self.order_ids = active;
+        }
+    }
+
     /// A timed guard reasserts its post after local scatter. Keep the
     /// member's weapon and scan clocks, and leave independent patrols alone.
     pub fn maintain_script_guard(&mut self, side: u8, members: &[u32], stray: u32) {

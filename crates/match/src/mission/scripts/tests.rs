@@ -731,6 +731,84 @@ fn airborne_team_reserves_each_post_at_release_and_preserves_individual_orders()
 }
 
 #[test]
+fn timed_drop_guard_rechecks_the_first_landing_against_its_released_team() {
+    use rera21_sim::battle::{MOBILITY_LAND, OrderTarget};
+
+    let mut teams = Teams::new(&sections(&[
+        ("ScriptTypes", &[("0", "sc")]),
+        ("sc", &[("0", "5,10")]),
+        ("TeamTypes", &[("0", "tm")]),
+        ("tm", &[("Script", "sc")]),
+    ]));
+    teams.stray = 2 * 256;
+    let group = teams.start_airlift("tm", SIDE_PLAYER);
+    let mut b = campaign_battle(vec![unit(1, SIDE_ENEMY, KIND_INFANTRY, 30, 30)]);
+    let mut locals = HashMap::new();
+    teams.tick(&mut b, &mut locals);
+    let deadline = teams.groups[&group].phase;
+    let mut reports = b.board_airlift(3);
+    let mut released = Vec::new();
+    for (id, x) in [(2, 4), (3, 10), (4, 21)] {
+        assert!(
+            b.release_paratrooper(
+                unit(id, SIDE_PLAYER, KIND_INFANTRY, x, 4),
+                MOBILITY_LAND,
+                0,
+                1024,
+                false,
+                &mut reports,
+            )
+            .is_some()
+        );
+        assert!(b.configure(id, mobile_spec(6)));
+        b.assign_drop_mission(id, true);
+        released.push(id);
+        teams.bind_air_member(group, "TM", &released, &mut b);
+    }
+    let landing = b.player_order_target(3);
+    assert!(b.drop_rally_pending(2) && b.drop_rally_pending(3));
+    // A player taking over a descending passenger also removes its influence
+    // on the guard's centre. The other descending passenger still counts.
+    assert_eq!(b.order_move(&[4], 24, 4, false), 1);
+    teams.detach(&[4]);
+    assert!(!b.advance_paratrooper(2, 0));
+    teams.land_airlift_member(group, 2, &mut b);
+    b.tick();
+    assert!(b.order_idle(2));
+    teams.tick(&mut b, &mut locals);
+    assert_eq!(
+        b.player_order_target(2),
+        Some(OrderTarget::Move { x: 7, y: 4 })
+    );
+    assert_eq!(b.player_order_target(3), landing);
+    assert!(b.drop_rally_pending(3));
+    assert_eq!(
+        b.player_order_target(4),
+        Some(OrderTarget::Move { x: 24, y: 4 })
+    );
+    assert_eq!(teams.groups[&group].phase, deadline);
+
+    // Expiry must not reissue a move just before the next script line.
+    b.stop(&[2]);
+    teams.groups.get_mut(&group).unwrap().phase = Phase::Guarding {
+        end_tick: b.tick_count() + 1,
+    };
+    b.tick();
+    teams.tick(&mut b, &mut locals);
+    assert!(b.order_idle(2));
+    assert!(teams.groups[&group].guard_drops.is_empty());
+    assert_eq!(teams.groups[&group].phase, Phase::JumpPending { index: 1 });
+
+    teams.detach(&[2]);
+    b.stop(&[2]);
+    b.tick();
+    teams.tick(&mut b, &mut locals);
+    assert!(b.order_idle(2));
+    teams.release_team_through("TM", group, &mut b);
+    assert!(b.drop_rally_pending(3));
+}
+
+#[test]
 fn team_airlift_guard_takes_over_a_late_drop_without_resetting_the_clock() {
     use rera21_sim::battle::{MOBILITY_LAND, TARGETS_GROUND, UnitSpec};
     let mut teams = Teams::new(&sections(&[
