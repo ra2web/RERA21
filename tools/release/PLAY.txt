@@ -14,7 +14,8 @@ pass --assets DIR or set RERA21_ASSETS.
 This package contains no game data. BIK video playback is built in. Keep the movie archives in your game folder.
 For LAN play, choose Multiplayer → LAN Game, or Direct IP to enter an IPv4 or IPv6 address.
 Use the same build and game data on a trusted network. TCP and UDP use port 32121.
-Linux requires X11 or XWayland, Vulkan drivers and the ALSA runtime.
+Linux uses native Wayland by default and requires Vulkan drivers and ALSA.
+To launch with X11 or XWayland, set RERA21_WINDOW_BACKEND=x11.
 macOS apps are ad-hoc signed and not notarized.
 
 请先解压整个目录。macOS 请将磁盘映像里的两个应用复制到同一个可写目录。
@@ -29,5 +30,6 @@ game 目录内，用 --assets 指定目录，或设置 RERA21_ASSETS。
 包内不含游戏素材。已内置 BIK 播放功能，请保留游戏目录中的影片资源包。
 选择「联机 → 局域网联机」创建或加入房间，也可使用「IP 直连」输入 IPv4 或 IPv6 地址。
 请在可信网络使用相同构建和游戏数据，端口为 TCP 和 UDP 32121。
-Linux 需要 X11 或 XWayland、Vulkan 驱动和 ALSA 运行库。
+Linux 默认使用原生 Wayland，需要 Vulkan 驱动和 ALSA 运行库。
+使用 X11 或 XWayland 时请设置 RERA21_WINDOW_BACKEND=x11。
 macOS 应用使用本地签名，未经 Apple 公证。

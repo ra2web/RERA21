@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 mod branding;
 mod displays;
+#[cfg(target_os = "linux")]
+mod linux_window;
 mod title;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod updates;
@@ -50,6 +52,10 @@ pub fn run(
     };
 
     let offscreen = cfg.offscreen;
+    #[cfg(target_os = "linux")]
+    let linux_backend = (!offscreen)
+        .then(linux_window::Backend::from_env)
+        .transpose()?;
     let fixed_step = fixed_capture(offscreen, &script)?;
     if fixed_step && frames_limit.is_none() {
         return Err("fixed-step requires --frames".into());
@@ -144,6 +150,10 @@ pub fn run(
         }
     } else {
         let mut builder = EventLoop::builder();
+        #[cfg(target_os = "linux")]
+        if let Some(backend) = linux_backend {
+            backend.configure(&mut builder);
+        }
         #[cfg(target_os = "android")]
         {
             use winit::platform::android::EventLoopBuilderExtAndroid;

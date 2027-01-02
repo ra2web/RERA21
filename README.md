@@ -69,7 +69,7 @@ printf '0 fixed-step\n' > artifacts/capture.txt
 
 </details>
 
-## Run on macOS
+## Run on macOS or Linux
 
 Install [Rust with rustup](https://rustup.rs/). From the repository root, replace `/path/to/game` with the absolute path to your game data directory. The first run builds the native client.
 
@@ -77,6 +77,10 @@ Install [Rust with rustup](https://rustup.rs/). From the repository root, replac
 cargo fetch --locked
 ./tools/desktop.sh --assets "/path/to/game" --profile yuri
 ~~~
+
+On Linux, windowed launches default to native Wayland with Vulkan. Use a Wayland session with `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) set. There is no automatic fallback: for an X11 or XWayland session, set `RERA21_WINDOW_BACKEND=x11` and make sure `DISPLAY` is set. This setting does not affect `--offscreen`.
+
+Linux uses wgpu's adapter conformance check by default. For development with an experimental Vulkan driver that reports no conformance version, opt in with `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`.
 
 | Game | Launch option | Required MIX archives |
 | --- | --- | --- |
