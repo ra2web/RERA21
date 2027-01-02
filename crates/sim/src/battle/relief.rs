@@ -204,7 +204,7 @@ impl Battle {
         })
     }
 
-    fn in_script_team(&self, i: usize) -> bool {
+    pub(super) fn in_script_team(&self, i: usize) -> bool {
         self.script_members.binary_search(&self.units[i].id).is_ok()
     }
 

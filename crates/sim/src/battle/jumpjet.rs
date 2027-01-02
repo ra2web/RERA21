@@ -122,6 +122,9 @@ pub(super) enum FlightContact {
     #[default]
     None,
     Approach(u32),
+    /// Temporary damage response during the last steering leg. A renewal
+    /// of Guard before the next mission visit can still cancel pursuit.
+    Reply(u32),
     Queued(u32),
     Lost,
 }
@@ -129,7 +132,7 @@ pub(super) enum FlightContact {
 impl FlightContact {
     pub(super) fn target(self) -> Option<u32> {
         match self {
-            Self::Approach(id) | Self::Queued(id) => Some(id),
+            Self::Approach(id) | Self::Reply(id) | Self::Queued(id) => Some(id),
             Self::None | Self::Lost => None,
         }
     }
@@ -455,6 +458,79 @@ impl Battle {
         )
     }
 
+    pub(super) fn scripted_hover_move(&self, i: usize) -> bool {
+        let a = &self.agents[i];
+        self.campaign
+            && a.motion.jet != 0
+            && a.outside_source == super::MoveSource::Script
+            && a.maneuver == super::maneuvers::Maneuver::None
+            && matches!(a.order, Order::Move { .. })
+            && self.hover_leg_active(i)
+            && self.in_script_team(i)
+    }
+
+    pub(super) fn hover_reply_valid(&self, i: usize, target: u32) -> bool {
+        (self.holds_hover_post(i) || self.scripted_hover_move(i))
+            && self.index_of(target).is_some_and(|ti| {
+                self.units[ti].has_combat_position()
+                    && self.hostile_contact(i, ti)
+                    && self.tracked_target_visible(i, ti)
+                    && self.can_engage_target(i, ti)
+            })
+    }
+
+    /// A team waiting on local Guard still owns navigation. A wound can
+    /// interrupt an approach to the post and redirect the soldier within its
+    /// current cell. The weapon may answer there without taking the team
+    /// off its script. A new order or a disband releases this restriction.
+    pub(super) fn holds_hover_post(&self, i: usize) -> bool {
+        let a = &self.agents[i];
+        a.motion.jet != 0
+            && self.units[i].kind == KIND_INFANTRY
+            && a.mobility == MOBILITY_FLY
+            && a.motion.air_height != 0
+            && self.campaign
+            && !a.hunting
+            && !a.scan.hover_stopped
+            && self.is_local_watch(i)
+            && self.jet_profile(i).hover_attack
+            && self.in_script_team(i)
+    }
+
+    /// A wound supplies a contact, not a new navigation goal. While the
+    /// pilot is braking, Attack inherits the active movement deadline.
+    pub(super) fn queue_hover_reply(&mut self, i: usize, target: u32) {
+        self.watch_new_contact(i, target);
+        let flying = self.hover_leg_active(i);
+        let a = &mut self.agents[i];
+        if flying {
+            a.scan.flight = FlightContact::Reply(target);
+        } else {
+            // A stationary member can accept Guard on the next dispatch,
+            // with its weapon still trained on the attacker.
+            a.order = Order::Guard { target };
+        }
+    }
+
+    /// A script can reassert Guard on a counterattack without interrupting
+    /// an explicit attack. Preserve the weapon contact while steering stops.
+    pub(super) fn renew_hover_post(&mut self, i: usize, target: u32) {
+        if self.infantry_flight_leg(i) {
+            if let Some(cell) = self.patrol_stop_cell(i) {
+                let (x, y) = (i32::from(cell.0), i32::from(cell.1));
+                if let Some(spot) = self.hover_spot(x, y) {
+                    self.redirect_hover_stop(i, x, y, spot);
+                }
+            }
+        } else {
+            let a = &mut self.agents[i];
+            a.order = Order::Guard { target };
+            a.scan.flight = FlightContact::None;
+            a.firing_goal = None;
+            a.scan.visit = self.tick.saturating_add(1);
+        }
+    }
+
     /// Stopping a hovering sentry selects a position in its physical cell.
     /// The next mission keeps the existing visit deadline. A repeated hit can
     /// pick the same spot, in which case the approach keeps its momentum.
@@ -476,6 +552,13 @@ impl Battle {
         {
             return;
         }
+        if self.holds_hover_post(ui) {
+            // A deliberate attack has already superseded a team's post.
+            if matches!(a.order, Order::Guard { .. }) {
+                self.queue_hover_reply(ui, attacker);
+            }
+            return;
+        }
         let (ox, oy) = self.jumpjet_samples(ui).map_or((0, 0), |v| v[0]);
         let (x, y) = self.hover_cell_at(ui, (ox, oy));
         let (dx, dy) = (x - unit.x, y - unit.y);
@@ -484,7 +567,7 @@ impl Battle {
         };
         let mark = ui as u32 + 1;
         let occupied = self.layer_mark(cell, MOBILITY_FLY);
-        if occupied != 0 && occupied != mark {
+        if occupied != 0 && occupied != mark && (x, y) != (unit.x, unit.y) {
             return;
         }
         let Some(spot) = self.hover_spot(x, y) else {
@@ -503,6 +586,7 @@ impl Battle {
             (i32::from(ox) - dx * 256) as i16,
             (i32::from(oy) - dy * 256) as i16,
         );
+        self.watch_new_contact(ui, attacker);
         let a = &mut self.agents[ui];
         a.order = Order::Attack { target: attacker };
         a.motion.guard_station = None;
@@ -578,10 +662,7 @@ impl Battle {
         }
         // A team may receive its first destination one or more ticks after
         // launch. Keep the same initial heading as a takeoff with a live order.
-        if start == JumpjetStart::Reinforcement
-            && profile.balloon_hover
-            && unit.kind == super::KIND_TANK
-        {
+        if start == JumpjetStart::Reinforcement && profile.balloon_hover {
             self.set_rolling_heading(ui, JetHeading::takeoff().yaw());
         }
         if self.agents[ui].mobility == MOBILITY_FLY {
@@ -661,11 +742,16 @@ impl Battle {
     }
 
     pub(super) fn infantry_flight_leg(&self, i: usize) -> bool {
+        !self.agents[i].path_outside && self.hover_leg_active(i)
+    }
+
+    // Scripted movement permits travel outside the playable rectangle.
+    // That permission suppresses passive search, not the flight clock.
+    fn hover_leg_active(&self, i: usize) -> bool {
         let a = &self.agents[i];
         a.motion.jet != 0
             && self.units[i].kind == KIND_INFANTRY
             && a.motion.jet_leg.turn.is_some()
-            && !a.path_outside
             && a.body.is_some_and(|body| !body.scripted)
             && self.jet_profile(i).balloon_hover
     }
@@ -814,22 +900,19 @@ impl Battle {
         if unit.side == super::SIDE_PLAYER && unit.kind == KIND_INFANTRY {
             self.guard(&[id]);
         }
-        self.agents[ui].motion.parked_guard =
-            unit.kind == KIND_INFANTRY && self.agents[ui].mobility != MOBILITY_FLY;
-        // Grounded vehicles use the vehicle mission clock, independent of
-        // whether the locomotor can land again after its first departure.
         let profile = self.jet_profile(ui);
+        // A map sentry may start over water or another object. Keep the
+        // separate air reservation, but let its mission initiate takeoff.
+        // Reinforcements do not go through scenario setup.
+        let reserved = self.agents[ui].mobility == MOBILITY_FLY && !self.loco_can_land(ui);
+        let m = &mut self.agents[ui].motion;
+        if reserved {
+            m.zone = MoveZone::Ground as u8;
+            m.air_height = 0;
+        }
+        m.parked_guard = (unit.kind == KIND_INFANTRY && m.air_height == 0)
+            || (reserved && profile.balloon_hover);
         if unit.kind == super::KIND_TANK {
-            // A map guard may be parked over water or another object.
-            // Preserve its separate reservation without displacing that
-            // occupant. Reinforcements do not go through scenario setup.
-            if self.agents[ui].mobility == MOBILITY_FLY && !self.loco_can_land(ui) {
-                let m = &mut self.agents[ui].motion;
-                m.zone = MoveZone::Ground as u8;
-                m.air_height = 0;
-                // The flight reservation has no ordinary ground guard.
-                m.parked_guard = profile.balloon_hover;
-            }
             self.scenario_ground_guard(id, profile.guard_ticks);
         }
     }
@@ -1145,7 +1228,7 @@ impl Battle {
         let starting = self.agents[ui].motion.jet_leg.turn.is_none();
         let hover_move = unit.kind == KIND_INFANTRY && self.prepare_hover_move(ui, profile);
         if self.agents[ui].mobility != MOBILITY_FLY
-            || ((rotor || (profile.balloon_hover && unit.kind == super::KIND_TANK))
+            || ((rotor || profile.balloon_hover || unit.kind == KIND_INFANTRY)
                 && height == 0
                 && self.agents[ui].motion.zone == MoveZone::Ground as u8)
         {

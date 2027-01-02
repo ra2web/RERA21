@@ -319,16 +319,25 @@ impl Battle {
     /// when a blocked waypoint pushed its leader onto an adjacent cell.
     /// Each stride out of the column still needs a free infantry spot.
     pub fn reinforce_infantry_member(&mut self, mut unit: Unit, mode: u8, leader: u32) -> bool {
-        let Some(first) = self.index_of(leader).map(|i| self.units[i]) else {
+        let Some(index) = self.index_of(leader) else {
             return false;
         };
+        let first = self.units[index];
         if unit.kind != KIND_INFANTRY
             || first.kind != KIND_INFANTRY
             || first.hp <= 0
             || first.side != unit.side
-            || mode == super::MOBILITY_FLY
         {
             return self.reinforce_as(unit, mode);
+        }
+        // Flying infantry share an entry column, not ground subcells.
+        // Keep a displaced leader and unrelated arrivals on separate paths.
+        if mode == super::MOBILITY_FLY {
+            let column = (self.agents[index].mobility == mode
+                && (first.x, first.y) == (unit.x, unit.y)
+                && self.cell_playable(first.x, first.y))
+            .then_some(ArrivalSite::Airborne(0));
+            return self.place_arrival(unit, mode, None, column);
         }
         self.ensure_occupancy();
         if let Some(cell) = self.cell_index(first.x, first.y)

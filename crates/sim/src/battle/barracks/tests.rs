@@ -637,3 +637,30 @@ fn column_spots_are_reserved_before_the_first_displacement() {
     assert_eq!(start, (-256, 0));
     assert!(next.0 > start.0);
 }
+
+#[test]
+fn a_flying_squad_shares_its_entrance_without_claiming_the_ground() {
+    use crate::battle::MOBILITY_FLY;
+    let mut b = yard(vec![], &[]);
+    let member = |id, side| u(id, side, KIND_INFANTRY, 11, 9);
+    assert!(b.reinforce_as(member(3, SIDE_PLAYER), MOBILITY_FLY));
+    for id in [4, 5] {
+        assert!(b.reinforce_infantry_member(member(id, SIDE_PLAYER), MOBILITY_FLY, 3));
+        assert_eq!(cell(&b, id), (11, 9));
+        assert_eq!(b.agents[b.index_of(id).unwrap()].motion.air_height, 0);
+    }
+    assert!(b.reinforce_infantry_member(member(6, SIDE_ENEMY), MOBILITY_FLY, 3));
+    assert_ne!(cell(&b, 6), (11, 9));
+    assert!(b.reinforce_exact(member(7, SIDE_PLAYER), MOBILITY_LAND));
+    let at = b.cell_index(11, 9).unwrap();
+    for (id, x) in [(4, 10), (3, 9), (5, 8)] {
+        assert!(!b.spawn_cell_open(11, 9, MOBILITY_FLY));
+        let i = b.index_of(id).unwrap();
+        assert!(b.move_airframe_column(i, x, 10));
+    }
+    assert!(b.spawn_cell_open(11, 9, MOBILITY_FLY));
+    assert_eq!(
+        b.layer_mark(at, MOBILITY_LAND),
+        b.index_of(7).unwrap() as u32 + 1
+    );
+}

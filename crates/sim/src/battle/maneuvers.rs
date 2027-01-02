@@ -700,6 +700,18 @@ impl Battle {
             self.visit_hunt(ui);
         } else if a.motion.parked_guard {
             self.poll_jumpjet_guard(ui);
+        } else if !self.centering_guard(ui) && self.scripted_hover_move(ui) {
+            if self.tick >= a.scan.visit {
+                let interval = if matches!(a.scan.flight, FlightContact::Reply(_)) {
+                    self.infantry_attack_ticks
+                } else {
+                    self.ground_move_ticks
+                };
+                if let Some(period) = interval {
+                    let delay = self.next_mission_interval(period);
+                    self.agents[ui].scan.visit = self.tick.saturating_add(delay);
+                }
+            }
         } else if a.ground_guard.is_some() {
             if self.schedule_crew_guard(ui) {
                 return;
@@ -831,6 +843,20 @@ impl Battle {
         let a = &self.agents[ui];
         let advance = matches!(a.maneuver, Maneuver::Advance { .. });
         let previous = a.scan.flight;
+        if let FlightContact::Reply(target) = previous
+            && a.order == (Order::Attack { target })
+            && self.hover_reply_valid(ui, target)
+        {
+            return false;
+        }
+        // The wound response owns the next mission visit. A passive
+        // search may not discard it simply because the attacker is distant.
+        if let FlightContact::Reply(target) = previous
+            && matches!(a.order, Order::Move { .. })
+            && self.hover_reply_valid(ui, target)
+        {
+            return true;
+        }
         let moving = matches!(a.order, Order::Move { .. }) && self.infantry_flight_leg(ui);
         if !moving || (!advance && a.maneuver != Maneuver::None) {
             self.agents[ui].scan.flight = FlightContact::None;

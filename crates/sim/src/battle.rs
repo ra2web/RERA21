@@ -3060,7 +3060,9 @@ impl Battle {
                     if let Some(rate) = self.infantry_guard_ticks {
                         self.agents[i].ground_guard =
                             Some(targeting::GroundGuard::scripted(rate, self.agents[i].order));
-                        self.agents[i].scan.visit = self.tick.saturating_add(1);
+                        if !self.infantry_flight_leg(i) {
+                            self.agents[i].scan.visit = self.tick.saturating_add(1);
+                        }
                         self.set_sentry_post(i, None);
                     }
                 }

@@ -304,7 +304,11 @@ impl Battle {
             state.word(scan.visit);
             state.word(scan.pending);
             if scan.flight != FlightContact::None {
-                state.word(u32::from(matches!(scan.flight, FlightContact::Approach(_))));
+                state.word(match scan.flight {
+                    FlightContact::Reply(_) => 2,
+                    FlightContact::Approach(_) => 1,
+                    _ => 0,
+                });
                 state.optional(scan.flight.target());
             }
             state.word(scan.opportunity);
@@ -1014,6 +1018,24 @@ impl Battle {
         let finishing = self.finishing_drive(i);
         let teleport = self.is_chrono_infantry(i);
         let foot = teleport || self.is_walking_infantry(i);
+        if self.tick >= self.agents[i].scan.visit
+            && self.centering_guard(i)
+            && self.infantry_flight_leg(i)
+        {
+            if let FlightContact::Reply(target) = self.agents[i].scan.flight {
+                if self.hover_reply_valid(i, target) {
+                    self.begin_counterattack(i, target);
+                } else {
+                    self.agents[i].scan.flight = FlightContact::None;
+                }
+            }
+            if matches!(self.agents[i].order, Order::Move { .. })
+                && let Some(period) = self.ground_move_ticks
+            {
+                let delay = self.next_mission_interval(period);
+                self.agents[i].scan.visit = self.tick.saturating_add(delay);
+            }
+        }
         let a = &mut self.agents[i];
         let Some(guard) = &mut a.ground_guard else {
             return;

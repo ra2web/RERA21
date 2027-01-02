@@ -226,6 +226,24 @@ impl Battle {
         for &id in members {
             let Some(i) = self.index_of(id) else { continue };
             let a = &self.agents[i];
+            // The altitude of a hovering member counts towards Stray.
+            // Only a temporary reply yields to the team here; unrelated
+            // attack orders have already released the contact.
+            if let super::jumpjet::FlightContact::Reply(target) = a.scan.flight
+                && a.order == (Order::Attack { target })
+                && self.units[i].side == side
+                && self.hover_reply_valid(i, target)
+            {
+                let Some((_, _, zone)) =
+                    *rally.get_or_insert_with(|| self.team_rally_zone(side, members))
+                else {
+                    return;
+                };
+                if Self::within_rally_zone(self.object_center_256(i), zone, limit) {
+                    self.renew_hover_post(i, target);
+                }
+                continue;
+            }
             // An active building approach owns its own GuardMove.
             if a.maneuver != Maneuver::GuardMove
                 || a.engineer_target.is_some()
@@ -555,7 +573,6 @@ impl Battle {
             || a.worker
             || a.outside_source != super::MoveSource::Script
             || a.maneuver != Maneuver::None
-            || self.air_target(i)
             || self.grip_blocks_action(i)
             || !self.has_weapon(i)
             || self
@@ -563,6 +580,15 @@ impl Battle {
                 .is_none_or(|si| !self.can_engage_target(i, si))
         {
             return false;
+        }
+        if self.air_target(i) {
+            // The team retains its waypoint. The gun can track a reply
+            // during this leg, without switching to ground pathfinding.
+            if !self.scripted_hover_move(i) || !self.jet_profile(i).hover_attack {
+                return false;
+            }
+            self.queue_hover_reply(i, source);
+            return true;
         }
         self.stop_ground_track(i);
         self.agents[i].firing_goal = None;

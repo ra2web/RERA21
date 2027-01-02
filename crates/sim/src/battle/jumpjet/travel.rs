@@ -106,6 +106,18 @@ impl RotorTurn {
     }
 }
 
+impl FlightLeg {
+    pub(in crate::battle) fn stamp_steering(&self, id: u32, state: &mut crate::battle::SyncStamp) {
+        if let Some(turn) = self.turn {
+            state.word(id);
+            state.point(turn.destination);
+            state.word(u32::from(turn.stopping));
+            state.word(u32::from(self.to_spot));
+            state.optional(turn.next_spot.map(u32::from));
+        }
+    }
+}
+
 impl Battle {
     /// Posting a sentry changes its search policy. A lift already in
     /// progress keeps the previously selected cell and infantry subcell.
@@ -172,6 +184,23 @@ impl Battle {
         });
         if let Some((destination, spot)) = assigned.or(local) {
             self.queue_hover_slot(i, destination, spot);
+        }
+    }
+
+    /// Keep the committed stride. The new subcell takes effect on the
+    /// next steering visit, just like a change of patrol destination.
+    pub(super) fn redirect_hover_stop(&mut self, i: usize, x: i32, y: i32, spot: u8) {
+        let profile = self.jet_profile(i);
+        let a = &mut self.agents[i];
+        if let Some(turn) = &mut a.motion.jet_leg.turn {
+            a.order = Order::Move { x, y };
+            a.firing_goal = None;
+            a.ground_guard = Some(crate::battle::targeting::GroundGuard::scripted(
+                profile.guard_ticks,
+                a.order,
+            ));
+            turn.stopping = true;
+            turn.next_spot = Some(spot);
         }
     }
 

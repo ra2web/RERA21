@@ -2547,13 +2547,17 @@ fn flight_fire_requires_a_continuous_action_on_the_same_target() {
 
 #[test]
 fn airborne_guard_takes_one_seeded_free_station_and_holds_its_quarter_cell() {
-    fn run(seed: u32, speed: u16) -> (i32, i32, i16, i16) {
+    fn run(seed: u32, speed: u16, water: bool) -> (i32, i32, i16, i16) {
         let mut guard = unit(1, KIND_INFANTRY, 4);
         guard.y = 4;
         let mut target = unit(2, KIND_TANK, 6);
         target.y = 4;
         let mut b = Battle::new(9, 9, vec![guard, target], vec![false; 81]);
         b.set_campaign(true);
+        if water {
+            b.set_surfaces(vec![true; 81], vec![false; 81]);
+            assert!(b.set_mobility(1, MOBILITY_FLY));
+        }
         b.seed_scenario(seed);
         b.scenario_sleep(&[2]);
         assert!(b.configure_motion(1, 100));
@@ -2581,10 +2585,20 @@ fn airborne_guard_takes_one_seeded_free_station_and_holds_its_quarter_cell() {
             }
         ));
         b.scenario_jumpjet_guard(1);
+        if water {
+            assert_eq!(b.layer_mark(40, MOBILITY_FLY), 1);
+            assert_eq!(b.layer_mark(40, MOBILITY_LAND), 0);
+            assert_eq!(b.air_height(1), 0);
+            assert!(!b.air_target(0));
+        }
         let mut first_lift = 0;
         let mut releases = 0;
         for step in 1..=140 {
             b.tick();
+            assert_eq!(
+                b.air_target(0),
+                b.air_height(1) >= crate::battle::AIR_TARGET_HEIGHT
+            );
             if b.air_height(1) > 0 && first_lift == 0 {
                 first_lift = step;
             }
@@ -2619,6 +2633,8 @@ fn airborne_guard_takes_one_seeded_free_station_and_holds_its_quarter_cell() {
         assert!((56..=60).contains(&first_lift));
         assert!(releases >= 2);
         assert_eq!(b.air_height(1), 500);
+        assert!(b.air_target(0));
+        assert_eq!(b.move_zone_of(1), MoveZone::Air);
         let u = b.units[0];
         let samples = b.drive_offsets_256(1).unwrap_or([(0, 0); 2]);
         assert_eq!(samples[0], samples[1]);
@@ -2628,12 +2644,14 @@ fn airborne_guard_takes_one_seeded_free_station_and_holds_its_quarter_cell() {
         }
         (u.x, u.y, samples[0].0, samples[0].1)
     }
-    assert_eq!(run(3, 30), run(3, 30));
+    assert_eq!(run(3, 30, false), run(3, 30, false));
+    run(3, 30, true);
     // Two distinct draws can legally select the same subcell.
-    let stations: alloc::collections::BTreeSet<_> = (0..16).map(|seed| run(seed, 30)).collect();
+    let stations: alloc::collections::BTreeSet<_> =
+        (0..16).map(|seed| run(seed, 30, false)).collect();
     assert!(stations.len() >= 3);
     assert!(!stations.iter().any(|&(_, _, x, y)| (x, y) == (-64, -64)));
-    assert_eq!(run(3, 0), (4, 4, 0, 0));
+    assert_eq!(run(3, 0, false), (4, 4, 0, 0));
 }
 
 #[test]
