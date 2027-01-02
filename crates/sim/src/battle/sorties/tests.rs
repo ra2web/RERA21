@@ -576,6 +576,25 @@ fn an_armed_return_can_rejoin_a_live_mission_without_a_second_takeoff() {
 }
 
 #[test]
+fn a_guard_contact_can_divert_a_return_that_never_released_a_shot() {
+    let mut b = embarked_flight();
+    assert!(b.configure(1, dual_wing_primary()));
+    assert!(b.configure_wing(1, WING_PRIMARY));
+    assert!(b.reinforce(u(4, SIDE_ENEMY, KIND_TANK, 23, 21)));
+    b.attack(&[1], 2);
+    b.accept_wing_mission(1, 2);
+    for _ in 0..12 {
+        b.tick();
+    }
+    assert!(!b.recover_deck_flight(3));
+    b.agents[0].order = Order::Guard { target: 4 };
+    b.accept_wing_mission(1, 4);
+    assert!(b.wing_can_launch(1, 4));
+    assert_eq!(b.craft_ammo(3), Some(1));
+    assert!(b.sortie_attack(3, 1, 4));
+}
+
+#[test]
 fn a_spent_sortie_cannot_be_recalled_into_combat() {
     let mut b = embarked_flight();
     assert!(b.configure(1, dual_wing_primary()));

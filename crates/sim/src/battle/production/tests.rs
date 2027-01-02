@@ -33,6 +33,34 @@ fn duel_bases() -> Battle {
 }
 
 #[test]
+fn airlift_door_checks_passenger_speed_on_overridden_land() {
+    use crate::battle::{FieldOverlay, MOBILITY_LAND};
+    use crate::map::terrain::{Grid, LandKind, LandSpeeds, OverlayLand, SpeedClass};
+    let mut b = duel_bases();
+    let mut grid = Grid::default();
+    grid.resize(8, 8);
+    let mut speeds = LandSpeeds::default();
+    speeds.set(LandKind::Rock, SpeedClass::Foot, 0);
+    speeds.set(LandKind::Rock, SpeedClass::Hover, 800);
+    grid.set_land_speeds(speeds);
+    assert!(b.bind_terrain(grid));
+    b.bind_overlay_land(&[Some(OverlayLand::Replace(LandKind::Rock))]);
+    assert!(b.airlift_outlet_open(3, 3, MOBILITY_LAND, KIND_INFANTRY));
+    assert!(b.field_add_overlay(FieldOverlay {
+        x: 3,
+        y: 3,
+        overlay_id: 0,
+        value: 0,
+        wall_hp: 0,
+    }));
+    assert!(!b.airlift_outlet_open(3, 3, MOBILITY_LAND, KIND_INFANTRY));
+    assert!(b.airlift_outlet_open_for(3, 3, MOBILITY_LAND, KIND_INFANTRY, Some(SpeedClass::Hover)));
+    assert!(b.airlift_outlet_open(4, 3, MOBILITY_LAND, KIND_INFANTRY));
+    assert!(b.field_clear_overlay(3, 3));
+    assert!(b.airlift_outlet_open(3, 3, MOBILITY_LAND, KIND_INFANTRY));
+}
+
+#[test]
 fn sale_crew_share_the_site_and_scatter_without_replacing_the_foundation() {
     let mut b = duel_bases();
     let mode = super::super::MOBILITY_LAND;

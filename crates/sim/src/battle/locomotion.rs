@@ -6,8 +6,8 @@
 //! untouched. Terrain speed, occupancy, and hull facing use wired battle helpers.
 
 use super::super::{
-    Battle, CombatVisualKind, KIND_BASE, KIND_INFANTRY, KIND_TANK, MOBILITY_FLY, MOBILITY_LAND,
-    MOBILITY_WATER, Order,
+    Agent, Battle, CombatVisualKind, KIND_BASE, KIND_INFANTRY, KIND_TANK, MOBILITY_FLY,
+    MOBILITY_LAND, MOBILITY_WATER, Order,
 };
 use crate::map::terrain::{LandKind, SpeedClass};
 use crate::movement::Facing;
@@ -35,7 +35,7 @@ pub const FLAG_ACCELERATES: u8 = 1 << 7;
 fn drive_rate(permille: u16) -> (u64, u64) {
     match permille {
         0 => (0, 1),
-        // Land alone cannot raise the limit. Downhill and rank still can.
+        // The surface table supplies at most the full rate before grading.
         1000.. => (1, 1),
         _ => {
             // Scaling by 2^10 makes even the lowest nonzero rate >= 1.
@@ -713,27 +713,38 @@ impl Battle {
             .map_or(surface, |kind| grid.surface_speed(kind, speed))
     }
 
-    /// Both constant and variable drives retain the same land precision.
-    /// Combine grade and damage before truncating the resulting pace.
-    pub(in crate::battle) fn drive_surface_ratio(&self, ui: usize) -> (u64, u64) {
+    /// A ramp center can sit half a level above its base. Include the
+    /// transition from and to the flat cell at the foot of a hill.
+    fn drive_grade(&self, ui: usize) -> u16 {
         let u = self.units[ui];
         let m = &self.agents[ui].motion;
-        let downhill = m.flags & FLAG_STEP_PENDING != 0
-            && self.terrain_grid().is_some_and(|grid| {
-                let from = grid.get(i32::from(m.from_x), i32::from(m.from_y));
-                let to = grid.get(u.x, u.y);
-                from.zip(to).is_some_and(|(from, to)| {
-                    from.height(m.from_bridge) > to.height(m.flags & FLAG_ON_BRIDGE != 0)
-                })
-            });
+        if m.flags & FLAG_STEP_PENDING != 0
+            && let Some(grid) = self.terrain_grid()
+            && let Some(from) = grid.get(i32::from(m.from_x), i32::from(m.from_y))
+            && let Some(to) = grid.get(u.x, u.y)
+        {
+            return grid.drive_grade(
+                self.loco_speed_class(ui),
+                from.surface_z(m.from_bridge, 0, 0),
+                to.surface_z(m.flags & FLAG_ON_BRIDGE != 0, 0, 0),
+            );
+        }
+        1000
+    }
+
+    /// Both constant and variable drives retain the same land precision.
+    /// Grade can offset damage or slow terrain up to the rated pace.
+    pub(in crate::battle) fn drive_surface_ratio(&self, ui: usize) -> (u64, u64) {
+        let u = self.units[ui];
         let land = self.raw_tile_speed(ui);
-        // Stock grades are 1 uphill and 6/5 downhill. A zero product
-        // substitutes half speed here only, never for path admission.
-        let grade = if downhill && land != 0 { 6 } else { 5 };
-        let (rate, scale) = if land == 0 {
+        let ground = self.is_ground_drive(ui);
+        let grade = if ground { self.drive_grade(ui) } else { 1000 };
+        // A zero product substitutes half speed only for an admitted leg.
+        let (rate, scale) = if land == 0 || grade == 0 {
             (1, 2)
-        } else if self.is_ground_drive(ui) {
-            drive_rate(land)
+        } else if ground {
+            let (rate, scale) = drive_rate(land);
+            (rate * u64::from(grade), scale * 1000)
         } else {
             // Water travel keeps the authored permille limit.
             (u64::from(land), 1000)
@@ -741,7 +752,16 @@ impl Battle {
         let yellow = i64::from(self.ability_globals().condition_yellow_1000);
         let damaged = i64::from(u.hp) * 1000 <= i64::from(self.unit_max_hp(ui)) * yellow;
         let health = if damaged { 3 } else { 4 };
-        (rate * grade * health, scale * 5 * 4)
+        let requested = rate * health;
+        let full = scale * 4;
+        (
+            if ground {
+                requested.min(full)
+            } else {
+                requested
+            },
+            full,
+        )
     }
 
     pub(in crate::battle) fn drive_track_pace(&self, ui: usize, speed: u16) -> u16 {
@@ -1270,20 +1290,27 @@ impl Battle {
     }
 
     pub(in crate::battle) fn loco_speed_class(&self, ui: usize) -> SpeedClass {
-        if let Some(class) = self.agents[ui].speed_class {
+        self.agents[ui].loco_speed_class()
+    }
+}
+
+impl Agent {
+    /// A rider keeps its movement class while off the active roster.
+    pub(in crate::battle) fn loco_speed_class(&self) -> SpeedClass {
+        if let Some(class) = self.speed_class {
             return class;
         }
-        if self.agents[ui].mobility == super::super::MOBILITY_AMPHIBIOUS {
+        if self.mobility == super::super::MOBILITY_AMPHIBIOUS {
             return SpeedClass::Amphibious;
         }
-        match LocomotorKind::from_u8(self.agents[ui].motion.kind) {
+        match LocomotorKind::from_u8(self.motion.kind) {
             LocomotorKind::Foot | LocomotorKind::Chrono => SpeedClass::Foot,
             LocomotorKind::Hover => SpeedClass::Hover,
             LocomotorKind::Jumpjet | LocomotorKind::Winged | LocomotorKind::Missile => {
                 SpeedClass::Winged
             }
             LocomotorKind::Drive => {
-                if self.agents[ui].mobility == MOBILITY_WATER {
+                if self.mobility == MOBILITY_WATER {
                     SpeedClass::Float
                 } else {
                     SpeedClass::Track

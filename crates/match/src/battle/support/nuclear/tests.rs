@@ -523,3 +523,44 @@ fn missile_pickups_do_not_merge_campaign_houses_on_the_same_side() {
         assert_eq!(support.gifts.get(&(owner, 0)), Some(&true));
     }
 }
+
+#[test]
+fn waypoint_strike_follows_the_drop_vector_and_arms_on_approach() {
+    for (speed, acceleration, intro) in [("10", "1", 21), ("100", "2", 21), ("1", "0", 0)] {
+        let (mut b, mut meta, mut sections) = battlefield();
+        sections
+            .get_mut("NukePayload")
+            .unwrap()
+            .push(("Speed".into(), speed.into()));
+        let rows = sections.get_mut("Return").unwrap();
+        rows.iter_mut()
+            .find(|(k, _)| k == "Acceleration")
+            .unwrap()
+            .1 = acceleration.into();
+        let rules = Rules::new(&sections);
+        let mut support = Support::new(Some(&sections), 0);
+        support.warhead_intro_ticks = intro;
+        let mut next = 4;
+        let mut live = LiveBattle::new(&mut b, &rules, &mut meta, &mut next);
+        assert!(support.force_activate(SIDE_PLAYER, "SiloStrike", 10, 10, &mut live));
+        for elapsed in 0..=198 + intro {
+            support.tick(&mut live);
+            let sample = support.powers.nuclear_samples().next();
+            if elapsed < 198 {
+                let shot = sample.unwrap();
+                assert_eq!(shot.image, "DOWN");
+                assert_eq!(shot.position[2], 20_000 - (elapsed as i32 + 1) * 100);
+            } else {
+                assert!(sample.is_none());
+            }
+            let detonated = elapsed == 198 + intro;
+            assert_eq!(
+                live.battle.units()[1].hp,
+                if detonated { 600 } else { 1200 }
+            );
+            assert_eq!(live.battle.radiation_active(), detonated);
+        }
+        support.tick(&mut live);
+        assert_eq!(live.battle.units()[1].hp, 600);
+    }
+}

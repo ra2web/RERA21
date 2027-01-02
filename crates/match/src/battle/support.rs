@@ -1254,20 +1254,21 @@ impl Support {
                 let Some(missile) = self.catalog[idx].missile.as_ref() else {
                     return false;
                 };
-                // A one-shot grant or scripted strike drops the payload itself.
-                let direct = scripted || self.gifts.get(&(owner, idx)) == Some(&true);
-                let silo = if direct {
-                    None
+                let launch = if scripted {
+                    nuclear::Launch::Waypoint
+                } else if self.gifts.get(&(owner, idx)) == Some(&true) {
+                    nuclear::Launch::Gift
                 } else {
-                    let found = launch_silo(live.battle, live.meta, owner, &self.nuke_silos);
-                    if found.is_none() {
+                    let Some((id, cell)) =
+                        launch_silo(live.battle, live.meta, owner, &self.nuke_silos)
+                    else {
                         return false;
-                    }
-                    found
+                    };
+                    nuclear::Launch::Silo(id, cell)
                 };
                 let intro = self.warhead_intro_ticks;
                 let Some(effect) =
-                    NukeEffect::new(live.battle, rules, owner, (x, y), missile, silo, intro)
+                    NukeEffect::new(live.battle, rules, owner, (x, y), missile, launch, intro)
                 else {
                     return false;
                 };
