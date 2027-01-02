@@ -43,6 +43,8 @@ mod scene;
 mod seat_color;
 mod settings;
 mod terrain;
+#[cfg(target_arch = "wasm32")]
+mod web_hash;
 mod website;
 
 #[cfg(target_arch = "wasm32")]

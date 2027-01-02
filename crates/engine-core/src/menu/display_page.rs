@@ -1,5 +1,6 @@
 //! Display choices are edited locally until the player presses Apply.
 use super::{Canvas, YELLOW, dialogs, font};
+use crate::config::UiLanguage;
 use crate::display::{DisplayChoice, DisplayState, MAX_ZOOM, MIN_ZOOM, WheelMode, ZOOM_STEP};
 use std::fmt::Write;
 
@@ -68,14 +69,14 @@ impl Field {
         }
     }
 
-    fn value(self, display: &DisplayState, out: &mut String) {
+    fn value(self, display: &DisplayState, out: &mut String, ui: UiLanguage) {
         let choice = display.draft();
         out.clear();
         match self {
             Self::Mode => out.push_str(if choice.fullscreen {
-                "全螢幕"
+                ui.text("全螢幕", "Fullscreen")
             } else {
-                "視窗"
+                ui.text("視窗", "Windowed")
             }),
             Self::Monitor => {
                 let name = display.monitor_name();
@@ -93,20 +94,20 @@ impl Field {
                 Some((w, h)) => {
                     let _ = write!(out, "{w} × {h}");
                 }
-                None => out.push_str("自動"),
+                None => out.push_str(ui.text("自動", "Auto")),
             },
             Self::Aspect => out.push_str(if choice.widescreen {
-                "寬螢幕"
+                ui.text("寬螢幕", "Widescreen")
             } else {
-                "經典 4:3"
+                ui.text("經典 4:3", "Classic 4:3")
             }),
             Self::Zoom => {
                 let _ = write!(out, "{}%", choice.zoom_percent);
             }
             Self::Wheel => out.push_str(match choice.wheel {
-                WheelMode::Ctrl => "Ctrl + 滾輪",
-                WheelMode::Always => "直接滾動",
-                WheelMode::Off => "關閉",
+                WheelMode::Ctrl => ui.text("Ctrl + 滾輪", "Ctrl + Wheel"),
+                WheelMode::Always => ui.text("直接滾動", "Wheel"),
+                WheelMode::Off => ui.text("關閉", "Off"),
             }),
         }
     }
@@ -128,15 +129,36 @@ fn hit(pos: (i32, i32)) -> Option<Hit> {
     })
 }
 
-pub(super) fn hint(pos: (i32, i32)) -> &'static str {
+pub(super) fn hint(pos: (i32, i32), ui: UiLanguage) -> &'static str {
     match hit(pos).map(|hit| ROWS[hit.row].0) {
-        Some(Field::Mode) => "在視窗與全螢幕之間切換",
-        Some(Field::Monitor) => "選擇遊戲所在的顯示器",
-        Some(Field::Resolution) => "切換解析度，選擇自動可配合目前的螢幕",
-        Some(Field::Aspect) => "戰場可選用寬螢幕，選單維持經典比例",
-        Some(Field::Zoom) => "設定進入戰場時的畫面倍率",
-        Some(Field::Wheel) => "選擇在戰場上如何使用滾輪縮放",
-        None => "上下鍵選擇項目，左右鍵調整，Enter 套用，Esc 取消",
+        Some(Field::Mode) => ui.text(
+            "在視窗與全螢幕之間切換",
+            "Use the browser fullscreen button.",
+        ),
+        Some(Field::Monitor) => ui.text(
+            "選擇遊戲所在的顯示器",
+            "Move the browser window to another display.",
+        ),
+        Some(Field::Resolution) => ui.text(
+            "切換解析度，選擇自動可配合目前的螢幕",
+            "The browser scales the game to fit.",
+        ),
+        Some(Field::Aspect) => ui.text(
+            "戰場可選用寬螢幕，選單維持經典比例",
+            "The browser uses the classic aspect ratio.",
+        ),
+        Some(Field::Zoom) => ui.text(
+            "設定進入戰場時的畫面倍率",
+            "Choose the initial battlefield zoom.",
+        ),
+        Some(Field::Wheel) => ui.text(
+            "選擇在戰場上如何使用滾輪縮放",
+            "Choose how the wheel controls zoom.",
+        ),
+        None => ui.text(
+            "上下鍵選擇項目，左右鍵調整，Enter 套用，Esc 取消",
+            "Up/Down to select, Left/Right to adjust. Enter applies, Esc cancels.",
+        ),
     }
 }
 
@@ -187,8 +209,17 @@ impl Page {
         self.focus = ROWS.iter().position(|r| r.0 == Field::Zoom).unwrap();
     }
 
-    pub(super) fn draw(&mut self, c: &mut Canvas, display: &DisplayState, hover: (i32, i32)) {
-        for (title, y) in [("顯示器設定", 42), ("戰場視野", 262)] {
+    pub(super) fn draw(
+        &mut self,
+        c: &mut Canvas,
+        display: &DisplayState,
+        hover: (i32, i32),
+        ui: UiLanguage,
+    ) {
+        for (title, y) in [
+            (ui.text("顯示器設定", "Display"), 42),
+            (ui.text("戰場視野", "Battlefield"), 262),
+        ] {
             font::label(c, title, 44, y, 150, 21, false, YELLOW);
             c.rect(LEFT, y + 11, RIGHT - LEFT, 1, dialogs::TRACK);
         }
@@ -201,6 +232,17 @@ impl Page {
             } else {
                 YELLOW
             };
+            let name = ui.text(
+                name,
+                match field {
+                    Field::Mode => "Display Mode",
+                    Field::Monitor => "Monitor",
+                    Field::Resolution => "Resolution",
+                    Field::Aspect => "Aspect Ratio",
+                    Field::Zoom => "Initial Zoom",
+                    Field::Wheel => "Wheel Zoom",
+                },
+            );
             font::label(c, name, 44, center - 9, 148, 17, false, ink);
             c.rect(
                 LEFT,
@@ -244,7 +286,7 @@ impl Page {
                     c.rect(x + ARROW / 2 + dx, center - i, 1, 2 * i + 1, color);
                 }
             }
-            field.value(display, &mut self.label);
+            field.value(display, &mut self.label, ui);
             font::label(
                 c,
                 &self.label,
@@ -258,7 +300,10 @@ impl Page {
         }
         font::label(
             c,
-            "在戰場上按 Ctrl + Shift + 0 重設縮放。",
+            ui.text(
+                "在戰場上按 Ctrl + Shift + 0 重設縮放。",
+                "Press Ctrl + Shift + 0 to reset zoom in battle.",
+            ),
             44,
             480,
             540,

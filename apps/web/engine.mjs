@@ -13,7 +13,7 @@ globalThis.audioSamples = (samples, rate) => {
   postMessage({ pcm, rate }, [pcm.buffer]);
 };
 
-async function boot({ files, font, surface, profile, direct, controls }) {
+async function boot({ files, font, surface, profile, direct, locale, controls }) {
   // Workers cannot access localStorage. Keep the session copy even if the
   // host rejects the write, including when switching back from a mouse.
   globalThis.touchSettings = () => controls;
@@ -23,7 +23,7 @@ async function boot({ files, font, surface, profile, direct, controls }) {
   };
   await mountFiles(files, font);
   module = await init();
-  game = new Client(profile, direct);
+  game = new Client(profile, direct, locale);
   const width = game.width(), height = game.height();
   if (surface) {
     surface.width = width;

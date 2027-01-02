@@ -588,6 +588,10 @@ impl Hud {
 
     pub(crate) fn configure_panel(&mut self, lib: &Library, cfg: &Config, title: Option<&str>) {
         self.ensure_assets(lib);
+        if self.ui != cfg.lobby_launch.ui {
+            self.ui = cfg.lobby_launch.ui;
+            self.invalidate_touch_style();
+        }
         let mut panel = Panel {
             campaign: cfg.campaign,
             local_name: lib.local_player_name().to_owned(),
@@ -669,6 +673,14 @@ impl Hud {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(fallback)
     }
+    fn control_label<'a>(&'a self, key: &str, english: &'a str) -> &'a str {
+        if self.ui.english_or(false) {
+            english
+        } else {
+            self.panel_text(key, english)
+        }
+    }
+
     pub(crate) fn lobby_seat_number(&self, side: u8) -> Option<usize> {
         self.panel
             .seat(side)
@@ -688,9 +700,9 @@ impl Hud {
     }
     pub(super) fn briefing_tip(&self) -> &str {
         if self.panel.campaign {
-            self.panel_text("tip:briefingbutton", "简报")
+            self.panel_text("tip:briefingbutton", self.ui.text("简报", "Briefing"))
         } else {
-            self.panel_text("tip:diplomacybutton", "外交")
+            self.panel_text("tip:diplomacybutton", self.ui.text("外交", "Diplomacy"))
         }
     }
     pub(crate) fn briefing_page(&self) -> PanelPage {
@@ -848,7 +860,7 @@ impl Hud {
         ] {
             font::label(
                 c,
-                self.panel_text(k, f),
+                self.control_label(k, f),
                 x,
                 header_y,
                 if numbered && k == "gui:allies" {
@@ -1071,7 +1083,7 @@ impl Hud {
             let color = if enabled { INK } else { DISABLED };
             font::label(
                 c,
-                self.panel_text(item.key, item.label),
+                self.control_label(item.key, item.label),
                 x + 1,
                 y + 5 + i32::from(pressed),
                 w - 2,
@@ -1099,7 +1111,7 @@ impl Hud {
             PanelPage::Sound => self.panel.sound.draw(c, self, gfx, hover),
             PanelPage::Abort => font::label(
                 c,
-                self.panel_text("gui:askabortmission", "Abort mission?"),
+                self.control_label("gui:askabortmission", "Abort mission?"),
                 left + 116,
                 451,
                 width - 232,
@@ -1121,7 +1133,7 @@ impl Hud {
                     (341, "gui:gamespeed", "Game Speed", speed, SLIDER_MAX_SPEED),
                     (391, "gui:scrollrate", "Scroll Rate", self.panel.scroll, 6),
                 ] {
-                    let caption = self.panel_text(k, title);
+                    let caption = self.control_label(k, title);
                     let width = font::line_width(caption, 16).clamp(0, 118);
                     font::label(c, caption, 449 - width, y, width, 16, false, INK);
                     c.outline(SLIDER_X, y, TRACK_W, 26, TRACK);
@@ -1142,9 +1154,9 @@ impl Hud {
                         ("gui:fastest", "Fastest"),
                     ][v.min(6) as usize];
                     let text = if limit == SLIDER_MAX_SPEED && v >= 6 {
-                        crate::config::speed_label(v)
+                        self.ui.speed_label(v)
                     } else {
-                        self.panel_text(key, label).to_owned()
+                        self.control_label(key, label).to_owned()
                     };
                     font::label(c, &text, 657, y, 150, 16, false, INK);
                 }
@@ -1177,7 +1189,7 @@ impl Hud {
                     gfx.checkbox(c, x, y, checked);
                     font::label(
                         c,
-                        self.panel_text(k, f),
+                        self.control_label(k, f),
                         x + 25,
                         y,
                         159,

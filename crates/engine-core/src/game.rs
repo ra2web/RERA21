@@ -341,13 +341,16 @@ impl Game {
                 Some(Box::new(Page::startup(profile, interactive))),
             )
         } else {
+            // The browser owns file selection. Propagate mount failures to the
+            // worker before it can announce a playable client or persist a pack.
+            let can_recover = interactive && !cfg.direct && !cfg!(target_arch = "wasm32");
             match crate::mod_session::mount(&cfg) {
                 Ok(lib) => (lib, None),
-                Err(e) if interactive && !cfg.direct && cfg.mod_id.is_some() => (
+                Err(e) if can_recover && cfg.mod_id.is_some() => (
                     Library::empty(profile),
                     Some(Box::new(Page::new_mods(&cfg, Some(e)))),
                 ),
-                Err(e) if interactive && !cfg.direct => (
+                Err(e) if can_recover => (
                     Library::empty(profile),
                     Some(Box::new(Page::new(profile, &[], true, Some(e)))),
                 ),

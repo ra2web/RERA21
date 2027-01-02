@@ -1836,3 +1836,44 @@ fn centered_dialog_matches_shell_projection_at_every_pixel() {
     expand_centered_logic(&mut c);
     assert!(c.pixels == expected.pixels);
 }
+
+#[test]
+fn explicit_ui_language_is_local_to_each_client_and_independent_of_the_match() {
+    for profile in ["ra2", "yuri"] {
+        let root = temp_root(profile);
+        let lib = if profile == "ra2" {
+            write_ra2_base(&root);
+            Library::open(std::slice::from_ref(&root), profile).unwrap()
+        } else {
+            open_yuri_lib(&root)
+        };
+        let mut cfg = base_cfg(&root);
+        cfg.profile = profile.into();
+        let seed = cfg.match_seed();
+        cfg.lobby_launch.ui = Some("en").into();
+        let mut menu = Menu::new(&lib, &cfg);
+        assert!(!menu.movie_zh);
+        for (page, first) in [
+            ("main", "Single Player"),
+            ("single", "New Campaign"),
+            ("setup", "Start Game"),
+            ("maps", "Use Map"),
+            ("campaign", "Missions"),
+            ("options", "Slower"),
+            ("display", "Apply"),
+        ] {
+            menu.page = page;
+            let rows = menu.rail_rows(&cfg, &menu.maps, false);
+            assert_eq!(rows[0].1, first);
+            assert!(rows.iter().all(|r| r.1.is_ascii()));
+        }
+        assert_eq!(cfg.match_seed(), seed);
+        cfg.lobby_launch.ui = Some("zh").into();
+        let zh = Menu::new(&lib, &cfg);
+        assert!(zh.movie_zh);
+        assert_eq!(zh.rail_rows(&cfg, &zh.maps, false)[0].1, "單人遊戲");
+        assert_eq!(menu.maps.ui, crate::config::UiLanguage::English);
+        assert_eq!(cfg.match_seed(), seed);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

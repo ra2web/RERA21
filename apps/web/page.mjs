@@ -1,72 +1,75 @@
 import { attachInput, readControls, saveControls } from './input.mjs';
+import { launcher } from './launcher.mjs';
 
 const $ = selector => document.querySelector(selector);
-let canvas = $('canvas');
-const form = $('form'), status = $('output'), mountError = $('#mount-error');
-const params = new URLSearchParams(location.search);
-const profile = params.get('game') === 'yuri' ? 'yuri' : 'ra2';
-const direct = params.get('start') === 'battle';
-
-function link(id, mode, battle, selected) {
-  const url = new URL(location.href);
-  url.searchParams.set('game', mode);
-  url.searchParams.set('start', battle ? 'battle' : 'menu');
-  const a = $('#' + id);
-  a.href = url;
-  if (selected) a.setAttribute('aria-current', 'page');
-}
-
-link('ra2', 'ra2', direct, profile === 'ra2');
-link('yuri', 'yuri', direct, profile === 'yuri');
-link('menu', profile, false, !direct);
-link('battle', profile, true, direct);
-
-let audio, nextSample = 0, enabled = false;
-function play(pcm, rate) {
-  if (!enabled || audio.state !== 'running' || document.hidden) return;
-  const count = pcm.length / 2;
-  const buffer = audio.createBuffer(2, count, rate);
-  const l = buffer.getChannelData(0), r = buffer.getChannelData(1);
-  for (let i = 0; i < count; i++) {
-    l[i] = pcm[i * 2];
-    r[i] = pcm[i * 2 + 1];
-  }
-  const source = audio.createBufferSource();
-  source.buffer = buffer;
-  source.connect(audio.destination);
-  if (nextSample < audio.currentTime || nextSample > audio.currentTime + 0.4) {
-    nextSample = audio.currentTime + 0.065;
-  }
-  source.start(nextSample);
-  nextSample += buffer.duration;
-}
-
-const main = $('main');
+const main = $('#stage');
+const status = $('output');
+const toolbar = $('#toolbar');
 const website = $('#website');
-$('#website button').onclick = () => website.close();
-website.onclose = () => canvas.focus();
 const fullscreen = main.requestFullscreen || main.webkitRequestFullscreen;
-$('#full').disabled = !fullscreen;
-$('#full').onclick = () => {
-  fullscreen.call(main);
-  canvas.focus();
-};
+const exitFull = document.exitFullscreen || document.webkitExitFullscreen;
+const isFull = () => document.fullscreenElement || document.webkitFullscreenElement;
+$('#website button').onclick = () => website.close();
 
-function start(files, font) {
-  mountError.hidden = true;
-  form.hidden = true;
-  status.hidden = false;
-  status.textContent = '正在加载游戏…';
-  const worker = new Worker('./engine.mjs', { type: 'module' });
-  const surface = canvas.transferControlToOffscreen?.();
-  const context = surface ? null : canvas.getContext('2d', { alpha: false });
+function start({files,font,profile,direct,locale,t,stop:done,ready}) {
+  const canvas = $('canvas');
+  const worker = new Worker(new URL('./engine.mjs', import.meta.url), { type: 'module' });
+  canvas.hidden=false;
+  website.onclose=()=>canvas.focus();
+  let audio, nextSample = 0, enabled = false;
+  function play(pcm, rate) {
+    if (!enabled || audio.state !== 'running' || document.hidden) return;
+    const count = pcm.length / 2;
+    const buffer = audio.createBuffer(2, count, rate);
+    const l = buffer.getChannelData(0), r = buffer.getChannelData(1);
+    for (let i = 0; i < count; i++) {
+      l[i] = pcm[i * 2];
+      r[i] = pcm[i * 2 + 1];
+    }
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    if (nextSample < audio.currentTime || nextSample > audio.currentTime + 0.4) {
+      nextSample = audio.currentTime + 0.065;
+    }
+    source.start(nextSample);
+    nextSample += buffer.duration;
+  }
+
+
+  let timer;
+  const expand = show => {
+    $('#actions').hidden = !show;
+    $('#tools').setAttribute('aria-expanded',String(show));
+  };
+  function toggleFull() {
+    if (isFull()) exitFull?.call(document);
+    else fullscreen?.call(main);
+    canvas.focus();
+  }
+  const updateFull=()=>{$('#full').textContent=t(isFull()?'window':'full');};
+  $('#full').disabled = !fullscreen;
+  $('#full').onclick = toggleFull;
+  document.addEventListener('fullscreenchange',updateFull);
+  document.addEventListener('webkitfullscreenchange',updateFull);
+  updateFull();
+  $('#leave').onclick = () => {
+    if (confirm(t('leaveConfirm'))) stop('');
+    else canvas.focus();
+  };
+  $('#tools').onclick=()=>{clearTimeout(timer);expand($('#actions').hidden);};
+  toolbar.onpointerenter=()=>clearTimeout(timer);
+  toolbar.onpointerleave=()=>{timer=setTimeout(()=>expand(false),1800);};
+  let context, surface;
   let live = false, active = !document.hidden, busy = false, stopped = false;
   function send(m) {
     if (m.focus !== undefined) active = m.focus;
     worker.postMessage(m);
     if (m.focus) paint();
   }
-  const input = attachInput(canvas, $('#lock'), send);
+  const input = attachInput(canvas, $('#lock'), send, {
+    locked:t('locked'),lock:t('lock'),free:t('free')
+  });
   function stop(message) {
     if (stopped) return;
     stopped = true;
@@ -78,22 +81,21 @@ function start(files, font) {
     enabled = false;
     nextSample = 0;
     $('#audio').disabled = true;
-    $('#audio').textContent = '开启声音';
+    $('#audio').textContent = t('audio');
     $('#audio').setAttribute('aria-pressed', 'false');
-    if (files) {
-      // A transferred canvas cannot be transferred again. Keep the file
-      // inputs intact so an incomplete selection can be corrected in place.
-      const fresh = canvas.cloneNode(false);
-      canvas.replaceWith(fresh);
-      canvas = fresh;
-      status.hidden = true;
-      mountError.textContent = message;
-      mountError.hidden = false;
-      form.hidden = false;
-      return;
-    }
-    status.textContent = message;
-    status.hidden = false;
+    clearTimeout(timer);
+    toolbar.hidden=true;
+    document.removeEventListener('fullscreenchange',updateFull);
+    document.removeEventListener('webkitfullscreenchange',updateFull);
+    if(isFull()) exitFull?.call(document);
+    if(document.pointerLockElement===canvas) document.exitPointerLock();
+    const fresh = canvas.cloneNode(false);
+    fresh.hidden = true;
+    canvas.replaceWith(fresh);
+    // A new session gets its own worker, canvas and input listeners.
+    for (const name of ['audio','lock','full','leave','tools']) $('#'+name).onclick=null;
+    toolbar.onpointerleave=toolbar.onpointerenter=website.onclose=null;
+    done(message);
   }
   function paint() {
     if (!live || !active || busy) return;
@@ -107,13 +109,16 @@ function start(files, font) {
     else await audio.resume();
     enabled = audio.state === 'running';
     send({ sound: enabled });
-    $('#audio').textContent = enabled ? '关闭声音' : '开启声音';
+    $('#audio').textContent = t(enabled ? 'mute' : 'audio');
     $('#audio').setAttribute('aria-pressed', String(enabled));
     canvas.focus();
   };
-  worker.onerror = e => stop(e.message || '无法启动游戏线程');
+  worker.onerror = e => stop(e.message || t('worker'));
   worker.onmessage = ({ data: m }) => {
-    if (m.error) return stop(m.error);
+    if (m.error) {
+      const detail = String(m.error).replace(/^missing required pack: /, t('missing')+' · ');
+      return stop(t('failed')+' · '+detail.slice(0,300));
+    }
     if (m.visitWebsite && live && active && !stopped) {
       const tab = window.open('about:blank', '_blank');
       if (tab) {
@@ -127,8 +132,8 @@ function start(files, font) {
     }
     if (m.controls !== undefined) saveControls(m.controls);
     if (m.ready) {
-      document.title = [m.label, $('#' + profile).textContent, 'Web'].join(' · ');
-      $('small').textContent = m.label.replace(/^RERA21 /, '') || 'Web';
+      document.title = [m.label, t(profile), 'Web'].join(' · ');
+
       if (!surface) {
         canvas.width = m.width;
         canvas.height = m.height;
@@ -140,9 +145,13 @@ function start(files, font) {
     if (m.pcm) play(m.pcm, m.rate);
     if (m.frame) {
       if (m.pixels) context.putImageData(new ImageData(m.pixels, canvas.width, canvas.height), 0, 0);
-      if (m.quit) return stop('游戏已退出。点击上方主菜单或快速开局重新进入。');
+      if (m.quit) return stop('');
       if (!status.hidden) {
         status.hidden = true;
+        toolbar.hidden=false;
+        expand(true);
+        timer=setTimeout(()=>expand(false),3400);
+        ready();
         if (active) canvas.focus({ preventScroll: true });
       }
       input.sync(m);
@@ -150,13 +159,15 @@ function start(files, font) {
       requestAnimationFrame(paint);
     }
   };
-  worker.postMessage({
-    boot: true, files, font, surface, profile, direct, controls: readControls()
-  }, surface ? [surface] : []);
+  try {
+    surface = canvas.transferControlToOffscreen?.();
+    context = surface ? null : canvas.getContext('2d', { alpha: false });
+    worker.postMessage({
+      boot: true, files, font, surface, profile, direct, locale, controls: readControls()
+    }, surface ? [surface] : []);
+  } catch {
+    stop(t('worker'));
+  }
 }
 
-form.onsubmit = e => {
-  e.preventDefault();
-  start([...$('#files').files], $('#font').files[0]);
-};
-if (form.hidden) start();
+launcher(start);

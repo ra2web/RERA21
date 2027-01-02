@@ -356,9 +356,58 @@ impl Difficulty {
     }
 }
 
+/// An explicit host preference affects shell controls, never the simulation
+/// or the language of campaign data, voice clips and map names.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum UiLanguage {
+    #[default]
+    Automatic,
+    Chinese,
+    English,
+}
+
+impl From<Option<&str>> for UiLanguage {
+    fn from(locale: Option<&str>) -> Self {
+        match locale {
+            Some("en") => Self::English,
+            Some("zh") => Self::Chinese,
+            _ => Self::Automatic,
+        }
+    }
+}
+
+impl UiLanguage {
+    pub(crate) fn english_or(self, automatic: bool) -> bool {
+        match self {
+            Self::Automatic => automatic,
+            Self::English => true,
+            Self::Chinese => false,
+        }
+    }
+
+    pub(crate) fn chinese_or(self, automatic: bool) -> bool {
+        !self.english_or(!automatic)
+    }
+
+    pub(crate) fn speed_label(self, level: u32) -> String {
+        if self == Self::English && level == MAX_SPEED {
+            "Unlimited".into()
+        } else {
+            speed_label(level)
+        }
+    }
+
+    /// Controls which historically only had Chinese labels retain them unless
+    /// the browser host explicitly requests English.
+    pub(crate) fn text<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+        if self.english_or(false) { en } else { zh }
+    }
+}
+
 /// Process options survive resource selection and never come from a save file.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LobbyLaunch {
+    pub(crate) ui: UiLanguage,
     pub(crate) external_updates: bool,
     temporary: bool,
     speed: Option<u32>,
@@ -761,6 +810,7 @@ pub(crate) fn parse_with_profile(
     }
     // Profile default only when `--map` was omitted; never rewrite an explicit path.
     let lobby_launch = LobbyLaunch {
+        ui: UiLanguage::Automatic,
         external_updates,
         temporary: map.is_some() || campaign,
         speed,

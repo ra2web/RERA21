@@ -3,11 +3,13 @@
 const BASE = 'https://rera21.invalid/';
 export const HOME = BASE + 'index.html';
 export const POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; " +
-  "worker-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
+  "worker-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
   "base-uri 'none'; form-action 'none'";
 export const ASSETS: string[] = [
   'index.html', 'style.css', 'page.mjs', 'input.mjs', 'lock.mjs',
-  'engine.mjs', 'resources.mjs', 'client.js', 'client_bg.wasm'
+  'engine.mjs', 'resources.mjs', 'client.js', 'client_bg.wasm',
+  'library.mjs', 'launcher.mjs', 'download.mjs', 'offline.mjs',
+  'app-icon.png', 'brand.png', 'site.webmanifest'
 ];
 
 export function isPage(url: string): boolean {
@@ -27,5 +29,7 @@ export function mimeType(name: string): string {
   if (name === 'client_bg.wasm') return 'application/wasm';
   if (name === 'index.html') return 'text/html';
   if (name === 'style.css') return 'text/css';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name === 'site.webmanifest') return 'application/manifest+json';
   return 'text/javascript';
 }
