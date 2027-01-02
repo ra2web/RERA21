@@ -28,6 +28,46 @@ pub(crate) fn speed_label(level: u32) -> String {
 }
 const MAX_FACTION: u8 = 2;
 
+/// Requested GPU surface presentation mode.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresentMode {
+    AutoNoVsync,
+    AutoVsync,
+    #[default]
+    Fifo,
+    FifoRelaxed,
+    Mailbox,
+    Immediate,
+}
+
+impl PresentMode {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto_no_vsync" | "autonovsync" => Ok(Self::AutoNoVsync),
+            "auto_vsync" | "autovsync" => Ok(Self::AutoVsync),
+            "fifo" => Ok(Self::Fifo),
+            "fifo_relaxed" | "fiforelaxed" => Ok(Self::FifoRelaxed),
+            "mailbox" => Ok(Self::Mailbox),
+            "immediate" => Ok(Self::Immediate),
+            _ => Err(format!(
+                "invalid --present-mode value '{value}' (expected auto_no_vsync, auto_vsync, fifo, fifo_relaxed, mailbox or immediate)"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoNoVsync => "auto_no_vsync",
+            Self::AutoVsync => "auto_vsync",
+            Self::Fifo => "fifo",
+            Self::FifoRelaxed => "fifo_relaxed",
+            Self::Mailbox => "mailbox",
+            Self::Immediate => "immediate",
+        }
+    }
+}
+
 /// Default skirmish map for a rules pack (RA2 stock vs Yuri expansion).
 pub fn default_map_for_profile(profile: &str) -> &'static str {
     if profile.eq_ignore_ascii_case("ra2") {
@@ -444,6 +484,8 @@ pub struct Config {
     pub direct: bool,
     pub offscreen: bool,
     pub frames: Option<u32>,
+    pub present_mode: PresentMode,
+    pub receipt: Option<PathBuf>,
     pub snapshot: Option<PathBuf>,
     pub script: Option<PathBuf>,
     pub setup: Setup,
@@ -488,11 +530,19 @@ impl Config {
             }),
             crate::settings::directory().as_deref(),
         )
-        .map(|mut cfg| {
+        .and_then(|mut cfg| {
             cfg.lobby_launch.external_updates |=
                 env::var_os("RERA21_EXTERNAL_UPDATES").is_some_and(|v| v == "1");
             cfg.setup.assists = crate::settings::load_assists();
-            cfg
+            if let Ok(mode) = env::var("RERA21_PRESENT_MODE")
+                && !mode.trim().is_empty()
+                && !env::args()
+                    .skip(1)
+                    .any(|arg| arg == "--present-mode" || arg.starts_with("--present-mode="))
+            {
+                cfg.present_mode = PresentMode::parse(&mode)?;
+            }
+            Ok(cfg)
         })
     }
 
@@ -600,6 +650,9 @@ pub(crate) fn parse_with_profile(
     let mut external_updates = false;
     let mut offscreen = false;
     let mut frames = None;
+    let mut present_mode = PresentMode::default();
+    let mut present_mode_explicit = false;
+    let mut receipt = None;
     let mut snapshot = None;
     let mut script = None;
     let mut seed = None;
@@ -704,6 +757,28 @@ pub(crate) fn parse_with_profile(
             flag if flag.starts_with("--frames=") => {
                 frames = Some(parse_u32(&flag["--frames=".len()..], "--frames")?);
             }
+            "--present-mode" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "missing --present-mode value".to_string())?;
+                present_mode = PresentMode::parse(value)?;
+                present_mode_explicit = true;
+            }
+            flag if flag.starts_with("--present-mode=") => {
+                present_mode = PresentMode::parse(&flag["--present-mode=".len()..])?;
+                present_mode_explicit = true;
+            }
+            "--receipt" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "missing --receipt value".to_string())?;
+                receipt = Some(parse_path_value(value, "--receipt")?);
+            }
+            flag if flag.starts_with("--receipt=") => {
+                receipt = Some(parse_path_value(&flag["--receipt=".len()..], "--receipt")?);
+            }
             "--snapshot" => {
                 i += 1;
                 let value = args
@@ -755,6 +830,9 @@ pub(crate) fn parse_with_profile(
 
     if offscreen && frames.unwrap_or(0) == 0 {
         return Err("--offscreen requires a positive --frames count".into());
+    }
+    if offscreen && present_mode_explicit {
+        return Err("--present-mode cannot be used with --offscreen".into());
     }
     if manage && direct {
         return Err("--manage-assets cannot be used with --direct".into());
@@ -834,6 +912,8 @@ pub(crate) fn parse_with_profile(
         direct,
         offscreen,
         frames,
+        present_mode,
+        receipt,
         snapshot,
         script,
         setup: Setup {
@@ -1034,6 +1114,9 @@ Options:
   --speed N             Playback gear 0..{MAX_SPEED} (campaign {DEFAULT_CAMPAIGN_SPEED}, skirmish {DEFAULT_SPEED}, {MAX_SPEED} unlimited)
   --faction N           Player side 0..1 (ra2) or 0..2 (yuri). Defaults to the campaign side or {DEFAULT_FACTION}
   --frames N            Exit after N presented frames
+  --present-mode MODE   Surface present mode: fifo, mailbox, immediate, fifo_relaxed,
+                        auto_vsync or auto_no_vsync (default: fifo; or RERA21_PRESENT_MODE)
+  --receipt PATH        Write a JSON profile receipt (including unsupported present modes)
   --offscreen           Draw without a window (requires --frames). One step per frame by default.
                         Use '0 realtime' in --script for the live clock and submission timestamps.
   --snapshot PATH       Write a PNG snapshot path when frames complete

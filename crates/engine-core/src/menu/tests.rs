@@ -94,6 +94,8 @@ fn base_cfg(root: &Path) -> Config {
         direct: false,
         offscreen: false,
         frames: None,
+        present_mode: Default::default(),
+        receipt: None,
         snapshot: None,
         script: None,
         setup: Default::default(),
