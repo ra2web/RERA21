@@ -140,6 +140,8 @@ pub(crate) enum MenuAction {
 /// Interactive lobby before a match starts.
 pub struct Menu {
     pub quit: bool,
+    #[cfg(target_arch = "wasm32")]
+    browser_fullscreen_supported: bool,
     page: &'static str,
     lan: lan::Lobby,
     skin: Skin,
@@ -212,6 +214,8 @@ impl Menu {
         let maps = Catalog::with_csf(lib, cfg, csf);
         Self {
             quit: false,
+            #[cfg(target_arch = "wasm32")]
+            browser_fullscreen_supported: false,
             page: "main",
             lan: lan::Lobby::new(&maps),
             skin: Skin::new(lib),
@@ -507,6 +511,10 @@ impl Menu {
             }
         }
 
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.browser_fullscreen_supported = display.browser_fullscreen().is_some();
+        }
         let mut rows = self.rail_rows(cfg, &self.maps, display.applied().fullscreen);
         if self.page == "campaign" && self.campaigns.levels {
             rows[0].1 = self.maps.ui.text("選擇陣營", "Select Side");
@@ -981,6 +989,30 @@ impl Menu {
             display.cancel();
         }
         self.set_page("options");
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn browser_fullscreen_rect(&self) -> Option<dialogs::Rect> {
+        if self.page != "main"
+            || self.quit
+            || self.briefing.is_some()
+            || self.gallery.playing()
+            || self.transitioning()
+            || self.nav.load_ready
+            || !self.nav.show_labels
+        {
+            return None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !self.browser_fullscreen_supported {
+            return None;
+        }
+        Some(logic_screen_rect((
+            RAIL_X0,
+            RAIL_Y0 + MAIN_FULLSCREEN as i32 * RAIL_ROW_H,
+            RAIL_X1 - RAIL_X0 + 1,
+            RAIL_ROW_H,
+        )))
     }
 
     fn row_enabled(&self, row: usize, cfg: &Config) -> bool {
@@ -1646,12 +1678,11 @@ impl Menu {
                 if self.update_notice.is_some() {
                     rows.push((MAIN_UPDATE, lan.t("下载新版", "Get Update"), true));
                 }
-                // Web and mobile hosts own their window mode.
-                if !cfg!(any(
-                    target_arch = "wasm32",
-                    target_os = "ios",
-                    target_os = "android"
-                )) {
+                #[cfg(target_arch = "wasm32")]
+                let can_toggle = self.browser_fullscreen_supported;
+                #[cfg(not(target_arch = "wasm32"))]
+                let can_toggle = !cfg!(any(target_os = "ios", target_os = "android"));
+                if can_toggle {
                     let label = if fullscreen {
                         lan.t("退出全屏", "Exit Fullscreen")
                     } else {
@@ -2191,6 +2222,14 @@ fn sync_faction_from_setup(cfg: &mut Config) {
 
 pub(crate) fn to_logic(x: i32, y: i32) -> (i32, i32) {
     ((x * 5) / 8, (y * 5) / 8)
+}
+
+/// Invert to_logic at both edges. Each edge starts at the first output
+/// pixel that samples it, including for non-integral scale factors.
+pub(crate) fn logic_screen_rect((x, y, w, h): dialogs::Rect) -> dialogs::Rect {
+    let px = |n: i32| (n * PHYS_W + LOGIC_W - 1) / LOGIC_W;
+    let py = |n: i32| (n * PHYS_H + LOGIC_H - 1) / LOGIC_H;
+    (px(x), py(y), px(x + w) - px(x), py(y + h) - py(y))
 }
 
 fn in_rail(x: i32, y: i32) -> bool {

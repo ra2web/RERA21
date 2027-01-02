@@ -11,7 +11,7 @@ const exitFull = document.exitFullscreen || document.webkitExitFullscreen;
 const isFull = () => document.fullscreenElement || document.webkitFullscreenElement;
 $('#website button').onclick = () => website.close();
 
-function start({files,font,profile,direct,locale,t,stop:done,ready}) {
+function start({files,font,profile,direct,locale,t,lock,mouse,stop:done,ready}) {
   const canvas = $('canvas');
   const worker = new Worker(new URL('./engine.mjs', import.meta.url), { type: 'module' });
   canvas.hidden=false;
@@ -37,29 +37,36 @@ function start({files,font,profile,direct,locale,t,stop:done,ready}) {
   }
 
 
-  let timer;
-  const expand = show => {
-    $('#actions').hidden = !show;
-    $('#tools').setAttribute('aria-expanded',String(show));
-  };
-  function toggleFull() {
-    if (isFull()) exitFull?.call(document);
-    else fullscreen?.call(main);
-    canvas.focus();
+  const supported = Boolean(fullscreen && exitFull &&
+    (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true));
+  const fullState = () => [isFull() === main, supported];
+  const updateFull = () => send({ fullscreen: fullState() });
+  let noticeTimer;
+  function fullError() {
+    if (stopped) return;
+    const notice = $('#notice');
+    notice.textContent = t('fullError');
+    notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 3000);
   }
-  const updateFull=()=>{$('#full').textContent=t(isFull()?'window':'full');};
-  $('#full').disabled = !fullscreen;
-  $('#full').onclick = toggleFull;
-  document.addEventListener('fullscreenchange',updateFull);
-  document.addEventListener('webkitfullscreenchange',updateFull);
-  updateFull();
+  async function toggleFull() {
+    try {
+      if (isFull() === main) await exitFull.call(document);
+      else await fullscreen.call(main);
+    } catch {
+      fullError();
+    }
+    if (!stopped && active) canvas.focus({ preventScroll: true });
+  }
+  document.addEventListener('fullscreenerror', fullError);
+  document.addEventListener('webkitfullscreenerror', fullError);
+  document.addEventListener('fullscreenchange', updateFull);
+  document.addEventListener('webkitfullscreenchange', updateFull);
   $('#leave').onclick = () => {
     if (confirm(t('leaveConfirm'))) stop('');
     else canvas.focus();
   };
-  $('#tools').onclick=()=>{clearTimeout(timer);expand($('#actions').hidden);};
-  toolbar.onpointerenter=()=>clearTimeout(timer);
-  toolbar.onpointerleave=()=>{timer=setTimeout(()=>expand(false),1800);};
   let context, surface;
   let live = false, active = !document.hidden, busy = false, stopped = false;
   function send(m) {
@@ -67,9 +74,7 @@ function start({files,font,profile,direct,locale,t,stop:done,ready}) {
     worker.postMessage(m);
     if (m.focus) paint();
   }
-  const input = attachInput(canvas, $('#lock'), send, {
-    locked:t('locked'),lock:t('lock'),free:t('free')
-  });
+  const input = attachInput(canvas, send, { lock, mouse, toggleFull: supported ? toggleFull : null });
   function stop(message) {
     if (stopped) return;
     stopped = true;
@@ -83,18 +88,19 @@ function start({files,font,profile,direct,locale,t,stop:done,ready}) {
     $('#audio').disabled = true;
     $('#audio').textContent = t('audio');
     $('#audio').setAttribute('aria-pressed', 'false');
-    clearTimeout(timer);
+    clearTimeout(noticeTimer);
+    $('#notice').hidden = true;
     toolbar.hidden=true;
     document.removeEventListener('fullscreenchange',updateFull);
     document.removeEventListener('webkitfullscreenchange',updateFull);
-    if(isFull()) exitFull?.call(document);
-    if(document.pointerLockElement===canvas) document.exitPointerLock();
+    document.removeEventListener('fullscreenerror', fullError);
+    document.removeEventListener('webkitfullscreenerror', fullError);
+    if (isFull() === main) toggleFull();
     const fresh = canvas.cloneNode(false);
     fresh.hidden = true;
     canvas.replaceWith(fresh);
     // A new session gets its own worker, canvas and input listeners.
-    for (const name of ['audio','lock','full','leave','tools']) $('#'+name).onclick=null;
-    toolbar.onpointerleave=toolbar.onpointerenter=website.onclose=null;
+    $('#audio').onclick = $('#leave').onclick = website.onclose = null;
     done(message);
   }
   function paint() {
@@ -148,12 +154,10 @@ function start({files,font,profile,direct,locale,t,stop:done,ready}) {
       if (m.quit) return stop('');
       if (!status.hidden) {
         status.hidden = true;
-        toolbar.hidden=false;
-        expand(true);
-        timer=setTimeout(()=>expand(false),3400);
         ready();
         if (active) canvas.focus({ preventScroll: true });
       }
+      toolbar.hidden = m.eligible || (supported && !m.fullscreenRect);
       input.sync(m);
       busy = false;
       requestAnimationFrame(paint);
@@ -163,7 +167,7 @@ function start({files,font,profile,direct,locale,t,stop:done,ready}) {
     surface = canvas.transferControlToOffscreen?.();
     context = surface ? null : canvas.getContext('2d', { alpha: false });
     worker.postMessage({
-      boot: true, files, font, surface, profile, direct, locale, controls: readControls()
+      boot: true, files, font, surface, profile, direct, locale, fullscreen: fullState(), controls: readControls()
     }, surface ? [surface] : []);
   } catch {
     stop(t('worker'));

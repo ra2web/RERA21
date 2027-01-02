@@ -96,6 +96,20 @@ impl Client {
     pub fn quit(&self) -> bool {
         self.game.quit
     }
+    /// Coordinates in the current canvas, so the host can request fullscreen
+    /// directly from a trusted pointer or touch event without awaiting a worker.
+    pub fn fullscreen_rect(&self) -> Option<Vec<i32>> {
+        if self.hidden.is_some() {
+            return None;
+        }
+        let (x, y, w, h) = self.game.browser_fullscreen_rect()?;
+        Some(vec![x, y, w, h])
+    }
+
+    pub fn set_fullscreen(&mut self, active: bool, supported: bool) {
+        self.game.set_browser_fullscreen(active, supported);
+    }
+
     pub fn tick(&self) -> u32 {
         self.shown
     }
@@ -159,6 +173,13 @@ impl Client {
 
     pub fn use_mouse(&mut self) {
         self.game.use_mouse();
+    }
+
+    /// A direct launch or a focus reset may have no absolute mouse position.
+    pub fn capture(&mut self) {
+        if self.eligible() && self.point.is_none() {
+            self.point = Some((f64::from(WIDTH) / 2., f64::from(HEIGHT) / 2.));
+        }
     }
 
     /// Absolute coordinates and movement deltas use the same backing pixels.

@@ -164,6 +164,52 @@ fn rail_geometry_matches_row_centers_and_rejects_left_panel() {
 }
 
 #[test]
+fn browser_fullscreen_tracks_host_state_and_the_visible_main_menu_hit_box() {
+    use crate::game::Game;
+    for profile in ["ra2", "yuri"] {
+        let root = temp_root(profile);
+        if profile == "ra2" {
+            write_ra2_base(&root);
+        } else {
+            open_yuri_lib(&root);
+        }
+        let mut cfg = base_cfg(&root);
+        cfg.profile = profile.into();
+        cfg.offscreen = true;
+        let mut game = Game::new_boxed(cfg).unwrap();
+        game.set_browser_fullscreen(false, true);
+        assert!(game.browser_fullscreen_rect().is_none());
+        let mut canvas = Canvas::new();
+        assert!(game.frame(0.0, &mut canvas).is_none());
+        let (x, y, w, h) = game.browser_fullscreen_rect().unwrap();
+        let hits = |px, py| {
+            let (lx, ly) = to_logic(px, py);
+            rail_row_at(lx, ly) == Some(MAIN_FULLSCREEN)
+        };
+        assert!(hits(x, y) && hits(x + w - 1, y + h - 1));
+        assert!(!hits(x - 1, y) && !hits(x + w, y));
+        assert!(!hits(x, y - 1) && !hits(x, y + h));
+        game.display.draft_mut().zoom_percent = 125;
+        for active in [true, false] {
+            game.set_browser_fullscreen(active, true);
+            assert_eq!(game.display.applied().fullscreen, active);
+            assert_eq!(game.display.draft().fullscreen, active);
+            assert_eq!(game.display.draft().zoom_percent, 125);
+            assert!(game.display.take_change().is_none());
+        }
+        game.set_browser_fullscreen(false, false);
+        assert!(game.browser_fullscreen_rect().is_none());
+        game.set_browser_fullscreen(false, true);
+        let (x, y) = phys_of_logic(700, 220);
+        for action in ["down", "up"] {
+            game.pointer(action, x, y, false, false);
+        }
+        assert!(game.browser_fullscreen_rect().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+#[test]
 fn navigation_main_single_setup_and_multiplayer() {
     let root = temp_root("nav");
     write_bytes(&root.join("xmp29u2.map"), map_skirmish("XMP").as_bytes());

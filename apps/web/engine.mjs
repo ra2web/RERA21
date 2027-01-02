@@ -13,7 +13,7 @@ globalThis.audioSamples = (samples, rate) => {
   postMessage({ pcm, rate }, [pcm.buffer]);
 };
 
-async function boot({ files, font, surface, profile, direct, locale, controls }) {
+async function boot({ files, font, surface, profile, direct, locale, controls, fullscreen }) {
   // Workers cannot access localStorage. Keep the session copy even if the
   // host rejects the write, including when switching back from a mouse.
   globalThis.touchSettings = () => controls;
@@ -24,6 +24,7 @@ async function boot({ files, font, surface, profile, direct, locale, controls })
   await mountFiles(files, font);
   module = await init();
   game = new Client(profile, direct, locale);
+  game.set_fullscreen(...fullscreen);
   const width = game.width(), height = game.height();
   if (surface) {
     surface.width = width;
@@ -46,10 +47,11 @@ function frame() {
   const pixels = new Uint8ClampedArray(module.memory.buffer, address, width * height * 4);
   if (context) {
     context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    info.fullscreenRect = game.fullscreen_rect();
     postMessage(info);
   } else {
     const copy = pixels.slice();
-    postMessage({ ...info, pixels: copy }, [copy.buffer]);
+    postMessage({ ...info, fullscreenRect: game.fullscreen_rect(), pixels: copy }, [copy.buffer]);
   }
 }
 
@@ -60,6 +62,8 @@ self.onmessage = async ({ data: m }) => {
     else if (m.sound !== undefined) sound = m.sound;
     else if (!game) return;
     else if (m.frame) frame();
+    else if (m.fullscreen) game.set_fullscreen(...m.fullscreen);
+    else if (m.capture) game.capture();
     else if (m.contact) {
       const [id, phase, x, y] = m.contact;
       game.contact(id, touchPhase[phase], x, y);

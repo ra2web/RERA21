@@ -46,10 +46,7 @@ impl Layout {
             return rect;
         }
         let (x, y, w, h) = rect;
-        // A logical edge starts at the first output pixel that samples it.
-        let px = |n: i32| (n * CANVAS_W + menu::LOGIC_W - 1) / menu::LOGIC_W;
-        let (x, y) = (x - self.left, y - self.top);
-        (px(x), px(y), px(x + w) - px(x), px(y + h) - px(y))
+        menu::logic_screen_rect((x - self.left, y - self.top, w, h))
     }
 
     pub fn present(self, c: &mut Canvas) {

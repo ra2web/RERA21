@@ -26,71 +26,89 @@ export function mousePacket(canvas, action, event, relative) {
   const x = relative ? (moving ? event.movementX : 0) : event.clientX - rect.left;
   const y = relative ? (moving ? event.movementY : 0) : event.clientY - rect.top;
   const flags = modifierFlags(event);
-  return [action, x * canvas.width / rect.width, y * canvas.height / rect.height, relative, flags];
+  // Make both end pixels reachable on a downscaled canvas. Deltas must
+  // keep their sign and fractional magnitude even next to an edge.
+  function scale(value, size, pixels) {
+    if (!relative && size < pixels && value >= 0 && value < size) {
+      if (value < 1) return 0;
+      if (value >= size - 1) return pixels - 1;
+    }
+    return value * pixels / size;
+  }
+  return [action, scale(x, rect.width, canvas.width), scale(y, rect.height, canvas.height), relative, flags];
 }
 
-export function attachInput(canvas, button, send, labels = {locked:'已锁定 · Esc',lock:'锁定鼠标',free:'自由鼠标'}) {
+export function attachInput(canvas, send, { mouse = false, lock = createLock(canvas), toggleFull } = {}) {
+  let battle = false, pendingEscape = false, fullRect, fullPress = null;
+  function hitFull(x, y) {
+    if (!fullRect || lock.locked || !toggleFull) return false;
+    const [left, top, width, height] = fullRect;
+    return x >= left && y >= top && x < left + width && y < top + height;
+  }
+  function fullButton(e, start, x, y) {
+    if (start) {
+      fullPress = e.isPrimary && e.button === 0 && hitFull(x, y) ? e.pointerId : null;
+    } else if (fullPress === e.pointerId) {
+      fullPress = null;
+      if (hitFull(x, y)) toggleFull();
+    }
+  }
   let held = null, active = !document.hidden, unlocking = false, usingTouch = false;
   const fingers = new Set();
   const stop = new AbortController();
   const options = { signal: stop.signal };
   const leave = () => {
+    fullPress = null;
     held = null;
     canvas.classList.remove('playing');
     send({ leave: true });
   };
   const unlock = () => {
     if (!active || unlocking) return;
+    pendingEscape = false;
     unlocking = true;
     lock.sync(false);
     send({ unlock: true });
   };
-  const lock = createLock(canvas, {
-    onUnlock: unlock,
+  lock.listen({
+    onUnlock() {
+      // A tab switch can report loss of lock before blur/visibilitychange.
+      // Let those events cancel Escape before the next visible paint.
+      pendingEscape = true;
+      lock.sync(false);
+      window.requestAnimationFrame(() => {
+        if (pendingEscape && document.hasFocus() && !document.hidden) unlock();
+      });
+    },
     onChange(locked) {
-      if (!locked) leave();
-      updateButton(locked);
+      if (locked) send({ capture: true });
+      else leave();
     }
   });
-  button.disabled = typeof canvas.requestPointerLock !== 'function';
-  let enabled = !button.disabled;
-  try { enabled &&= localStorage.getItem('rera21.pointerLock') !== 'off'; } catch {}
-  function updateButton(locked) {
-    button.textContent = locked ? labels.locked : enabled ? labels.lock : labels.free;
-  }
-  function apply() {
-    updateButton(lock.locked && enabled);
-    lock.enable(enabled);
-    button.setAttribute('aria-pressed', String(enabled));
-  }
-  apply();
-  button.onclick = () => {
-    enabled = !enabled;
-    try { localStorage.setItem('rera21.pointerLock', enabled ? 'on' : 'off'); } catch {}
-    apply();
-    canvas.focus();
-  };
 
   const pointer = (action, e) => {
-    if (!active || unlocking || e.sourceCapabilities?.firesTouchEvents) return;
+    if (!active || pendingEscape || unlocking || e.sourceCapabilities?.firesTouchEvents) return;
     if (usingTouch && e.pointerType === 'mouse') {
       usingTouch = false;
       send({ mouse: true });
     }
-    send({ pointer: mousePacket(canvas, action, e, lock.locked) });
+    const packet = mousePacket(canvas, action, e, lock.locked);
+    send({ pointer: packet });
+    if (action === 'down' || action === 'up') fullButton(e, action === 'down', packet[1], packet[2]);
   };
   // Touch contacts carry their own identity and never activate Pointer Lock.
   // Suppress compatibility mouse events by cancelling the touch pointerdown.
   function contact(e, phase) {
     e.preventDefault();
     if (phase === 'start') {
-      if (lock.locked || unlocking || held !== null) return;
+      if (lock.locked || pendingEscape || unlocking || held !== null) return;
       if (!active && !document.hidden && document.hasFocus()) focus(true);
       if (!active) return;
       // Withdraw an outstanding mouse request before a late lock grant.
       lock.blur();
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(e.pointerId);
+      mouse = false;
       usingTouch = true;
       fingers.add(e.pointerId);
     } else if (!fingers.has(e.pointerId)) {
@@ -102,15 +120,18 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
     if (!(x >= 0 && x < canvas.width && y >= 0 && y < canvas.height)) phase = 'cancel';
     if (phase === 'cancel' || phase === 'end') fingers.delete(e.pointerId);
     send({ contact: [e.pointerId, phase, x, y] });
+    if (phase === 'cancel') fullPress = null;
+    if (phase === 'start' || phase === 'end') fullButton(e, phase === 'start', x, y);
   }
   canvas.addEventListener('pointerdown', e => {
     if (e.pointerType === 'touch') return contact(e, 'start');
     if (fingers.size || e.sourceCapabilities?.firesTouchEvents) return;
-    if (unlocking || held !== null || !e.isPrimary || ![0, 2].includes(e.button)) return;
+    if (pendingEscape || unlocking || held !== null || !e.isPrimary || ![0, 2].includes(e.button)) return;
     if (!active && !document.hidden && document.hasFocus()) focus(true);
     if (!active) return;
     e.preventDefault();
     canvas.focus({ preventScroll: true });
+    mouse = e.pointerType === 'mouse';
     held = { id: e.pointerId, button: e.button };
     // Keep this on the input stack. A worker reply would lose activation.
     pointer(held.button === 2 ? 'rightdown' : 'down', e);
@@ -122,8 +143,10 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
   function endPress(e) {
     if (e.pointerType === 'touch') return contact(e, 'end');
     if (!e.isPrimary || held?.id !== e.pointerId) return;
+    const prepare = mouse && !battle && !pendingEscape && !unlocking && fullPress === null && held.button === 0;
     pointer(held.button === 2 ? 'rightup' : 'up', e);
     held = null;
+    if (prepare) lock.prime();
   }
   canvas.addEventListener('pointermove', e => {
     if (e.pointerType === 'touch') return contact(e, 'move');
@@ -154,12 +177,13 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
   canvas.addEventListener('contextmenu', e => e.preventDefault(), options);
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    if (!active || unlocking) return;
+    if (!active || pendingEscape || unlocking) return;
     send({ wheel: [-e.deltaY / (e.deltaMode === 1 ? 1 : 75), e.ctrlKey || e.metaKey] });
   }, { ...options, passive: false });
 
   function key(e) {
     if (!active || e.isComposing) return;
+    if (pendingEscape && e.code !== 'Escape' && e.type === 'keydown') return;
     const down = e.type === 'keydown';
     if (down && e.metaKey) return;
     if (down && e.ctrlKey && e.code === 'KeyV') return; // Let the paste event supply the text.
@@ -168,7 +192,11 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
       send({ modifiers: modifierFlags(e) });
     }
     if (e.repeat) return;
-    if (e.code === 'Escape' && (lock.locked || unlocking)) {
+    if (toggleFull && (e.code === 'F11' || (e.code === 'Enter' && e.altKey))) {
+      if (down) toggleFull();
+      return;
+    }
+    if (e.code === 'Escape' && (lock.locked || unlocking || pendingEscape)) {
       if (down) unlock();
       return;
     }
@@ -179,6 +207,8 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
   canvas.addEventListener('blur', () => {
     if (!active) return;
     lock.blur();
+    pendingEscape = false;
+    fullPress = null;
     held = null;
     fingers.clear();
     canvas.classList.remove('playing');
@@ -197,7 +227,9 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
     active = next;
     if (!active) {
       lock.sync(false);
-      lock.blur();
+      pendingEscape = false;
+      fullPress = null;
+      battle = false;
       held = null;
       fingers.clear();
       unlocking = false;
@@ -209,17 +241,22 @@ export function attachInput(canvas, button, send, labels = {locked:'已锁定 ·
   window.addEventListener('focus', () => focus(!document.hidden), options);
   document.addEventListener('visibilitychange', () => focus(!document.hidden && document.hasFocus()), options);
   return {
-    sync({ eligible, painted, unlockHandled }) {
+    sync({ eligible, painted, unlockHandled, fullscreenRect }) {
+      fullRect = fullscreenRect;
+      if (!fullRect) fullPress = null;
       // Cancelling a placement can leave the battlefield running. Wait for
       // the worker to consume Escape, never for a fixed number of frames.
       if (unlockHandled || !eligible) unlocking = false;
-      lock.sync(active && !unlocking && eligible);
+      const entering = active && eligible && !battle;
+      battle = active && eligible;
+      lock.sync(battle && !unlocking && !pendingEscape);
+      if (entering && mouse && document.hasFocus() && document.activeElement === canvas) lock.enter();
       canvas.classList.toggle('playing', active && painted);
     },
     dispose() {
       stop.abort();
       lock.dispose();
-      button.onclick = null;
+      pendingEscape = false;
       canvas.classList.remove('playing');
     }
   };

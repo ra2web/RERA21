@@ -59,13 +59,14 @@ SHA-256 subresource integrity value). Provide a `license` link for the fonts.
 For versioned builds, serve the module service worker with
 `Service-Worker-Allowed: /` and a matching document base URL.
 
-The game has a fixed 4:3 canvas with browser-controlled fullscreen. Click
-inside a live battle to lock and control the in-game cursor. Escape releases
-the mouse and cancels an active tool or opens the battle menu. Safari may
-consume the first Escape to dismiss its own banner. Switching tabs or
-pausing releases capture. Click again in the battlefield to reacquire.
-The toolbar lock preference, touch input and browsers without Pointer Lock
-all support absolute input. Sound is opt-in.
+The game uses a 4:3 canvas. Toggle fullscreen from the in-game main or
+pause menu, or press Alt+Enter or F11. The browser owns fullscreen state.
+On desktop the battlefield requests mouse capture automatically on entry
+and resume. Escape releases capture and cancels an active tool or opens the
+battle menu. Switching tabs and pausing also release capture. If the browser
+requires a fresh gesture, a normal battlefield click retries the request.
+Touch, pen and browsers without Pointer Lock retain absolute input.
+Sound is opt-in.
 
 The interactive worker decodes movies on demand with the same Rust decoder,
 mixer and caption timing as the desktop client. Desktop playback uses a

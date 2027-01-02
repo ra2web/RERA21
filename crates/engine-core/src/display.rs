@@ -107,6 +107,8 @@ pub(crate) struct DisplayState {
     screens: Vec<Screen>,
     saved_name: Option<String>,
     pending: Option<DisplayChoice>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    browser_fullscreen_supported: bool,
 }
 
 impl Default for DisplayState {
@@ -118,6 +120,8 @@ impl Default for DisplayState {
             screens: vec![Screen::new("1".into(), (3840, 2160), [])],
             saved_name: None,
             pending: None,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            browser_fullscreen_supported: false,
         }
     }
 }
@@ -264,6 +268,21 @@ impl DisplayState {
         }
         choice.zoom_percent = choice.zoom_percent.clamp(MIN_ZOOM, MAX_ZOOM);
         choice
+    }
+
+    /// Browser mode is observed, never requested via Apply. Keep other
+    /// edits intact even if Escape changes fullscreen during a settings edit.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn observe_browser_fullscreen(&mut self, active: bool, supported: bool) {
+        self.browser_fullscreen_supported = supported;
+        self.applied.fullscreen = active;
+        self.draft.fullscreen = active;
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn browser_fullscreen(&self) -> Option<bool> {
+        self.browser_fullscreen_supported
+            .then_some(self.applied.fullscreen)
     }
 
     pub(crate) fn toggle_fullscreen(&mut self) {
