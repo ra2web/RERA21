@@ -1,5 +1,5 @@
-//! Parallel observation of a simulation snapshot. The calling thread owns
-//! time, command order, conflict resolution, and the simulation RNG.
+//! Parallel observation of simulation snapshots and disjoint frame composition.
+//! The caller owns time, command order, conflict resolution, and the simulation RNG.
 //! Workers may only read the snapshot and fill their disjoint result slots.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -51,19 +51,52 @@ fn lanes(count: usize, grain: usize) -> usize {
     (count / grain).min(backend::helpers() + 1)
 }
 
+/// Number of additional execution lanes available to this caller.
+#[cfg(feature = "diagnostics")]
+pub fn helper_count() -> usize {
+    backend::helpers()
+}
+
 #[cfg(feature = "diagnostics")]
 static TASKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Only counts tasks that actually ran on helpers, never the calling lane.
+#[cfg(feature = "diagnostics")]
+static RENDER_TASKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Simulation work only, never the calling lane or frame composition.
 #[cfg(feature = "diagnostics")]
 pub fn completed_tasks() -> u32 {
     TASKS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-#[inline]
-fn completed() {
-    #[cfg(feature = "diagnostics")]
-    TASKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+/// Completed frame partitions on pool threads. A frame can have several.
+#[cfg(feature = "diagnostics")]
+pub fn render_tasks() -> u32 {
+    RENDER_TASKS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy)]
+enum Task {
+    Simulation,
+    Render,
+}
+
+impl Task {
+    #[inline]
+    fn completed(self) {
+        // A submitted closure is not evidence of work on another thread.
+        #[cfg(all(
+            feature = "diagnostics",
+            any(feature = "native", feature = "web-threads")
+        ))]
+        if rayon_core::current_thread_index().is_some() {
+            let counter = match self {
+                Self::Simulation => &TASKS,
+                Self::Render => &RENDER_TASKS,
+            };
+            counter.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// Avoid allocating parallel staging buffers when a direct pass is cheaper.
@@ -84,7 +117,7 @@ pub fn join<A, B: Send>(
     let left = backend::scope(|scope| {
         scope.spawn(|_| {
             right = Some(second());
-            completed();
+            Task::Simulation.completed();
         });
         first()
     });
@@ -95,7 +128,12 @@ pub fn join<A, B: Send>(
 }
 
 /// Feed each contiguous sub-slice to one lane, with its original start index.
-fn split<T: Send>(items: &mut [T], parts: usize, visit: impl Fn(usize, &mut [T]) + Sync) {
+fn split<T: Send>(
+    items: &mut [T],
+    parts: usize,
+    task: Task,
+    visit: impl Fn(usize, &mut [T]) + Sync,
+) {
     if parts == 1 {
         if !items.is_empty() {
             visit(0, items);
@@ -109,7 +147,7 @@ fn split<T: Send>(items: &mut [T], parts: usize, visit: impl Fn(usize, &mut [T])
         for (i, part) in tail.chunks_mut(width).enumerate() {
             scope.spawn(move |_| {
                 visit((i + 1) * width, part);
-                completed();
+                task.completed();
             });
         }
         visit(0, first);
@@ -130,7 +168,7 @@ pub fn for_each_chunk<T: Default + Send>(
     buffers.resize_with(parts, T::default);
     let base = count / parts;
     let extra = count % parts;
-    split(buffers, parts, |i, slot| {
+    split(buffers, parts, Task::Simulation, |i, slot| {
         let start = base * i + i.min(extra);
         visit(start..start + base + usize::from(i < extra), &mut slot[0]);
     });
@@ -138,7 +176,24 @@ pub fn for_each_chunk<T: Default + Send>(
 
 /// Project a dense map. Contiguous non-overlapping writes do not require a merge.
 pub fn for_each_slice<T: Send>(items: &mut [T], visit: impl Fn(usize, &mut [T]) + Sync) {
-    split(items, lanes(items.len(), CELL_GRAIN), visit);
+    split(
+        items,
+        lanes(items.len(), CELL_GRAIN),
+        Task::Simulation,
+        visit,
+    );
+}
+
+/// Keep the render plane separate from simulation scheduling and diagnostics.
+/// Each lane writes at least 256 KiB on a split.
+pub fn for_each_frame_slice(pixels: &mut [[u8; 4]], visit: impl Fn(usize, &mut [[u8; 4]]) + Sync) {
+    const PIXELS_PER_LANE: usize = 64 * 1024;
+    split(
+        pixels,
+        lanes(pixels.len(), PIXELS_PER_LANE),
+        Task::Render,
+        visit,
+    );
 }
 
 #[cfg(test)]

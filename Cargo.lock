@@ -2076,6 +2076,7 @@ dependencies = [
  "rera21-client",
  "rera21-match",
  "rera21-media",
+ "rera21-parallel",
  "rera21-profiles",
  "rfd",
  "ring",

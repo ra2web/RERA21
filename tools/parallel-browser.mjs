@@ -41,8 +41,46 @@ async function largeRoster(client, rules) {
   return hash;
 }
 
+async function checkEngine(threads) {
+  const { openEngine } = await import('/play/runtime.mjs');
+  const host = {
+    location, Worker, crossOriginIsolated, Atomics, SharedArrayBuffer: globalThis.SharedArrayBuffer,
+    navigator: { hardwareConcurrency: threads }
+  };
+  const { worker, stats } = await openEngine(host);
+  try {
+    const expected = crossOriginIsolated ? threads : 1;
+    if (stats.threads !== expected || stats.helpers !== expected - 1 ||
+        stats.shared !== (expected > 1) || (!crossOriginIsolated && !stats.fallbackReason)) {
+      throw Error('Interactive client pool handshake failed: ' + JSON.stringify(stats));
+    }
+  } finally {
+    worker.terminate();
+  }
+}
+
+async function replayClient(threads, scenarios) {
+  const worker = new Worker('./tools/parallel-play.mjs', { type: 'module' });
+  try {
+    const results = await new Promise((resolve, reject) => {
+      worker.onerror = e => reject(Error(e.message || 'Interactive worker failed'));
+      worker.onmessageerror = () => reject(Error('Interactive worker response failed'));
+      worker.onmessage = ({ data }) => data.error ? reject(Error(data.error + '\n' + data.stack)) : resolve(data.runs);
+      // Cross-seat tapes use a diagnostics-only API which is never shipped.
+      worker.postMessage({ threads, scenarios: scenarios.filter(s => !s.host) });
+    });
+    return results.map(r => ({ ...r, interactive: true }));
+  } finally {
+    worker.terminate();
+  }
+}
+
 async function replay() {
-  const { scenarios, lanes } = await (await fetch('/inputs')).json();
+  const { scenarios, lanes, interactive } = await (await fetch('/inputs')).json();
+  if (interactive) {
+    await checkEngine(lanes.at(-1));
+    if (crossOriginIsolated) await checkEngine(3);
+  }
   if (location.pathname === '/plain') {
     if (crossOriginIsolated) throw Error('Expected a non-isolated page');
     await expectRejection(() => createBattleClient('/pkg/', { threads: 4, requireThreads: true }), /isolation/);
@@ -96,6 +134,9 @@ async function replay() {
       fallback.close();
     }
     await expectRejection(() => fallback.battle(scenarios[0].requests[0]), /closed/);
+  }
+  if (interactive) {
+    for (const threads of lanes) runs.push(...await replayClient(threads, scenarios));
   }
   return { runs };
 }

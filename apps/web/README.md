@@ -31,6 +31,20 @@ client using a short-lived identity scoped to the main workflow. The
 [deployment record](https://main.rera21.org/version.json) identifies the
 active commit. Reload to start a new session on the latest published build.
 
+## Browser workers
+
+The main site starts one engine worker when a game opens. On an isolated
+page with shared memory and at least two logical cores it also starts up
+to three helpers. They share simulation work and pixel composition. Small
+simulation jobs stay on the engine worker. The simulation commits decisions
+in a stable order, independently of frame timing.
+
+In the console, call `window.rera21Workers()` during a battle. The result
+includes the total lane count, helper count, shared memory flag and any
+startup fallback reason. Compare two readings of `completedTasks` (simulation)
+and `renderTasks` (composition) to see work completed on helpers. The result
+is `null` outside a session. Use `?threads=1` to compare the serial path.
+
 ## Local browser build
 
 Install the stable Rust target and the wasm-bindgen CLI version in Cargo.lock.
@@ -42,6 +56,20 @@ cargo install --locked --bin wasm-bindgen --version '=0.2.130' wasm-bindgen-cli
 ./tools/build-play.sh
 node --test apps/web/*.test.mjs
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "${CARGO_TARGET_DIR:-target}/play"
+```
+
+For a dual build, use Node.js 24 and run the following in place of the
+serial build command. Serve the resulting directory over HTTPS or localhost
+with `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` on the document and worker
+scripts. Allow same-origin module workers in the content security policy.
+The simple Python server above exercises serial fallback.
+
+```sh
+export RERA21_NIGHTLY=nightly-2026-09-10
+rustup toolchain install "$RERA21_NIGHTLY" --profile minimal --component rust-src
+./tools/build-play.sh --threads
+RERA21_CHECK_PLAY=1 ./tools/check.sh compare-parallel
 ```
 
 Open `http://127.0.0.1:8080/?game=ra2&start=battle` or use

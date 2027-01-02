@@ -22,7 +22,7 @@ cargo build --locked --release -p rera21-media --lib --target wasm32-unknown-unk
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/rera21_media.wasm" "$out/media.wasm"
 cp sdk/web/rera21-match.mjs sdk/web/battle-worker.mjs sdk/web/rera21-movie.mjs "$out/"
 # Rebuild std with atomic waits and TLS only for the worker-enabled artifact.
-RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=2147483648 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base" \
+. ./tools/wasm-threads.sh
 cargo +"${RERA21_NIGHTLY:-nightly}" build -Z build-std=std,panic_abort --locked --release \
   --target-dir "$build" -p rera21-match --lib --target wasm32-unknown-unknown --features web-threads "$@"
 wasm-bindgen --target web --no-typescript --out-name threaded --out-dir "$out" \

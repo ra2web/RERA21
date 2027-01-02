@@ -44,7 +44,11 @@ run_stage() {
     compare-parallel)
       cargo build --release --locked -p rera21-match --example parallel-replay --features parallel-diagnostics
       ./tools/build-web.sh --features parallel-diagnostics
-      node tools/parallel.mjs
+      if [ "${RERA21_CHECK_PLAY:-0}" = 1 ]; then
+        node tools/parallel.mjs --interactive
+      else
+        node tools/parallel.mjs
+      fi
       ;;
     render-preview)
       # Real GPU validation. Missing hardware must not look like a successful render.

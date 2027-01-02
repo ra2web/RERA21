@@ -2,8 +2,12 @@
 //! letterboxed fullscreen triangle with pixel coverage at fractional scales.
 
 mod sampling;
+#[cfg(any(target_arch = "wasm32", test))]
+mod web;
 pub(crate) use rera21_client::surface::{fit_for, logical_for};
 pub(crate) use sampling::composite;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::composite_web;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{canvas::Canvas, menu::font::Overlay};

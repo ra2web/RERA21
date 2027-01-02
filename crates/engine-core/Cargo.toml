@@ -12,6 +12,9 @@ workspace = true
 [lib]
 name = "rera21_engine_core"
 
+[features]
+web-threads = ["rera21-match/web-threads"]
+
 [dependencies]
 rera21-client = { path = "../client" }
 tactum = "0.1"
@@ -29,6 +32,7 @@ sha2 = "0.10"
 swash = "=0.2.10"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+rera21-parallel = { path = "../parallel", features = ["diagnostics"] }
 wasm-bindgen = "=0.2.130"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock","wasmbind"] }
 tempfile = { version = "3.27", default-features = false }
@@ -67,4 +71,5 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSGeometry", "objc2-core-foundation"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rera21-parallel = { path = "../parallel" }
 rera21-match = { path = "../match", features = ["skirmish-probe"] }
