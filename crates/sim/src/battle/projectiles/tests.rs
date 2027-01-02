@@ -5028,6 +5028,39 @@ fn shrapnel_spawns_sourced_child_hits() {
 }
 
 #[test]
+fn draining_sentry_answers_only_contacts_in_range() {
+    for (draining, x, expected) in [
+        (true, 3, Order::Guard { target: 3 }),
+        (true, 9, Order::Idle),
+        (false, 9, Order::Attack { target: 3 }),
+    ] {
+        let mut b = Battle::new(
+            12,
+            3,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 1, 1),
+                u(2, SIDE_ENEMY, KIND_BASE, 2, 1),
+                u(3, SIDE_ENEMY, KIND_TANK, x, 1),
+            ],
+            open_map(12, 3),
+        );
+        b.set_campaign(true);
+        assert!(b.configure(1, gunner(25, 8)));
+        assert!(b.configure(3, gunner(25, 8)));
+        if draining {
+            assert!(b.drain_attach(1, 2, 2));
+        }
+        b.retaliate_from_primary(&Flight {
+            from_id: 3,
+            to_id: 1,
+            firer_side: SIDE_ENEMY,
+            ..Flight::default()
+        });
+        assert_eq!(b.agents[0].order, expected);
+    }
+}
+
+#[test]
 fn drain_weapon_attaches_without_hp_damage() {
     let mut b = Battle::new(
         6,
@@ -6387,6 +6420,49 @@ fn downhill_shot_clears_the_same_wall_during_aim_and_impact() {
             b.tick();
             assert_eq!(b.units[1].hp, hp - 30);
             assert_eq!(b.terrain_grid().unwrap().get(1, 0).unwrap().wall_hp, 80);
+        }
+    }
+}
+
+#[test]
+fn distributed_burst_releases_each_passive_contact_but_directed_fire_keeps_the_pair() {
+    for (distribute, directed, releases) in [(true, false, 1), (true, true, 2), (false, false, 2)] {
+        let mut b = Battle::new(
+            8,
+            4,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 1, 1),
+                u(2, SIDE_ENEMY, KIND_TANK, 3, 1),
+            ],
+            open_map(8, 4),
+        );
+        assert!(b.configure(1, gunner(1, 20)));
+        assert!(b.configure(2, unarmed()));
+        assert!(b.configure_ballistics(
+            1,
+            instant_burst(2, [3; 7], [0; 16]),
+            Ballistics::default()
+        ));
+        b.agents[0].distribution = distribute.then(Default::default);
+        if directed {
+            b.attack(&[1], 2);
+        } else {
+            b.agents[0].order = Order::Guard { target: 2 };
+            b.agents[0].scan.schedule(0, 27, &mut b.scenario_rng);
+        }
+        let mut count = 0;
+        for _ in 0..8 {
+            b.tick();
+            count += b.shots().iter().filter(|s| s.from == 1).count();
+        }
+        assert_eq!(
+            count, releases,
+            "distributed {distribute}, directed {directed}"
+        );
+        assert!(!b.bursting(0));
+        assert!(b.agents[0].cooldown > 0);
+        if distribute && !directed {
+            assert_eq!(b.agents[0].order, Order::Idle);
         }
     }
 }

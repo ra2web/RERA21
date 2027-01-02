@@ -479,6 +479,7 @@ impl Battle {
     /// release destinations, acquisition order or impending damage.
     pub(super) fn stamp_control(&self, stamp: &mut super::SyncStamp) {
         self.stamp_parasites(stamp);
+        self.stamp_drains(stamp);
         let c = &self.control;
         if c.links.is_empty()
             && c.permanent.is_empty()

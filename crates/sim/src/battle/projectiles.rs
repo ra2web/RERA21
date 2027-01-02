@@ -1499,7 +1499,9 @@ impl Battle {
                 .map(|(_, w)| w.range_256.saturating_add(255).div_euclid(256))
                 .unwrap_or(0);
             self.rearm_weapon(ai, rider, from_id, to_id, &ballistics, rof);
-            let _ = self.drain_attach(from_id, to_id, range_cells);
+            if !self.drain_attach(from_id, to_id, range_cells) && self.is_drain_victim(to_id) {
+                self.leave_drain_station(ai, ti);
+            }
             // Tracer still records a zero-flight shot for UI / feedback. The ray
             // has its own sound, so the weapon does not report the shot.
             if index < self.shot_buf.len() {
@@ -3698,7 +3700,7 @@ impl Battle {
             return;
         };
         let sentry = &self.agents[ti];
-        let idle = matches!(sentry.order, Order::Idle);
+        let idle = matches!(sentry.order, Order::Idle) || self.centering_guard(ti);
         // A human sentry keeps its post while engaged. Once it breaks
         // contact the trip home is part of Guard, not a player Move.
         let answering = (self.walking_to_post(ti)
@@ -3736,7 +3738,8 @@ impl Battle {
         }
         // A round may arrive after its firer moved. A unit holding its
         // position never turns a delayed hit into a chase order.
-        let holding = self.agents[ti].maneuver == super::maneuvers::Maneuver::Hold;
+        let holding = self.agents[ti].maneuver == super::maneuvers::Maneuver::Hold
+            || self.is_draining(flight.to_id);
         if holding && !self.fires_from_here(ti, ai) {
             return;
         }

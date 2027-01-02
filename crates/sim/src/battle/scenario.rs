@@ -745,6 +745,9 @@ impl Battle {
 
     pub(super) fn script_weapon_target(&self, i: usize, ti: usize, target: ScriptTarget) -> bool {
         if self.script_hostile_fire(i, ti, target) {
+            if self.is_draining(self.units[i].id) || self.drain_station_busy(i, ti) {
+                return false;
+            }
             self.can_engage_target(i, ti) || self.c4_pair(i, ti)
         } else if matches!(target, ScriptTarget::Waypoint(_)) && self.mends(i) {
             // An explicit waypoint can direct a restorative weapon at an

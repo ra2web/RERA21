@@ -221,6 +221,13 @@ impl FlightLeg {
     }
 }
 
+/// Entry state for the first binding of a jumpjet locomotor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JumpjetStart {
+    Placed,
+    Reinforcement,
+}
+
 impl Battle {
     pub(super) fn infantry_fall(&self, ui: usize) -> Option<InfantryFall> {
         let agent = &self.agents[ui];
@@ -533,6 +540,15 @@ impl Battle {
     }
 
     pub fn configure_jumpjet(&mut self, id: u32, profile: JumpjetProfile) -> bool {
+        self.configure_jumpjet_start(id, profile, JumpjetStart::Placed)
+    }
+
+    pub fn configure_jumpjet_start(
+        &mut self,
+        id: u32,
+        profile: JumpjetProfile,
+        start: JumpjetStart,
+    ) -> bool {
         let Some(ui) = self.index_of(id) else {
             return false;
         };
@@ -550,18 +566,32 @@ impl Battle {
             });
         let motion = &mut self.agents[ui].motion;
         motion.kind = LocomotorKind::Jumpjet as u8;
-        if motion.jet == 0 {
-            motion.jet_target_height = profile.height;
-        }
+        let fresh = motion.jet == 0;
         motion.jet = index as u32 + 1;
-        // Rebinding a live flyer (e.g. changed weapons) must not restart takeoff.
+        // Rebinding a parked or ascending flyer must preserve the current leg.
+        if !fresh {
+            return true;
+        }
+        motion.jet_target_height = profile.height;
         if motion.air_height > 0 {
             return true;
+        }
+        // A team may receive its first destination one or more ticks after
+        // launch. Keep the same initial heading as a takeoff with a live order.
+        if start == JumpjetStart::Reinforcement
+            && profile.balloon_hover
+            && unit.kind == super::KIND_TANK
+        {
+            self.set_rolling_heading(ui, JetHeading::takeoff().yaw());
         }
         if self.agents[ui].mobility == MOBILITY_FLY {
             if !self.land_jumpjet(ui) {
                 self.agents[ui].motion.zone = MoveZone::Air as u8;
-                self.agents[ui].motion.air_height = profile.height;
+                // The air reservation avoids a collision at an occupied
+                // waypoint. It does not supply altitude to an arriving team.
+                if start == JumpjetStart::Placed {
+                    self.agents[ui].motion.air_height = profile.height;
+                }
                 if unit.kind == KIND_INFANTRY {
                     self.infantry_release_at(id, unit.x, unit.y);
                 }

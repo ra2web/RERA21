@@ -66,6 +66,26 @@ fn campaign_battle(units: Vec<Unit>) -> Battle {
     b
 }
 
+#[test]
+fn draining_members_do_not_hold_up_free_attackers() {
+    let mut battle = campaign_battle(vec![
+        unit(1, SIDE_ENEMY, KIND_TANK, 5, 5),
+        unit(2, SIDE_ENEMY, KIND_TANK, 6, 6),
+        unit(3, SIDE_PLAYER, KIND_BASE, 5, 6),
+        unit(4, SIDE_PLAYER, KIND_BASE, 8, 6),
+    ]);
+    battle.script_attack(SIDE_ENEMY, &[1], 4);
+    assert!(!attackers_idle(&battle, &[1, 2]));
+    assert!(battle.drain_attach(1, 3, 2));
+    assert!(attackers_idle(&battle, &[1, 2]));
+    assert!(!team_all_idle(&battle, &[1, 2]));
+    assert!(!attackers_idle(&battle, &[1]));
+    battle.script_attack(SIDE_ENEMY, &[1, 2], 4);
+    assert!(!attackers_idle(&battle, &[1, 2]));
+    assert!(battle.drain_attach(2, 4, 2));
+    assert!(!attackers_idle(&battle, &[1, 2]));
+}
+
 fn catalog_move_patrol_jump() -> super::super::Sections {
     sections(&[
         ("Waypoints", &[("0", "1002"), ("417", "5008")]), // (2,1) and (8,5)

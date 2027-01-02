@@ -373,6 +373,7 @@ impl Battle {
         }
         for ui in 0..self.units.len() {
             if !self.agents[ui].hunting
+                || self.is_draining(self.units[ui].id)
                 || self.parachuting_at(ui)
                 || self.units[ui].in_parasite_limbo()
             {
@@ -427,6 +428,7 @@ impl Battle {
     pub(super) fn visit_hunt(&mut self, ui: usize) {
         let a = &self.agents[ui];
         if a.sleeping
+            || self.is_draining(self.units[ui].id)
             || a.motion.descent.is_some()
             || self.tick < a.scan.visit
             || (!matches!(a.order, Order::Attack { .. } | Order::Idle) && !self.moving_hunter(ui))

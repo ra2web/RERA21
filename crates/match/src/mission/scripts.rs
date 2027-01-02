@@ -1889,7 +1889,7 @@ impl Teams {
                         }
                         return false;
                     }
-                    if team_all_idle(battle, &members) {
+                    if attackers_idle(battle, &members) {
                         if !battle.script_can_attack_target(side, &members, objective) {
                             self.scratch_members = members;
                             if let Some(g) = self.groups.get_mut(&group_id) {
@@ -3426,6 +3426,23 @@ pub(super) fn native_team_distance(from: (i32, i32, i32), to: (i32, i32, i32)) -
     // TODO(compat): nativeSqrtApprox (float-bit chopped root) not modelled;
     // std integer isqrt until the approx table/bit path is wired.
     (sq as u64).isqrt() as u32
+}
+
+/// Members holding a drain station can keep firing their primary weapon.
+/// Their contact must not hold up new assignments for the rest of the team.
+/// A fully committed group still waits for its current orders to settle.
+fn attackers_idle(battle: &Battle, members: &[u32]) -> bool {
+    let mut available = false;
+    for &id in members {
+        if battle.is_carried(id) || battle.is_draining(id) {
+            continue;
+        }
+        if !battle.script_move_settled(id) {
+            return false;
+        }
+        available = true;
+    }
+    available || team_all_idle(battle, members)
 }
 
 fn team_all_idle(battle: &Battle, members: &[u32]) -> bool {

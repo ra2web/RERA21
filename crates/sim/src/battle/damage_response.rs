@@ -55,7 +55,8 @@ impl Battle {
 
     fn response_source(&self, i: usize, source: u32, owner: u8) -> Option<usize> {
         let a = &self.agents[i];
-        let guarding = a.order == Order::Idle || a.maneuver == Maneuver::GuardMove;
+        let guarding =
+            a.order == Order::Idle || a.maneuver == Maneuver::GuardMove || self.centering_guard(i);
         if guarding {
             let mission = self.wound_mission(i);
             let rules = self.combat_damage_rules();

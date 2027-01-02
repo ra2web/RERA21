@@ -95,6 +95,10 @@ impl GroundGuard {
         guard
     }
 
+    pub(in crate::battle) fn centering(self) -> bool {
+        self.duty == Duty::Stopping && self.watch == Watch::Local
+    }
+
     /// The drive ends in a local guard. The last stride keeps its own clock.
     pub(super) fn arrive(&mut self) {
         self.watch = Watch::Local;
@@ -197,7 +201,7 @@ impl PassiveScan {
     }
 
     /// A passive contact can expire without replacing the flight mission.
-    fn clear_contact(&mut self) {
+    pub(in crate::battle) fn clear_contact(&mut self) {
         if self.foot_attack == FootAttack::ReplyEnding {
             self.foot_attack = FootAttack::Inactive;
         }
@@ -569,6 +573,16 @@ impl Battle {
         self.agents[i]
             .ground_guard
             .is_some_and(|g| g.watch == Watch::Sticky)
+    }
+
+    /// A flight can be on Guard before reaching the center of its stop
+    /// cell. This local leg is interruptible, unlike an ordered move.
+    pub(in crate::battle) fn centering_guard(&self, i: usize) -> bool {
+        let a = &self.agents[i];
+        a.motion.jet != 0
+            && matches!(a.order, Order::Move { .. })
+            && !a.scan.hover_stopped
+            && a.ground_guard.is_some_and(GroundGuard::centering)
     }
 
     pub(in crate::battle) fn is_local_watch(&self, i: usize) -> bool {

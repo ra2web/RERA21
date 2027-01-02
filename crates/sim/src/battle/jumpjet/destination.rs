@@ -99,6 +99,12 @@ impl Battle {
                     self.agents[i].firing_goal = None;
                     return;
                 };
+                // A different craft may have claimed the roof in flight.
+                // Divert before entering its column, even on a direct order.
+                if self.drain_station_busy(i, ti) && !self.is_draining(unit.id) {
+                    self.leave_drain_station(i, ti);
+                    return;
+                }
                 let t = self.units[ti];
                 let d = super::super::chebyshev(unit.x, unit.y, t.x, t.y);
                 if !t.has_combat_position()

@@ -1,5 +1,5 @@
 use super::*;
-use crate::battle::{LocomotorKind, SIDE_ENEMY, UnitSpec};
+use crate::battle::{LocomotorKind, SIDE_ENEMY, SIDE_PLAYER, UnitSpec};
 use alloc::{vec, vec::Vec};
 
 fn depot(starts: &[(i32, i32)]) -> Battle {

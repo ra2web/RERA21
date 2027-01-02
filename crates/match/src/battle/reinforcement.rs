@@ -3,10 +3,49 @@
 
 use super::live::{LiveBattle, MissionHouses};
 use super::{
-    Arrival, KIND_BASE, MOBILITY_FLY, Unit, UnitMeta, advance_next_id, bindings, configure_techno,
+    Arrival, KIND_BASE, MOBILITY_FLY, Unit, UnitMeta, advance_next_id, bindings, configure_arrival,
     techno_spawn_mobility,
 };
 use rera21_sim::battle::{BarracksDoor, BarracksExit, KIND_INFANTRY, KIND_TANK, Trainee};
+
+/// The trigger walk commits each action separately. Ships entering at
+/// one waypoint in that walk form a column even across team boundaries.
+/// Only the entry is shared. Orders still belong to each individual team.
+#[derive(Default)]
+pub(super) struct SeaEntries {
+    leaders: std::collections::BTreeMap<(i32, i32), (String, u32)>,
+}
+
+impl SeaEntries {
+    pub(super) fn place(
+        &mut self,
+        battle: &mut super::Battle,
+        unit: Unit,
+        owner: &str,
+        wave: u32,
+    ) -> bool {
+        use rera21_sim::battle::MOBILITY_WATER;
+        use std::collections::btree_map::Entry;
+
+        match self.leaders.entry((unit.x, unit.y)) {
+            Entry::Occupied(entry) => {
+                let (house, leader) = entry.get();
+                if house.eq_ignore_ascii_case(owner) {
+                    battle.reinforce_ship_member(unit, *leader, wave)
+                } else {
+                    battle.reinforce_as(unit, MOBILITY_WATER)
+                }
+            }
+            Entry::Vacant(entry) => {
+                if !battle.reinforce_as(unit, MOBILITY_WATER) {
+                    return false;
+                }
+                entry.insert((owner.to_owned(), unit.id));
+                true
+            }
+        }
+    }
+}
 
 /// Choose the source once per action. A building may accept a team yet
 /// refuse to deliver its members. They must not reappear at the waypoint.
@@ -191,7 +230,7 @@ pub(super) fn spawn_loaded(
                     sight: Some(t.sight),
                 },
             );
-            let _ = configure_techno(battle, unit.id, t);
+            let _ = configure_arrival(battle, unit.id, t);
             battle.orient_rolling_arrival(unit.id, line.heading);
             houses.assign(battle, unit.id, &line.owner);
             if let Some(percent) = line.veteran_percent {

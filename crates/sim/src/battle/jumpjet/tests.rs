@@ -541,6 +541,56 @@ fn losing_a_hover_contact_keeps_move_until_guard_takes_over() {
 }
 
 #[test]
+fn a_team_wait_preserves_the_waypoint_flights_damage_response_until_reassigned() {
+    use crate::battle::{CombatDamage, MissionResponses, RecruitMission};
+    let mut b = vertical_bomber(1);
+    b.set_infantry_guard_ticks(26, 35, 26, 36);
+    b.script_move(SIDE_PLAYER, &[1], 22, 10);
+    assert!((0..400).any(|_| {
+        b.tick();
+        b.units[0].x >= 14 && b.agents[0].motion.jet_leg.velocity != 0
+    }));
+    b.script_guard(SIDE_PLAYER, &[1]);
+    assert!(b.centering_guard(0));
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+    b.set_combat_damage(CombatDamage {
+        player_return_fire: true,
+        ..Default::default()
+    });
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+    b.set_combat_damage(CombatDamage {
+        player_return_fire: true,
+        mission_responses: MissionResponses::default().with(RecruitMission::Move, true, false),
+        ..Default::default()
+    });
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+    assert!((0..400).any(|_| {
+        b.tick();
+        b.order_idle(1)
+    }));
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), None);
+    b.script_assign(SIDE_PLAYER, &[1], 5);
+    assert_eq!(b.retaliation_source(0, 2, SIDE_ENEMY), Some(1));
+}
+
+#[test]
+fn a_new_waypoint_interrupts_guard_centering_before_the_next_visit() {
+    let mut b = vertical_bomber(1);
+    b.set_infantry_guard_ticks(26, 35, 26, 36);
+    b.script_move(SIDE_PLAYER, &[1], 22, 10);
+    assert!((0..400).any(|_| {
+        b.tick();
+        b.units[0].x >= 14 && b.agents[0].motion.jet_leg.velocity != 0
+    }));
+    b.script_guard(SIDE_PLAYER, &[1]);
+    assert!(b.centering_guard(0));
+    b.script_move(SIDE_PLAYER, &[1], 15, 12);
+    assert!(!b.centering_guard(0));
+    b.tick();
+    assert_eq!(b.agents[0].order, Order::Move { x: 15, y: 12 });
+}
+
+#[test]
 fn a_script_guard_centering_a_moving_airship_can_still_answer_fire() {
     let mut b = vertical_bomber(1);
     b.set_infantry_guard_ticks(26, 35, 26, 36);
@@ -3213,4 +3263,54 @@ fn hover_station_rechecks_parked_units_trees_and_walls() {
     b.move_to(&[1], 17, 10);
     b.tick();
     assert_eq!(b.agents[0].order, Order::Move { x: 17, y: 10 });
+}
+
+#[test]
+fn flight_arrivals_climb_over_water_before_steering_even_with_a_late_destination() {
+    use crate::battle::MOBILITY_FLY;
+    let mut b = Battle::new(
+        28,
+        24,
+        vec![Unit {
+            y: 10,
+            ..unit(1, KIND_TANK, 12)
+        }],
+        vec![false; 28 * 24],
+    );
+    b.set_campaign(true);
+    b.set_surfaces(vec![true; 28 * 24], vec![false; 28 * 24]);
+    let profile = JumpjetProfile {
+        height: 620,
+        climb: 10,
+        speed: 6,
+        acceleration: 2,
+        turn_rate: 4,
+        balloon_hover: true,
+        ..craft()
+    };
+    assert!(b.configure_body_turn(1, 180));
+    assert!(b.set_mobility(1, MOBILITY_FLY));
+    assert!(b.configure_jumpjet_start(1, profile, JumpjetStart::Reinforcement));
+    assert!(b.configure_motion(1, 65));
+    assert_eq!(b.air_height(1), 0);
+    assert_eq!(b.layer_mark(10 * 28 + 12, MOBILITY_FLY), 1);
+    b.tick();
+    assert_eq!(b.air_height(1), profile.climb);
+    assert!(b.configure_jumpjet(1, profile));
+    assert_eq!(b.air_height(1), profile.climb);
+    assert_eq!(b.order_move(&[1], 5, 10, false), 1);
+    while b.air_height(1) <= profile.height / 2 {
+        assert_eq!(position(&b), (0, 0));
+        b.tick();
+        assert!(b.tick <= profile.height);
+    }
+    for _ in 0..5 {
+        b.tick();
+    }
+    assert!(position(&b).0 > 0, "turn begins at launch bearing");
+    for _ in 0..60 {
+        b.tick();
+    }
+    assert_eq!(b.air_height(1), profile.height);
+    assert!(position(&b).0 < 0);
 }

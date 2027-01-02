@@ -8,7 +8,11 @@ const MILL: u32 = 4;
 const SITE: (i32, i32) = (20, 10);
 
 fn start() -> BattleSession {
-    let body = json!({
+    configure(|_| {})
+}
+
+fn configure(edit: impl FnOnce(&mut serde_json::Value)) -> BattleSession {
+    let mut body = json!({
         "op": "start", "profileId": "yuri", "campaign": true,
         "width": 40, "height": 24, "blocked": [],
         "units": [
@@ -17,6 +21,11 @@ fn start() -> BattleSession {
             {"id":3, "side":1, "kind":2, "x":4, "y":16, "hp":1000},
             {"id":4, "side":1, "kind":2, "x":SITE.0, "y":SITE.1, "hp":1000}
         ],
+        "owners":{"1":"Blue","2":"Blue","3":"Red","4":"Red"},
+        "scenario":{
+            "Basic":[["Player","Blue"]], "Houses":[["0","Blue"],["1","Red"]],
+            "Blue":[["Country","Greeks"]], "Red":[["Country","Russians"],["Credits","3"]]
+        },
         "types": {"1":"Saucer","2":"Saucer","3":"Plant","4":"Mill"},
         "foundations": {"3":[2,2],"4":[4,3]},
         "rules": {
@@ -39,6 +48,7 @@ fn start() -> BattleSession {
             "Round": [["Verses","100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%"]]
         }
     });
+    edit(&mut body);
     let mut session = BattleSession::new();
     let state = handle(&mut session, &body);
     assert!(matches!(state, BattleResponse::State { .. }), "{state:?}");
@@ -118,6 +128,7 @@ fn a_ray_ends_when_the_disc_leaves_or_stops() {
         order(&mut session, request);
         run(&mut session, 90);
         assert_eq!(rays(&session), []);
+        assert!(!on_mill(&session, SAUCER));
         let before = money(&session);
         run(&mut session, 90);
         assert_eq!(money(&session), before);
@@ -135,6 +146,23 @@ fn a_second_disc_gets_nothing_from_the_same_building() {
         session.step(1, &[]);
         assert_eq!(rays(&session), first);
     }
+    let other = if first[0].0 == SAUCER { SECOND } else { SAUCER };
+    assert!(!on_mill(&session, other));
+    assert_ne!(place(&session, SAUCER), place(&session, SECOND));
+    let world = session.battle.as_mut().unwrap();
+    assert!(!world.script_can_attack(0, &[SAUCER, SECOND], MILL));
+    assert!(world.script_can_attack(0, &[SAUCER, SECOND], PLANT));
+    world.script_attack(0, &[SAUCER, SECOND], PLANT);
+    run(&mut session, 500);
+    session
+        .battle
+        .as_mut()
+        .unwrap()
+        .script_guard(0, &[SAUCER, SECOND]);
+    run(&mut session, 100);
+    let links = rays(&session);
+    assert!(links.contains(&first[0]), "{links:?}");
+    assert!(links.contains(&(other, PLANT)), "{links:?}");
 }
 
 #[test]
@@ -148,4 +176,174 @@ fn a_drained_power_plant_cuts_the_power_of_its_owner() {
         session.step(1, &[]);
         assert!(cut(&session));
     }
+}
+
+fn on_mill(s: &BattleSession, id: u32) -> bool {
+    let (x, y) = place(s, id);
+    (SITE.0..SITE.0 + 4).contains(&x) && (SITE.1..SITE.1 + 3).contains(&y)
+}
+
+fn bank<'a>(session: &'a mut BattleSession, house: &str) -> &'a mut u32 {
+    let slot = session.campaign_house_slot(house).unwrap();
+    session
+        .mission
+        .as_mut()
+        .unwrap()
+        .house_balance_mut(slot)
+        .unwrap()
+}
+
+#[test]
+fn reissuing_an_attached_attack_vacates_the_station_and_allows_a_new_link() {
+    let mut session = start();
+    attack(&mut session, SAUCER, MILL);
+    until_ray(&mut session);
+    attack(&mut session, SAUCER, MILL);
+    assert_eq!(rays(&session), [(SAUCER, MILL)]);
+    run(&mut session, 120);
+    assert!(rays(&session).is_empty());
+    assert!(!on_mill(&session, SAUCER));
+    attack(&mut session, SECOND, MILL);
+    until_ray(&mut session);
+    assert_eq!(rays(&session), [(SECOND, MILL)]);
+}
+
+#[test]
+fn a_refinery_pays_on_scenario_steps_and_resumes_when_new_funds_arrive() {
+    let mut session = start();
+    *bank(&mut session, "Red") = 0;
+    let before = money(&session);
+    attack(&mut session, SAUCER, MILL);
+    until_ray(&mut session);
+    run(&mut session, 100);
+    assert_eq!(money(&session), before);
+    assert_eq!(rays(&session), [(SAUCER, MILL)]);
+    *bank(&mut session, "Red") = 27;
+    let mut remaining = 27u32;
+    for _ in 0..90 {
+        session.step(1, &[]);
+        if session
+            .battle
+            .as_ref()
+            .unwrap()
+            .tick_count()
+            .is_multiple_of(30)
+        {
+            remaining = remaining.saturating_sub(20u32);
+        }
+        assert_eq!(*bank(&mut session, "Red"), remaining);
+        assert_eq!(money(&session), before + 27 - remaining);
+    }
+}
+
+#[test]
+fn computer_rays_credit_the_actual_house_even_across_a_shared_side() {
+    for player_pays in [true, false] {
+        let mut session = configure(|body| {
+            body["scenario"]["Blue"] = json!([["Country", "Greeks"], ["Credits", "10"]]);
+            body["scenario"]["Houses"] = json!([["0", "Blue"], ["1", "Red"], ["2", "Gold"]]);
+            body["scenario"]["Gold"] = json!([["Country", "British"], ["Credits", "1"]]);
+            body["owners"]["1"] = json!("Gold");
+            body["units"][0]["side"] = json!(1);
+            if player_pays {
+                body["owners"]["4"] = json!("Blue");
+                body["units"][3]["side"] = json!(0);
+            }
+        });
+        let initial = money(&session);
+        *bank(&mut session, "Gold") = u32::MAX - 37;
+        *bank(&mut session, "Red") = 53;
+        session
+            .battle
+            .as_mut()
+            .unwrap()
+            .script_attack(1, &[SAUCER], MILL);
+        until_ray(&mut session);
+        run(&mut session, 120);
+        assert_eq!(
+            *bank(&mut session, "Gold"),
+            u32::MAX,
+            "initial={initial}, player_pays={player_pays}"
+        );
+        assert_eq!(
+            *bank(&mut session, "Red"),
+            if player_pays { 53 } else { 16 }
+        );
+        assert_eq!(
+            money(&session),
+            if player_pays { initial - 37 } else { initial }
+        );
+    }
+}
+
+#[test]
+fn a_late_arrival_approaches_the_occupied_roof_without_sharing_its_station() {
+    let mut session = start();
+    attack(&mut session, SAUCER, MILL);
+    until_ray(&mut session);
+    let origin = place(&session, SECOND);
+    attack(&mut session, SECOND, MILL);
+    for _ in 0..400 {
+        run(&mut session, 1);
+        assert_ne!(place(&session, SAUCER), place(&session, SECOND));
+        assert_eq!(rays(&session), [(SAUCER, MILL)]);
+    }
+    assert_ne!(place(&session, SECOND), origin);
+    assert!(!on_mill(&session, SECOND));
+}
+
+#[test]
+fn absent_payment_interval_uses_the_default_but_zero_disables_transfers() {
+    for (timing, expected) in [(None, 7), (Some("0"), 0)] {
+        let mut session = configure(|body| {
+            body["rules"]["CombatDamage"] = json!([["DrainMoneyAmount", "7"]]);
+            if let Some(delay) = timing {
+                body["rules"]["CombatDamage"] =
+                    json!([["DrainMoneyAmount", "7"], ["DrainMoneyFrameDelay", delay]]);
+            }
+        });
+        attack(&mut session, SAUCER, MILL);
+        until_ray(&mut session);
+        let before = money(&session);
+        run(&mut session, 100);
+        assert_eq!(money(&session) - before, expected);
+    }
+}
+
+#[test]
+fn a_sustained_ray_does_not_block_primary_fire_at_another_building() {
+    let mut session = configure(|body| {
+        body["rules"]["Heat"] = json!([
+            ["Damage", "90"],
+            ["Range", "7"],
+            ["ROF", "80"],
+            ["Projectile", "Shot"],
+            ["Speed", "40"],
+            ["DiskLaser", "yes"],
+            ["Warhead", "Round"],
+            ["OmniFire", "yes"]
+        ]);
+        body["units"][2]["x"] = json!(SITE.0 + 4);
+        body["units"][2]["y"] = json!(SITE.1);
+    });
+    attack(&mut session, SAUCER, MILL);
+    until_ray(&mut session);
+    attack(&mut session, SAUCER, PLANT);
+    assert_eq!(
+        session
+            .battle
+            .as_ref()
+            .unwrap()
+            .current_weapon_range_256(SAUCER),
+        Some(7 * 256)
+    );
+    let plant_hp = |s: &BattleSession| {
+        unit_by_sorted_id(s.battle.as_ref().unwrap().units(), PLANT)
+            .unwrap()
+            .hp
+    };
+    let before = plant_hp(&session);
+    run(&mut session, 200);
+    assert_eq!(rays(&session), [(SAUCER, MILL)]);
+    assert!(plant_hp(&session) < before);
 }
