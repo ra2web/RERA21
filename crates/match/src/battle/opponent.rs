@@ -1002,7 +1002,12 @@ impl Opponent {
             // is avoided by requiring exact anchor — keep job ready for another site.
             return;
         }
-        if !live.battle.place_structure(id, w, h) {
+        if !live.battle.place_structure_with_access(
+            id,
+            w,
+            h,
+            super::construction::foundation_access(rules, techno),
+        ) {
             return;
         }
         live.meta.insert(

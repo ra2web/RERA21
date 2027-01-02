@@ -93,7 +93,7 @@ mod buildable;
 mod sorties;
 mod stance;
 mod structures;
-pub use structures::{BaseRefresh, SiteAnswer};
+pub use structures::{BaseRefresh, FoundationAccess, SiteAnswer};
 mod targeting;
 pub use targeting::{ElevationModel, SearchTraits, VhpScan};
 mod tasks;
@@ -6112,7 +6112,8 @@ impl Battle {
         self.occ_dirty = false;
         // Fixed KIND_BASE walls feed the distance field; mobile inserts leave it warm.
         if self.units.get(pos).is_some_and(|u| u.kind == KIND_BASE) {
-            self.invalidate_structure_paths();
+            self.flow.invalidate();
+            self.block_marches(x, y, 1, 1);
         }
         self.on_unit_row_insert(pos);
     }

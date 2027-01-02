@@ -349,6 +349,100 @@ fn wall_edits_check_the_complete_march_but_distant_edits_preserve_it() {
 }
 
 #[test]
+fn construction_far_from_a_route_preserves_it_until_the_footprint_reaches_it() {
+    let mut b = walker();
+    let first = b.ground_step(START, GOAL, 1).unwrap();
+    assert!(b.has_march(1));
+    let site = Unit {
+        id: 3,
+        x: 0,
+        y: 121,
+        side: SIDE_ENEMY,
+        kind: KIND_BASE,
+        hp: 100,
+    };
+    assert!(b.reinforce_as(site, MOBILITY_LAND));
+    assert!(b.has_march(1));
+    assert!(b.place_structure(site.id, 3, 2));
+    assert!(b.has_march(1));
+    assert_eq!(b.ground_step(START, GOAL, 1), Some(first));
+    // The anchor is in the sector east of the river and west of the goal.
+    let site = Unit {
+        id: 4,
+        x: 76,
+        y: GOAL.1,
+        ..site
+    };
+    assert!(b.reinforce_as(site, MOBILITY_LAND));
+    assert!(b.has_march(1));
+    assert!(b.place_structure(site.id, GOAL.0 - site.x + 1, 1));
+    assert!(!b.has_march(1));
+    assert_eq!(b.ground_step(START, GOAL, 1), None);
+}
+
+#[test]
+fn new_producer_checks_the_whole_site_and_commits_only_its_final_obstacles() {
+    use crate::battle::FoundationAccess::{FactoryApron, Refinery, Solid};
+    for access in [
+        FactoryApron,
+        Refinery { apron: true },
+        Refinery { apron: false },
+    ] {
+        let mut added = walker();
+        let mut changed = walker();
+        for b in [&mut added, &mut changed] {
+            assert!(b.ground_step(START, GOAL, 1).is_some());
+            assert!(b.has_march(1));
+        }
+        assert!(added.place_structure_with_access(2, 3, 3, access));
+        assert!(added.has_march(1));
+        assert!(changed.place_structure(2, 3, 3));
+        assert!(changed.has_march(1));
+        match access {
+            FactoryApron => assert!(changed.set_factory_apron(2)),
+            Refinery { apron } => assert!(changed.set_refinery_access(2, apron)),
+            Solid => unreachable!(),
+        }
+        assert!(!changed.has_march(1));
+        assert_eq!(added.occ, changed.occ);
+        assert_eq!(added.apron_cells, changed.apron_cells);
+        assert_eq!(added.footprint(2), changed.footprint(2));
+        added.discard_marches();
+        assert_eq!(added.sync_stamp(), changed.sync_stamp());
+
+        let mut busy = walker();
+        let occupant = Unit {
+            id: 3,
+            x: 122,
+            y: 120,
+            side: SIDE_PLAYER,
+            kind: KIND_TANK,
+            hp: 100,
+        };
+        assert!(busy.reinforce_as(occupant, MOBILITY_LAND));
+        let old = busy.sync_stamp();
+        assert!(!busy.place_structure_with_access(2, 3, 3, access));
+        assert_eq!(busy.sync_stamp(), old);
+        assert!(!busy.has_factory_apron(2));
+    }
+}
+
+#[test]
+fn shifting_a_berth_on_the_same_edge_can_open_a_shortcut() {
+    use crate::battle::FoundationAccess::Refinery;
+    let mut b = walker();
+    assert!(b.place_structure_with_access(2, 3, 3, Refinery { apron: false }));
+    assert!(b.ground_step(START, GOAL, 1).is_some());
+    assert!(b.has_march(1));
+    let before = b.cell_index(122, 120).unwrap();
+    let after = b.cell_index(122, 121).unwrap();
+    assert_eq!((b.occ[before], b.occ[after]), (0, 2));
+    assert!(b.reserve_structure(2, 3, 4));
+    assert_eq!((b.occ[before], b.occ[after]), (2, 0));
+    assert!(!b.has_march(1));
+}
+
+#[test]
 fn removing_a_single_cell_base_invalidates_marches_even_on_a_dirty_grid() {
     let remove = |dirty| {
         let mut b = walker();

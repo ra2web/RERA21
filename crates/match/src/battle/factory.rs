@@ -2298,7 +2298,12 @@ fn commit_place(
         live.meta.remove(&id);
         return Err("cannot_place");
     }
-    if !live.battle.place_structure(id, w, h) {
+    if !live.battle.place_structure_with_access(
+        id,
+        w,
+        h,
+        super::construction::foundation_access(rules, techno),
+    ) {
         let _ = live.battle.remove_structure(id);
         live.meta.remove(&id);
         return Err("cannot_place");

@@ -86,6 +86,24 @@ impl Battle {
             .retain(|_, plan| plan.march.is_none());
     }
 
+    /// Adding solid cells cannot open a shortcut. Compare the entire route
+    /// with the new footprint, including sites that span several sectors.
+    /// A removal, a newly usable entrance or a gate change can open a
+    /// different path and must use the general invalidation instead.
+    pub(in crate::battle) fn block_marches(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let low = March::sector((x, y));
+        let high = March::sector((x + (w - 1), y + (h - 1)));
+        let columns = (low & 0xffff)..=(high & 0xffff);
+        let rows = (low >> 16)..=(high >> 16);
+        self.ground_path.detours.retain(|_, plan| {
+            plan.march.as_ref().is_none_or(|walk| {
+                !walk.sectors.iter().any(|sector| {
+                    rows.contains(&(sector >> 16)) && columns.contains(&(sector & 0xffff))
+                })
+            })
+        });
+    }
+
     pub(in crate::battle) fn invalidate_structure_paths(&mut self) {
         self.flow.invalidate();
         self.discard_marches();
