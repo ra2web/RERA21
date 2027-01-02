@@ -171,6 +171,94 @@ fn fs(in: VOut) -> @location(0) vec4f {
 }
 "#;
 
+/// Optional isolation of the present sub-stages, enabled with
+/// `RERA21_SUBMIT_PROFILE=1`. Nanoseconds accumulate per stage and the mean
+/// split is printed once after 240 presented frames. Every hook is free
+/// while profiling is disabled.
+#[cfg(not(target_arch = "wasm32"))]
+mod submit_profile {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::LazyLock;
+    use std::time::{Duration, Instant};
+
+    pub(crate) const RESIZE: usize = 0;
+    pub(crate) const LABELS: usize = 1;
+    pub(crate) const UPLOAD: usize = 2;
+    pub(crate) const ACQUIRE: usize = 3;
+    pub(crate) const VIEW: usize = 4;
+    pub(crate) const ENCODE: usize = 5;
+    pub(crate) const FINISH: usize = 6;
+    pub(crate) const SUBMIT: usize = 7;
+    pub(crate) const PRESENT: usize = 8;
+    const STAGES: usize = 9;
+    const REPORT_FRAMES: u64 = 240;
+    const NAMES: [&str; STAGES] = [
+        "resize", "labels", "upload", "acquire", "view", "encode", "finish", "submit", "present",
+    ];
+
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("RERA21_SUBMIT_PROFILE").is_some());
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static LABEL_WRITES: AtomicU64 = AtomicU64::new(0);
+    static NS: [AtomicU64; STAGES] = {
+        #[allow(clippy::declare_interior_mutable_const)]
+        const ZERO: AtomicU64 = AtomicU64::new(0);
+        [ZERO; STAGES]
+    };
+
+    pub(crate) fn enabled() -> bool {
+        *ENABLED
+    }
+
+    pub(crate) fn record(stage: usize, elapsed: Duration) {
+        NS[stage].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Stage timer that stays `None` (and free) while profiling is disabled.
+    pub(crate) fn now(enabled: bool) -> Option<Instant> {
+        enabled.then(Instant::now)
+    }
+
+    /// Close a stage timer opened with [`now`](Self::now).
+    pub(crate) fn stamp(enabled: bool, stage: usize, start: &Option<Instant>) {
+        if enabled
+            && let Some(start) = start
+        {
+            record(stage, start.elapsed());
+        }
+    }
+
+    /// Record `elapsed` for `stage` while profiling is enabled.
+    pub(crate) fn stamp_elapsed(enabled: bool, stage: usize, elapsed: Duration) {
+        if enabled {
+            record(stage, elapsed);
+        }
+    }
+
+    /// Print the mean sub-stage split once, after `REPORT_FRAMES` frames.
+    pub(crate) fn maybe_report(labels_written: bool) {
+        if !enabled() {
+            return;
+        }
+        if labels_written {
+            LABEL_WRITES.fetch_add(1, Ordering::Relaxed);
+        }
+        let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n != REPORT_FRAMES {
+            return;
+        }
+        let us = |stage: usize| NS[stage].load(Ordering::Relaxed) as f64 * 1e-3 / REPORT_FRAMES as f64;
+        let split: String = (0..STAGES)
+            .map(|stage| format!("{}={:.1}us", NAMES[stage], us(stage)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!(
+            "submit_breakdown n={n} {split} label_writes={}",
+            LABEL_WRITES.load(Ordering::Relaxed),
+        );
+    }
+}
+
 /// Choose the limiting axis exactly. A floating-point scale multiplied back
 /// by the canvas extent can put the viewport just outside a resized surface.
 /// The viewport, scissor and pointer all share these physical pixel edges.
@@ -499,6 +587,8 @@ impl Presenter {
         }
 
         // Allocate at most once per presented frame, even during a live resize.
+        let prof = submit_profile::enabled();
+        let resize_start = submit_profile::now(prof);
         let changed = (self.content.width(), self.content.height()) != size;
         if changed {
             self.content = Self::content_texture(&self.device, size);
@@ -515,9 +605,16 @@ impl Presenter {
                 self.height,
             );
         }
-        if self.overlay.update(&canvas.labels) {
+        submit_profile::stamp(prof, submit_profile::RESIZE, &resize_start);
+        let labels_start = submit_profile::now(prof);
+        let labels_changed = self.overlay.update(&canvas.labels);
+        if labels_changed {
+            let upload_labels_start = submit_profile::now(prof);
             self.overlay.upload(&self.queue, &self.text_texture);
+            submit_profile::stamp(prof, submit_profile::UPLOAD, &upload_labels_start);
         }
+        submit_profile::stamp(prof, submit_profile::LABELS, &labels_start);
+        let content_start = submit_profile::now(prof);
         self.queue.write_texture(
             self.content.as_image_copy(),
             rgba,
@@ -532,6 +629,7 @@ impl Presenter {
                 depth_or_array_layers: 1,
             },
         );
+        submit_profile::stamp(prof, submit_profile::UPLOAD, &content_start);
         let upload = upload_start.elapsed();
 
         let acquire_start = Instant::now();
@@ -543,11 +641,15 @@ impl Presenter {
             });
         };
         let acquire = acquire_start.elapsed();
+        submit_profile::stamp_elapsed(prof, submit_profile::ACQUIRE, acquire);
 
         let submit_start = Instant::now();
+        let view_start = submit_profile::now(prof);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        submit_profile::stamp(prof, submit_profile::VIEW, &view_start);
+        let encode_start = submit_profile::now(prof);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -578,8 +680,19 @@ impl Presenter {
                 pass.draw(0..3, 0..1);
             }
         }
-        self.queue.submit(std::iter::once(encoder.finish()));
+        submit_profile::stamp(prof, submit_profile::ENCODE, &encode_start);
+        let finish_start = submit_profile::now(prof);
+        let commands = encoder.finish();
+        submit_profile::stamp(prof, submit_profile::FINISH, &finish_start);
+        let queue_start = submit_profile::now(prof);
+        self.queue.submit(std::iter::once(commands));
+        submit_profile::stamp(prof, submit_profile::SUBMIT, &queue_start);
+        let present_start = submit_profile::now(prof);
         frame.present();
+        if prof {
+            submit_profile::stamp(prof, submit_profile::PRESENT, &present_start);
+            submit_profile::maybe_report(labels_changed);
+        }
         let submit = submit_start.elapsed();
         Ok(PresentTiming {
             upload,
