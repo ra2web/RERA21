@@ -209,6 +209,8 @@ fn mounted_saved_game_rebuilds_and_continues_then_rejects_asset_drift() {
             direct: true,
             offscreen: true,
             frames: Some(8),
+            present_mode: Default::default(),
+            receipt: None,
             snapshot: None,
             script: None,
             setup: Setup {

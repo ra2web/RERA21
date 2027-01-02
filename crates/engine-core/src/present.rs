@@ -10,12 +10,107 @@ pub(crate) use sampling::composite;
 pub(crate) use web::composite_web;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{canvas::Canvas, menu::font::Overlay};
+use crate::{canvas::Canvas, config::PresentMode, menu::font::Overlay};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::Window;
+
+/// Metadata reported by the GPU surface after configuring presentation.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct SurfacePresentInfo {
+    pub backend: String,
+    pub adapter: String,
+    pub requested_mode: PresentMode,
+    pub actual_mode: PresentMode,
+    pub supported_modes: Vec<PresentMode>,
+}
+
+/// Sub-stage timings inside `Presenter::present`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct PresentTiming {
+    pub upload: Duration,
+    pub acquire: Duration,
+    pub submit: Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn to_wgpu_present_mode(mode: PresentMode) -> wgpu::PresentMode {
+    match mode {
+        PresentMode::AutoNoVsync => wgpu::PresentMode::AutoNoVsync,
+        PresentMode::AutoVsync => wgpu::PresentMode::AutoVsync,
+        PresentMode::Fifo => wgpu::PresentMode::Fifo,
+        PresentMode::FifoRelaxed => wgpu::PresentMode::FifoRelaxed,
+        PresentMode::Mailbox => wgpu::PresentMode::Mailbox,
+        PresentMode::Immediate => wgpu::PresentMode::Immediate,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn from_wgpu_present_mode(mode: wgpu::PresentMode) -> PresentMode {
+    match mode {
+        wgpu::PresentMode::AutoNoVsync => PresentMode::AutoNoVsync,
+        wgpu::PresentMode::AutoVsync => PresentMode::AutoVsync,
+        wgpu::PresentMode::Fifo => PresentMode::Fifo,
+        wgpu::PresentMode::FifoRelaxed => PresentMode::FifoRelaxed,
+        wgpu::PresentMode::Mailbox => PresentMode::Mailbox,
+        wgpu::PresentMode::Immediate => PresentMode::Immediate,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(crate) struct UnsupportedPresentMode {
+    pub requested: PresentMode,
+    pub supported: Vec<PresentMode>,
+    pub message: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn select_present_mode(
+    requested: PresentMode,
+    supported: &[wgpu::PresentMode],
+) -> Result<(wgpu::PresentMode, PresentMode), UnsupportedPresentMode> {
+    let supported_modes: Vec<PresentMode> = supported
+        .iter()
+        .copied()
+        .map(from_wgpu_present_mode)
+        .collect();
+    let supported_names: Vec<&'static str> = supported_modes.iter().map(|m| m.as_str()).collect();
+    let to_err = |msg: String| UnsupportedPresentMode {
+        requested,
+        supported: supported_modes.clone(),
+        message: msg,
+    };
+    match requested {
+        PresentMode::AutoVsync | PresentMode::AutoNoVsync => {
+            let actual = if supported.contains(&wgpu::PresentMode::Fifo) {
+                wgpu::PresentMode::Fifo
+            } else if let Some(&first) = supported.first() {
+                first
+            } else {
+                return Err(to_err("surface reports no supported present modes".into()));
+            };
+            Ok((actual, from_wgpu_present_mode(actual)))
+        }
+        explicit => {
+            let desired = to_wgpu_present_mode(explicit);
+            if !supported.contains(&desired) {
+                return Err(to_err(format!(
+                    "requested present mode '{}' is unsupported by surface (supported: [{}])",
+                    explicit.as_str(),
+                    supported_names.join(", ")
+                )));
+            }
+            Ok((desired, explicit))
+        }
+    }
+}
 
 /// Fixed content width in logical canvas pixels.
 pub const CONTENT_WIDTH: u32 = 1280;
@@ -76,6 +171,94 @@ fn fs(in: VOut) -> @location(0) vec4f {
 }
 "#;
 
+/// Optional isolation of the present sub-stages, enabled with
+/// `RERA21_SUBMIT_PROFILE=1`. Nanoseconds accumulate per stage and the mean
+/// split is printed once after 240 presented frames. Every hook is free
+/// while profiling is disabled.
+#[cfg(not(target_arch = "wasm32"))]
+mod submit_profile {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::LazyLock;
+    use std::time::{Duration, Instant};
+
+    pub(crate) const RESIZE: usize = 0;
+    pub(crate) const LABELS: usize = 1;
+    pub(crate) const UPLOAD: usize = 2;
+    pub(crate) const ACQUIRE: usize = 3;
+    pub(crate) const VIEW: usize = 4;
+    pub(crate) const ENCODE: usize = 5;
+    pub(crate) const FINISH: usize = 6;
+    pub(crate) const SUBMIT: usize = 7;
+    pub(crate) const PRESENT: usize = 8;
+    const STAGES: usize = 9;
+    const REPORT_FRAMES: u64 = 240;
+    const NAMES: [&str; STAGES] = [
+        "resize", "labels", "upload", "acquire", "view", "encode", "finish", "submit", "present",
+    ];
+
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("RERA21_SUBMIT_PROFILE").is_some());
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static LABEL_WRITES: AtomicU64 = AtomicU64::new(0);
+    static NS: [AtomicU64; STAGES] = {
+        #[allow(clippy::declare_interior_mutable_const)]
+        const ZERO: AtomicU64 = AtomicU64::new(0);
+        [ZERO; STAGES]
+    };
+
+    pub(crate) fn enabled() -> bool {
+        *ENABLED
+    }
+
+    pub(crate) fn record(stage: usize, elapsed: Duration) {
+        NS[stage].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Stage timer that stays `None` (and free) while profiling is disabled.
+    pub(crate) fn now(enabled: bool) -> Option<Instant> {
+        enabled.then(Instant::now)
+    }
+
+    /// Close a stage timer opened with [`now`](Self::now).
+    pub(crate) fn stamp(enabled: bool, stage: usize, start: &Option<Instant>) {
+        if enabled
+            && let Some(start) = start
+        {
+            record(stage, start.elapsed());
+        }
+    }
+
+    /// Record `elapsed` for `stage` while profiling is enabled.
+    pub(crate) fn stamp_elapsed(enabled: bool, stage: usize, elapsed: Duration) {
+        if enabled {
+            record(stage, elapsed);
+        }
+    }
+
+    /// Print the mean sub-stage split once, after `REPORT_FRAMES` frames.
+    pub(crate) fn maybe_report(labels_written: bool) {
+        if !enabled() {
+            return;
+        }
+        if labels_written {
+            LABEL_WRITES.fetch_add(1, Ordering::Relaxed);
+        }
+        let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n != REPORT_FRAMES {
+            return;
+        }
+        let us = |stage: usize| NS[stage].load(Ordering::Relaxed) as f64 * 1e-3 / REPORT_FRAMES as f64;
+        let split: String = (0..STAGES)
+            .map(|stage| format!("{}={:.1}us", NAMES[stage], us(stage)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!(
+            "submit_breakdown n={n} {split} label_writes={}",
+            LABEL_WRITES.load(Ordering::Relaxed),
+        );
+    }
+}
+
 /// Choose the limiting axis exactly. A floating-point scale multiplied back
 /// by the canvas extent can put the viewport just outside a resized surface.
 /// The viewport, scissor and pointer all share these physical pixel edges.
@@ -114,12 +297,19 @@ pub struct Presenter {
 #[cfg(not(target_arch = "wasm32"))]
 impl Presenter {
     /// Synchronously initialize a safe `'static` surface for `window`.
-    pub fn new(window: Arc<Window>) -> Result<Self, String> {
+    pub fn new(
+        window: Arc<Window>,
+        requested_present_mode: PresentMode,
+    ) -> Result<(Self, SurfacePresentInfo), String> {
         #[cfg(target_os = "ios")]
         let size = window.outer_size();
         #[cfg(not(target_os = "ios"))]
         let size = window.inner_size();
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            flags: wgpu::InstanceFlags::default()
+                | wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+            ..Default::default()
+        });
         let surface = instance
             .create_surface(window)
             .map_err(|e| format!("create surface: {e}"))?;
@@ -158,6 +348,33 @@ impl Presenter {
             .or_else(|| caps.alpha_modes.first().copied())
             .unwrap_or(wgpu::CompositeAlphaMode::Auto);
 
+        let (present_mode, actual_mode) = select_present_mode(
+            requested_present_mode,
+            &caps.present_modes,
+        )
+        .map_err(|err| {
+            serde_json::json!({
+                "requested_present_mode": err.requested.as_str(),
+                "actual_present_mode": "unsupported",
+                "supported_present_modes": err.supported.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
+                "error": err.message,
+            })
+            .to_string()
+        })?;
+        let supported_modes: Vec<PresentMode> = caps
+            .present_modes
+            .iter()
+            .copied()
+            .map(from_wgpu_present_mode)
+            .collect();
+        let info = SurfacePresentInfo {
+            backend: format!("{:?}", adapter.get_info().backend),
+            adapter: adapter.get_info().name,
+            requested_mode: requested_present_mode,
+            actual_mode,
+            supported_modes,
+        };
+
         let width = size.width.max(1);
         let height = size.height.max(1);
         let config = wgpu::SurfaceConfiguration {
@@ -165,9 +382,7 @@ impl Presenter {
             format,
             width,
             height,
-            // Keep drawable acquisition from blocking the game clock for a
-            // full refresh. Fall back to synchronized presentation if needed.
-            present_mode: wgpu::PresentMode::AutoNoVsync,
+            present_mode,
             desired_maximum_frame_latency: 1,
             alpha_mode,
             view_formats: vec![],
@@ -253,21 +468,24 @@ impl Presenter {
         });
         let (overlay, text_texture, bind_group) =
             Self::layers(&device, &bind_layout, &sampler, &content, width, height);
-        Ok(Self {
-            surface,
-            device,
-            queue,
-            config,
-            pipeline,
-            bind_group,
-            content,
-            sampler,
-            layout: bind_layout,
-            text_texture,
-            overlay,
-            width: size.width,
-            height: size.height,
-        })
+        Ok((
+            Self {
+                surface,
+                device,
+                queue,
+                config,
+                pipeline,
+                bind_group,
+                content,
+                sampler,
+                layout: bind_layout,
+                text_texture,
+                overlay,
+                width: size.width,
+                height: size.height,
+            },
+            info,
+        ))
     }
 
     fn content_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::Texture {
@@ -352,7 +570,8 @@ impl Presenter {
     }
 
     /// Upload an RGBA8 frame and present it letterboxed.
-    pub fn present(&mut self, canvas: &Canvas) -> Result<(), String> {
+    pub fn present(&mut self, canvas: &Canvas) -> Result<PresentTiming, String> {
+        let upload_start = Instant::now();
         let rgba = &canvas.pixels;
         let size = (canvas.w as u32, canvas.h as u32);
         let expected = canvas.w * canvas.h * 4;
@@ -364,10 +583,12 @@ impl Presenter {
             ));
         }
         if self.width == 0 || self.height == 0 {
-            return Ok(());
+            return Ok(PresentTiming::default());
         }
 
         // Allocate at most once per presented frame, even during a live resize.
+        let prof = submit_profile::enabled();
+        let resize_start = submit_profile::now(prof);
         let changed = (self.content.width(), self.content.height()) != size;
         if changed {
             self.content = Self::content_texture(&self.device, size);
@@ -384,9 +605,16 @@ impl Presenter {
                 self.height,
             );
         }
-        if self.overlay.update(&canvas.labels) {
+        submit_profile::stamp(prof, submit_profile::RESIZE, &resize_start);
+        let labels_start = submit_profile::now(prof);
+        let labels_changed = self.overlay.update(&canvas.labels);
+        if labels_changed {
+            let upload_labels_start = submit_profile::now(prof);
             self.overlay.upload(&self.queue, &self.text_texture);
+            submit_profile::stamp(prof, submit_profile::UPLOAD, &upload_labels_start);
         }
+        submit_profile::stamp(prof, submit_profile::LABELS, &labels_start);
+        let content_start = submit_profile::now(prof);
         self.queue.write_texture(
             self.content.as_image_copy(),
             rgba,
@@ -401,13 +629,27 @@ impl Presenter {
                 depth_or_array_layers: 1,
             },
         );
+        submit_profile::stamp(prof, submit_profile::UPLOAD, &content_start);
+        let upload = upload_start.elapsed();
 
+        let acquire_start = Instant::now();
         let Some(frame) = self.acquire()? else {
-            return Ok(());
+            return Ok(PresentTiming {
+                upload,
+                acquire: acquire_start.elapsed(),
+                submit: Duration::ZERO,
+            });
         };
+        let acquire = acquire_start.elapsed();
+        submit_profile::stamp_elapsed(prof, submit_profile::ACQUIRE, acquire);
+
+        let submit_start = Instant::now();
+        let view_start = submit_profile::now(prof);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        submit_profile::stamp(prof, submit_profile::VIEW, &view_start);
+        let encode_start = submit_profile::now(prof);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -438,9 +680,25 @@ impl Presenter {
                 pass.draw(0..3, 0..1);
             }
         }
-        self.queue.submit(std::iter::once(encoder.finish()));
+        submit_profile::stamp(prof, submit_profile::ENCODE, &encode_start);
+        let finish_start = submit_profile::now(prof);
+        let commands = encoder.finish();
+        submit_profile::stamp(prof, submit_profile::FINISH, &finish_start);
+        let queue_start = submit_profile::now(prof);
+        self.queue.submit(std::iter::once(commands));
+        submit_profile::stamp(prof, submit_profile::SUBMIT, &queue_start);
+        let present_start = submit_profile::now(prof);
         frame.present();
-        Ok(())
+        if prof {
+            submit_profile::stamp(prof, submit_profile::PRESENT, &present_start);
+            submit_profile::maybe_report(labels_changed);
+        }
+        let submit = submit_start.elapsed();
+        Ok(PresentTiming {
+            upload,
+            acquire,
+            submit,
+        })
     }
 
     fn reconfigure(&mut self) {
@@ -546,5 +804,30 @@ mod tests {
     fn logical_rejects_empty_surface() {
         assert_eq!(logical(0, CONTENT_HEIGHT, 1.0, 1.0), None);
         assert_eq!(logical(CONTENT_WIDTH, 0, 1.0, 1.0), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn select_present_mode_returns_unsupported_without_fallback() {
+        use crate::config::PresentMode;
+        use wgpu::PresentMode as WgpuMode;
+
+        let (cfg, actual) =
+            super::select_present_mode(PresentMode::Mailbox, &[WgpuMode::Fifo, WgpuMode::Mailbox])
+                .expect("mailbox supported");
+        assert_eq!(cfg, WgpuMode::Mailbox);
+        assert_eq!(actual, PresentMode::Mailbox);
+
+        let err = super::select_present_mode(PresentMode::Immediate, &[WgpuMode::Fifo])
+            .expect_err("immediate must be rejected when unsupported");
+        assert_eq!(err.requested, PresentMode::Immediate);
+        assert_eq!(err.supported, vec![PresentMode::Fifo]);
+        assert!(err.message.contains("unsupported"));
+
+        let (cfg, actual) =
+            super::select_present_mode(PresentMode::AutoNoVsync, &[WgpuMode::Mailbox])
+                .expect("auto falls back to first supported");
+        assert_eq!(cfg, WgpuMode::Mailbox);
+        assert_eq!(actual, PresentMode::Mailbox);
     }
 }

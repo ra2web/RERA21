@@ -23,10 +23,10 @@ use winit::window::{Window, WindowId};
 
 use crate::canvas::Canvas;
 use crate::commands::Chord;
-use crate::config::Config;
+use crate::config::{Config, PresentMode};
 use crate::game::{Game, INPUT_SLICE};
 use crate::menu::font::Overlay;
-use crate::present::{CONTENT_HEIGHT, CONTENT_WIDTH, Presenter, logical};
+use crate::present::{CONTENT_HEIGHT, CONTENT_WIDTH, Presenter, SurfacePresentInfo, logical};
 
 #[cfg(target_os = "macos")]
 mod mac_mouse;
@@ -43,6 +43,8 @@ pub fn run(
     #[cfg(not(target_os = "ios"))]
     let _ = on_window_ready;
     let frames_limit = cfg.frames;
+    let requested_present_mode = cfg.present_mode;
+    let receipt_path = cfg.receipt.clone();
     let snapshot = cfg.snapshot.clone();
     let script = match &cfg.script {
         Some(path) => load_script(path)?,
@@ -86,6 +88,11 @@ pub fn run(
         script,
         script_index: 0,
         frames_limit,
+        requested_present_mode,
+        surface_present: None,
+        unsupported_present_mode: None,
+        refresh_mhz: None,
+        receipt_path,
         snapshot,
         capture_frames,
         effect_captures: Vec::new(),
@@ -95,8 +102,33 @@ pub fn run(
         sim_ms: Vec::new(),
         draw_ms: Vec::new(),
         present_ms: Vec::new(),
+        present_upload_ms: Vec::new(),
+        present_acquire_ms: Vec::new(),
+        present_submit_ms: Vec::new(),
         event_gap_ms: Vec::new(),
+        gap_pre_wait_ms: Vec::new(),
+        gap_wait_ms: Vec::new(),
+        gap_dispatch_ms: Vec::new(),
+        gap_redraw_ms: Vec::new(),
+        gap_prewait_poll_ms: Vec::new(),
+        gap_prewait_sleep_ms: Vec::new(),
+        gap_wait_timer_ms: Vec::new(),
+        gap_wait_cb_ms: Vec::new(),
+        gap_wait_os_ms: Vec::new(),
+        control_flow_poll_count: 0,
+        control_flow_wait_until_count: 0,
+        wait_until_ms: Vec::new(),
+        about_to_wait_spins: 0,
+        about_to_wait_draws: 0,
+        about_to_wait_early_wakes: 0,
+        frame_callback_redraws: 0,
+        frame_callback_requested_this_gap: false,
         work_ended: None,
+        work_end_control_flow: None,
+        last_pre_wait_elapsed: Duration::ZERO,
+        last_work_to_atw_elapsed: Duration::ZERO,
+        last_work_to_atw_spins: 0,
+        last_redraw_request: None,
         move_submit_ms: Vec::new(),
         last_frame: Instant::now(),
         next_paint: Instant::now(),
@@ -159,6 +191,9 @@ pub fn run(
     }
 
     if let Some(err) = app.fatal {
+        if let Some(receipt) = app.unsupported_present_mode {
+            return Err(receipt.to_string());
+        }
         return Err(err);
     }
     Ok(())
@@ -228,6 +263,11 @@ struct App {
     script: Vec<ScriptEvent>,
     script_index: usize,
     frames_limit: Option<u32>,
+    requested_present_mode: PresentMode,
+    surface_present: Option<SurfacePresentInfo>,
+    unsupported_present_mode: Option<serde_json::Value>,
+    refresh_mhz: Option<u32>,
+    receipt_path: Option<PathBuf>,
     snapshot: Option<PathBuf>,
     /// Zero-based frames to PNG after present; empty when capture is inactive.
     capture_frames: HashSet<u32>,
@@ -240,8 +280,33 @@ struct App {
     sim_ms: Vec<f64>,
     draw_ms: Vec<f64>,
     present_ms: Vec<f64>,
+    present_upload_ms: Vec<f64>,
+    present_acquire_ms: Vec<f64>,
+    present_submit_ms: Vec<f64>,
     event_gap_ms: Vec<f64>,
+    gap_pre_wait_ms: Vec<f64>,
+    gap_wait_ms: Vec<f64>,
+    gap_dispatch_ms: Vec<f64>,
+    gap_redraw_ms: Vec<f64>,
+    gap_prewait_poll_ms: Vec<f64>,
+    gap_prewait_sleep_ms: Vec<f64>,
+    gap_wait_timer_ms: Vec<f64>,
+    gap_wait_cb_ms: Vec<f64>,
+    gap_wait_os_ms: Vec<f64>,
+    control_flow_poll_count: u64,
+    control_flow_wait_until_count: u64,
+    wait_until_ms: Vec<f64>,
+    about_to_wait_spins: u64,
+    about_to_wait_draws: u64,
+    about_to_wait_early_wakes: u64,
+    frame_callback_redraws: u64,
+    frame_callback_requested_this_gap: bool,
     work_ended: Option<Instant>,
+    work_end_control_flow: Option<ControlFlow>,
+    last_pre_wait_elapsed: Duration,
+    last_work_to_atw_elapsed: Duration,
+    last_work_to_atw_spins: u64,
+    last_redraw_request: Option<Instant>,
     move_submit_ms: Vec<f64>,
     last_frame: Instant,
     next_paint: Instant,
@@ -333,7 +398,122 @@ impl App {
         event_loop.exit();
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn refresh_refresh_rate_for(refresh_mhz: &mut Option<u32>, window: &Window) {
+        if let Some(mhz) = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+            .or_else(|| window.available_monitors().next())
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|&mhz| mhz > 0)
+        {
+            *refresh_mhz = Some(mhz);
+        }
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn refresh_refresh_rate_for(&mut self, _window: &Window) {}
+
+    fn refresh_refresh_rate(&mut self) {
+        if let Some(window) = self.window.as_ref() {
+            Self::refresh_refresh_rate_for(&mut self.refresh_mhz, window);
+        }
+    }
+
+    fn write_receipt(&self, receipt: &serde_json::Value) {
+        let Some(path) = &self.receipt_path else {
+            return;
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            eprintln!("receipt mkdir: {err}");
+            return;
+        }
+        match serde_json::to_string_pretty(receipt) {
+            Ok(mut text) => {
+                text.push('\n');
+                if let Err(err) = fs::write(path, text) {
+                    eprintln!("receipt write: {err}");
+                }
+            }
+            Err(err) => eprintln!("receipt serialize: {err}"),
+        }
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: String) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&err)
+            && parsed.get("actual_present_mode").and_then(|v| v.as_str()) == Some("unsupported")
+        {
+            let refresh_hz = self.refresh_mhz.map(|mhz| round3(f64::from(mhz) / 1000.0));
+            let requested_present_mode = parsed
+                .get("requested_present_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or(self.requested_present_mode.as_str())
+                .to_owned();
+            let supported_present_modes = parsed
+                .get("supported_present_modes")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([]));
+            let error_msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&err)
+                .to_owned();
+            let receipt = ProfileReceipt {
+                status: "unsupported",
+                error: Some(error_msg),
+                build_label: crate::BUILD_LABEL,
+                backend: None,
+                adapter: None,
+                refresh_rate_hz: refresh_hz,
+                refresh_rate_mhz: self.refresh_mhz,
+                requested_present_mode: requested_present_mode.clone(),
+                actual_present_mode: "unsupported".to_owned(),
+                supported_present_modes: supported_present_modes.clone(),
+                frames: 0,
+                resolution: format!("{}x{}", self.surface_w, self.surface_h),
+                resolution_w: self.surface_w,
+                resolution_h: self.surface_h,
+                elapsed_ms: 0.0,
+                tick: self.game.tick(),
+                fps: None,
+                p95_ms: None,
+                p99_ms: None,
+                over50: 0,
+                p95_sim_ms: None,
+                p95_draw_ms: None,
+                tail_p95_ms: None,
+                tail_p95_sim_ms: None,
+                tail_p95_draw_ms: None,
+                mean_submit_us: None,
+                p50_submit_us: None,
+                p95_submit_us: None,
+                p99_submit_us: None,
+                p95_present_ms: None,
+                tail_p95_present_ms: None,
+                mean_present_upload_ms: None,
+                p95_present_upload_ms: None,
+                mean_present_acquire_ms: None,
+                p95_present_acquire_ms: None,
+                mean_present_submit_ms: None,
+                p95_present_submit_ms: None,
+                p95_event_gap_ms: None,
+                tail_p95_event_gap_ms: None,
+                p50_event_gap_ms: None,
+                mean_event_gap_ms: None,
+                event_gap_breakdown: None,
+                event_loop: None,
+            };
+            let receipt_json = serde_json::to_value(&receipt).unwrap_or(serde_json::Value::Null);
+            println!(
+                "receipt status=unsupported refresh_rate_hz={} requested_present_mode={requested_present_mode} actual_present_mode=unsupported supported_present_modes={supported_present_modes} frames=0",
+                format_refresh_hz(self.refresh_mhz),
+            );
+            self.write_receipt(&receipt_json);
+            self.unsupported_present_mode = Some(receipt_json);
+        }
         self.fatal = Some(err);
         self.finished = true;
         self.exit_event_loop(event_loop);
@@ -344,6 +524,7 @@ impl App {
             return;
         }
         self.finished = true;
+        self.refresh_refresh_rate();
         if let Some(path) = self.snapshot.take()
             && let Err(err) = self.write_canvas(&path)
         {
@@ -375,32 +556,231 @@ impl App {
                 percentile_ms(&self.move_submit_ms, 0.99),
             );
         }
+        let elapsed_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        let fps = if elapsed_ms > 0.0 {
+            f64::from(self.presented) * 1000.0 / elapsed_ms
+        } else {
+            0.0
+        };
         let tail = self.frame_ms.len() * 3 / 4;
+        let present_tail = self.present_ms.len() * 3 / 4;
+        let gap_tail = self.event_gap_ms.len() * 3 / 4;
+        let p95_ms = percentile_ms(&self.frame_ms, 0.95);
+        let p95_sim_ms = percentile_ms(&self.sim_ms, 0.95);
+        let p95_draw_ms = percentile_ms(&self.draw_ms, 0.95);
+        let mean_submit_us = mean_us(&self.present_ms);
+        let p50_submit_us = percentile_us(&self.present_ms, 0.50);
+        let p95_submit_us = percentile_us(&self.present_ms, 0.95);
+        let p99_submit_us = percentile_us(&self.present_ms, 0.99);
+        let p95_present_ms = percentile_ms(&self.present_ms, 0.95);
+        let tail_p95_present_ms = percentile_ms(&self.present_ms[present_tail..], 0.95);
+        let p95_present_upload_ms = percentile_ms(&self.present_upload_ms, 0.95);
+        let p95_present_acquire_ms = percentile_ms(&self.present_acquire_ms, 0.95);
+        let p95_present_submit_ms = percentile_ms(&self.present_submit_ms, 0.95);
+        let mean_present_upload_ms = mean_ms(&self.present_upload_ms);
+        let mean_present_acquire_ms = mean_ms(&self.present_acquire_ms);
+        let mean_present_submit_ms = mean_ms(&self.present_submit_ms);
+        let p95_event_gap_ms = percentile_ms(&self.event_gap_ms, 0.95);
+        let tail_p95_event_gap_ms = percentile_ms(&self.event_gap_ms[gap_tail..], 0.95);
+        let p50_event_gap_ms = percentile_ms(&self.event_gap_ms, 0.50);
+        let mean_event_gap_ms = mean_ms(&self.event_gap_ms);
+        let mean_gap_pre_wait_ms = mean_ms(&self.gap_pre_wait_ms);
+        let mean_gap_wait_ms = mean_ms(&self.gap_wait_ms);
+        let mean_gap_dispatch_ms = mean_ms(&self.gap_dispatch_ms);
+        let mean_gap_redraw_ms = mean_ms(&self.gap_redraw_ms);
+        let mean_gap_prewait_poll_ms = mean_ms(&self.gap_prewait_poll_ms);
+        let mean_gap_prewait_sleep_ms = mean_ms(&self.gap_prewait_sleep_ms);
+        let mean_gap_wait_timer_ms = mean_ms(&self.gap_wait_timer_ms);
+        let mean_gap_wait_cb_ms = mean_ms(&self.gap_wait_cb_ms);
+        let mean_gap_wait_os_ms = mean_ms(&self.gap_wait_os_ms);
+        let p50_gap_pre_wait_ms = percentile_ms(&self.gap_pre_wait_ms, 0.50);
+        let p50_gap_wait_ms = percentile_ms(&self.gap_wait_ms, 0.50);
+        let p50_gap_dispatch_ms = percentile_ms(&self.gap_dispatch_ms, 0.50);
+        let p50_gap_redraw_ms = percentile_ms(&self.gap_redraw_ms, 0.50);
+        let p50_gap_prewait_poll_ms = percentile_ms(&self.gap_prewait_poll_ms, 0.50);
+        let p50_gap_prewait_sleep_ms = percentile_ms(&self.gap_prewait_sleep_ms, 0.50);
+        let p50_gap_wait_timer_ms = percentile_ms(&self.gap_wait_timer_ms, 0.50);
+        let p50_gap_wait_cb_ms = percentile_ms(&self.gap_wait_cb_ms, 0.50);
+        let p50_gap_wait_os_ms = percentile_ms(&self.gap_wait_os_ms, 0.50);
+        let p95_gap_pre_wait_ms = percentile_ms(&self.gap_pre_wait_ms, 0.95);
+        let p95_gap_wait_ms = percentile_ms(&self.gap_wait_ms, 0.95);
+        let p95_gap_dispatch_ms = percentile_ms(&self.gap_dispatch_ms, 0.95);
+        let p95_gap_redraw_ms = percentile_ms(&self.gap_redraw_ms, 0.95);
+        let p95_gap_prewait_poll_ms = percentile_ms(&self.gap_prewait_poll_ms, 0.95);
+        let p95_gap_prewait_sleep_ms = percentile_ms(&self.gap_prewait_sleep_ms, 0.95);
+        let p95_gap_wait_timer_ms = percentile_ms(&self.gap_wait_timer_ms, 0.95);
+        let p95_gap_wait_cb_ms = percentile_ms(&self.gap_wait_cb_ms, 0.95);
+        let p95_gap_wait_os_ms = percentile_ms(&self.gap_wait_os_ms, 0.95);
+
+        let refresh_hz = self.refresh_mhz.map(|mhz| f64::from(mhz) / 1000.0);
+        let requested_mode_str = self
+            .surface_present
+            .as_ref()
+            .map(|info| info.requested_mode.as_str())
+            .unwrap_or(self.requested_present_mode.as_str());
+        let actual_mode_str = self
+            .surface_present
+            .as_ref()
+            .map(|info| info.actual_mode.as_str())
+            .unwrap_or("unknown");
+        let supported_modes: Vec<&'static str> = self
+            .surface_present
+            .as_ref()
+            .map(|info| info.supported_modes.iter().map(|m| m.as_str()).collect())
+            .unwrap_or_default();
+        let backend = self
+            .surface_present
+            .as_ref()
+            .map(|info| info.backend.as_str())
+            .unwrap_or("unknown");
+        let adapter = self
+            .surface_present
+            .as_ref()
+            .map(|info| info.adapter.as_str())
+            .unwrap_or("unknown");
+
         println!(
-            "pacing p95_present_ms={:.3} p95_event_gap_ms={:.3} tail_p95_present_ms={:.3} tail_p95_event_gap_ms={:.3}",
-            percentile_ms(&self.present_ms, 0.95),
-            percentile_ms(&self.event_gap_ms, 0.95),
-            percentile_ms(&self.present_ms[tail..], 0.95),
-            percentile_ms(&self.event_gap_ms[tail..], 0.95),
+            "pacing p95_present_ms={p95_present_ms:.3} p95_event_gap_ms={p95_event_gap_ms:.3} \
+             tail_p95_present_ms={tail_p95_present_ms:.3} tail_p95_event_gap_ms={tail_p95_event_gap_ms:.3}"
         );
         println!(
-            "profile p95_sim_ms={:.3} p95_draw_ms={:.3} tail_p95_ms={:.3} tail_p95_sim_ms={:.3} tail_p95_draw_ms={:.3} p99_ms={:.3} over50={}",
-            percentile_ms(&self.sim_ms, 0.95),
-            percentile_ms(&self.draw_ms, 0.95),
+            "profile p95_sim_ms={p95_sim_ms:.3} p95_draw_ms={p95_draw_ms:.3} \
+             mean_submit_us={mean_submit_us:.3} p95_submit_us={p95_submit_us:.3} \
+             tail_p95_ms={:.3} tail_p95_sim_ms={:.3} tail_p95_draw_ms={:.3} p99_ms={:.3} over50={}",
             percentile_ms(&self.frame_ms[tail..], 0.95),
             percentile_ms(&self.sim_ms[tail..], 0.95),
             percentile_ms(&self.draw_ms[tail..], 0.95),
             percentile_ms(&self.frame_ms, 0.99),
-            self.frame_ms.iter().filter(|&&v| v > 50.0).count()
+            self.frame_ms.iter().filter(|&&v| v > 50.0).count(),
+        );
+        println!(
+            "present_mode refresh_rate_hz={} requested_present_mode={requested_mode_str} \
+             actual_present_mode={actual_mode_str} supported_present_modes=[{}] backend={backend} adapter={adapter:?}",
+            format_refresh_hz(self.refresh_mhz),
+            supported_modes.join(","),
+        );
+        println!(
+            "present_breakdown mean_upload_ms={mean_present_upload_ms:.3} p95_upload_ms={p95_present_upload_ms:.3} \
+             mean_acquire_ms={mean_present_acquire_ms:.3} p95_acquire_ms={p95_present_acquire_ms:.3} \
+             mean_submit_gpu_ms={mean_present_submit_ms:.3} p95_submit_gpu_ms={p95_present_submit_ms:.3}"
+        );
+        println!(
+            "event_gap_breakdown mean_gap_ms={mean_event_gap_ms:.3} p50_gap_ms={p50_event_gap_ms:.3} p95_gap_ms={p95_event_gap_ms:.3} \
+             mean_pre_wait_ms={mean_gap_pre_wait_ms:.3} mean_wait_ms={mean_gap_wait_ms:.3} \
+             mean_dispatch_ms={mean_gap_dispatch_ms:.3} mean_redraw_ms={mean_gap_redraw_ms:.3} \
+             mean_prewait_poll_ms={mean_gap_prewait_poll_ms:.3} mean_prewait_sleep_ms={mean_gap_prewait_sleep_ms:.3} \
+             mean_wait_timer_ms={mean_gap_wait_timer_ms:.3} mean_wait_cb_ms={mean_gap_wait_cb_ms:.3} mean_wait_os_ms={mean_gap_wait_os_ms:.3} \
+             p50_prewait_sleep_ms={p50_gap_prewait_sleep_ms:.3} p50_wait_cb_ms={p50_gap_wait_cb_ms:.3} p50_wait_os_ms={p50_gap_wait_os_ms:.3} \
+             p95_prewait_sleep_ms={p95_gap_prewait_sleep_ms:.3} p95_wait_cb_ms={p95_gap_wait_cb_ms:.3} p95_wait_os_ms={p95_gap_wait_os_ms:.3} \
+             atw_spins={} atw_draws={} atw_early_wakes={} frame_cb_redraws={} cf_poll={} cf_wait_until={}",
+            self.about_to_wait_spins,
+            self.about_to_wait_draws,
+            self.about_to_wait_early_wakes,
+            self.frame_callback_redraws,
+            self.control_flow_poll_count,
+            self.control_flow_wait_until_count,
         );
         print_run_report(
             self.presented,
             self.surface_w,
             self.surface_h,
-            self.started.elapsed().as_secs_f64() * 1000.0,
+            elapsed_ms,
             self.game.tick(),
             &self.frame_ms,
         );
+        println!(
+            "receipt status=ok refresh_rate_hz={} requested_present_mode={requested_mode_str} \
+             actual_present_mode={actual_mode_str} fps={fps:.3} p95_draw_ms={p95_draw_ms:.3} \
+             mean_submit_us={mean_submit_us:.3} p95_present_ms={p95_present_ms:.3} \
+             p95_event_gap_ms={p95_event_gap_ms:.3} p95_gap_prewait_sleep_ms={p95_gap_prewait_sleep_ms:.3} \
+             p95_gap_wait_cb_ms={p95_gap_wait_cb_ms:.3} p95_gap_wait_os_ms={p95_gap_wait_os_ms:.3}",
+            format_refresh_hz(self.refresh_mhz),
+        );
+        let receipt = ProfileReceipt {
+            status: "ok",
+            error: None,
+            build_label: crate::BUILD_LABEL,
+            backend: Some(backend.to_owned()),
+            adapter: Some(adapter.to_owned()),
+            refresh_rate_hz: refresh_hz.map(round3),
+            refresh_rate_mhz: self.refresh_mhz,
+            requested_present_mode: requested_mode_str.to_owned(),
+            actual_present_mode: actual_mode_str.to_owned(),
+            supported_present_modes: serde_json::json!(supported_modes),
+            frames: self.presented,
+            resolution: format!("{}x{}", self.surface_w, self.surface_h),
+            resolution_w: self.surface_w,
+            resolution_h: self.surface_h,
+            elapsed_ms: round3(elapsed_ms),
+            tick: self.game.tick(),
+            fps: Some(round3(fps)),
+            p95_ms: Some(round3(p95_ms)),
+            p99_ms: Some(round3(percentile_ms(&self.frame_ms, 0.99))),
+            over50: self.frame_ms.iter().filter(|&&v| v > 50.0).count(),
+            p95_sim_ms: Some(round3(p95_sim_ms)),
+            p95_draw_ms: Some(round3(p95_draw_ms)),
+            tail_p95_ms: Some(round3(percentile_ms(&self.frame_ms[tail..], 0.95))),
+            tail_p95_sim_ms: Some(round3(percentile_ms(&self.sim_ms[tail..], 0.95))),
+            tail_p95_draw_ms: Some(round3(percentile_ms(&self.draw_ms[tail..], 0.95))),
+            mean_submit_us: Some(round3(mean_submit_us)),
+            p50_submit_us: Some(round3(p50_submit_us)),
+            p95_submit_us: Some(round3(p95_submit_us)),
+            p99_submit_us: Some(round3(p99_submit_us)),
+            p95_present_ms: Some(round3(p95_present_ms)),
+            tail_p95_present_ms: Some(round3(tail_p95_present_ms)),
+            mean_present_upload_ms: Some(round3(mean_present_upload_ms)),
+            p95_present_upload_ms: Some(round3(p95_present_upload_ms)),
+            mean_present_acquire_ms: Some(round3(mean_present_acquire_ms)),
+            p95_present_acquire_ms: Some(round3(p95_present_acquire_ms)),
+            mean_present_submit_ms: Some(round3(mean_present_submit_ms)),
+            p95_present_submit_ms: Some(round3(p95_present_submit_ms)),
+            p95_event_gap_ms: Some(round3(p95_event_gap_ms)),
+            tail_p95_event_gap_ms: Some(round3(tail_p95_event_gap_ms)),
+            p50_event_gap_ms: Some(round3(p50_event_gap_ms)),
+            mean_event_gap_ms: Some(round3(mean_event_gap_ms)),
+            event_gap_breakdown: Some(EventGapBreakdownReceipt {
+                mean_pre_wait_ms: round3(mean_gap_pre_wait_ms),
+                mean_wait_ms: round3(mean_gap_wait_ms),
+                mean_dispatch_ms: round3(mean_gap_dispatch_ms),
+                mean_redraw_ms: round3(mean_gap_redraw_ms),
+                mean_prewait_poll_ms: round3(mean_gap_prewait_poll_ms),
+                mean_prewait_sleep_ms: round3(mean_gap_prewait_sleep_ms),
+                mean_wait_timer_ms: round3(mean_gap_wait_timer_ms),
+                mean_wait_cb_ms: round3(mean_gap_wait_cb_ms),
+                mean_wait_os_ms: round3(mean_gap_wait_os_ms),
+                p50_pre_wait_ms: round3(p50_gap_pre_wait_ms),
+                p50_wait_ms: round3(p50_gap_wait_ms),
+                p50_dispatch_ms: round3(p50_gap_dispatch_ms),
+                p50_redraw_ms: round3(p50_gap_redraw_ms),
+                p50_prewait_poll_ms: round3(p50_gap_prewait_poll_ms),
+                p50_prewait_sleep_ms: round3(p50_gap_prewait_sleep_ms),
+                p50_wait_timer_ms: round3(p50_gap_wait_timer_ms),
+                p50_wait_cb_ms: round3(p50_gap_wait_cb_ms),
+                p50_wait_os_ms: round3(p50_gap_wait_os_ms),
+                p95_pre_wait_ms: round3(p95_gap_pre_wait_ms),
+                p95_wait_ms: round3(p95_gap_wait_ms),
+                p95_dispatch_ms: round3(p95_gap_dispatch_ms),
+                p95_redraw_ms: round3(p95_gap_redraw_ms),
+                p95_prewait_poll_ms: round3(p95_gap_prewait_poll_ms),
+                p95_prewait_sleep_ms: round3(p95_gap_prewait_sleep_ms),
+                p95_wait_timer_ms: round3(p95_gap_wait_timer_ms),
+                p95_wait_cb_ms: round3(p95_gap_wait_cb_ms),
+                p95_wait_os_ms: round3(p95_gap_wait_os_ms),
+            }),
+            event_loop: Some(EventLoopReceipt {
+                about_to_wait_spins: self.about_to_wait_spins,
+                about_to_wait_draws: self.about_to_wait_draws,
+                about_to_wait_early_wakes: self.about_to_wait_early_wakes,
+                frame_callback_redraws: self.frame_callback_redraws,
+                control_flow_poll: self.control_flow_poll_count,
+                control_flow_wait_until: self.control_flow_wait_until_count,
+                mean_wait_until_ms: round3(mean_ms(&self.wait_until_ms)),
+                p95_wait_until_ms: round3(percentile_ms(&self.wait_until_ms, 0.95)),
+            }),
+        };
+        if let Ok(receipt_json) = serde_json::to_value(&receipt) {
+            self.write_receipt(&receipt_json);
+        }
     }
 
     fn measuring(&self) -> bool {
@@ -647,6 +1027,11 @@ impl App {
     /// about advancing a turn, publishing a frame or sleeping until a deadline.
     fn dispatch(&mut self, active: bool) -> (bool, ControlFlow) {
         let now = Instant::now();
+        if self.measuring() && self.work_ended.is_some() {
+            self.last_pre_wait_elapsed = self
+                .work_ended
+                .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        }
         if let Some(wake) = self.title.wake(now) {
             return wake;
         }
@@ -660,10 +1045,17 @@ impl App {
         let urgent = advance && self.game.order_needs_paint();
         let end = Instant::now();
         let flow = if urgent || wake <= end {
+            self.control_flow_poll_count += 1;
             ControlFlow::Poll
         } else {
             let playing = advance && self.game.running() && !self.game.free_running();
-            ControlFlow::WaitUntil(timer_wake(end, wake, playing))
+            let target = timer_wake(end, wake, playing);
+            self.control_flow_wait_until_count += 1;
+            if self.measuring() {
+                self.wait_until_ms
+                    .push(target.saturating_duration_since(end).as_secs_f64() * 1000.0);
+            }
+            ControlFlow::WaitUntil(target)
         };
         // A wake can straddle the next step. When the surface already has
         // this tick, poll the clock again before presenting a timed frame.
@@ -676,6 +1068,10 @@ impl App {
             self.shown_tick,
             self.game.tick(),
         );
+        if self.measuring() && self.work_ended.is_some() {
+            self.last_work_to_atw_elapsed += end.saturating_duration_since(now);
+            self.last_work_to_atw_spins += 1;
+        }
         (draw, flow)
     }
 
@@ -857,6 +1253,7 @@ impl App {
             return Ok(());
         }
         let canvas_size = self.canvas_size();
+        let mut present_timing = crate::present::PresentTiming::default();
         if let Some(overlay) = self.offscreen.as_mut() {
             if let Some((_, _, w, h)) =
                 crate::present::fit_for(self.surface_w, self.surface_h, canvas_size)
@@ -870,7 +1267,7 @@ impl App {
             }
             overlay.update(&self.canvas.labels);
         } else if let Some(presenter) = self.presenter.as_mut() {
-            presenter.present(&self.canvas)?;
+            present_timing = presenter.present(&self.canvas)?;
         } else {
             return Ok(());
         }
@@ -934,19 +1331,70 @@ impl App {
                     ms(end.duration_since(submit))
                 );
             }
-            // Measure only scripted runs. The gap includes event dispatch and
+            // Measure only framed runs. The gap includes event dispatch and
             // waiting for another redraw, excluding the previous frame's work.
             let gap = self.work_ended.map_or(0.0, |t| {
                 ms(now
                     .duration_since(t)
                     .saturating_sub(between_paints + between_views))
             });
+            let pre_wait_ms = if self.work_ended.is_some() {
+                ms(self.last_pre_wait_elapsed)
+            } else {
+                0.0
+            };
+            let wait_ms = if self.work_ended.is_some() {
+                ms(self.last_work_to_atw_elapsed)
+            } else {
+                0.0
+            };
+            let dispatch_ms = ms(input_done.duration_since(now));
+            let redraw_ms = ms(submit.duration_since(input_done));
+            let (prewait_poll_ms, prewait_sleep_ms, wait_timer_ms, wait_cb_ms, wait_os_ms) =
+                if self.work_ended.is_some() {
+                    match self.work_end_control_flow {
+                        Some(ControlFlow::Poll) => (pre_wait_ms + wait_ms, 0.0, 0.0, 0.0, 0.0),
+                        Some(ControlFlow::WaitUntil(target)) => {
+                            if self.frame_callback_requested_this_gap && now < target {
+                                // Woke before our WaitUntil deadline with an external redraw
+                                // (e.g. Wayland wl_surface.frame callback).
+                                (pre_wait_ms, 0.0, 0.0, wait_ms, 0.0)
+                            } else if self.last_work_to_atw_spins == 0
+                                && now.saturating_duration_since(target) > Duration::from_millis(2)
+                            {
+                                // Slept past our WaitUntil deadline inside OS event delivery.
+                                (pre_wait_ms, 0.0, wait_ms, 0.0, wait_ms)
+                            } else {
+                                let past_target = now.saturating_duration_since(target);
+                                let sleep_ms = wait_ms.min(ms(past_target));
+                                let os_ms = (wait_ms - sleep_ms).max(0.0);
+                                (pre_wait_ms, sleep_ms, sleep_ms, 0.0, os_ms)
+                            }
+                        }
+                        _ => (pre_wait_ms, 0.0, 0.0, 0.0, wait_ms),
+                    }
+                } else {
+                    (0.0, 0.0, 0.0, 0.0, 0.0)
+                };
             self.present_ms.push(ms(end.duration_since(submit)));
+            self.present_upload_ms.push(ms(present_timing.upload));
+            self.present_acquire_ms.push(ms(present_timing.acquire));
+            self.present_submit_ms.push(ms(present_timing.submit));
             self.event_gap_ms.push(gap);
+            self.gap_pre_wait_ms.push(pre_wait_ms);
+            self.gap_wait_ms.push(wait_ms);
+            self.gap_dispatch_ms.push(dispatch_ms);
+            self.gap_redraw_ms.push(redraw_ms);
+            self.gap_prewait_poll_ms.push(prewait_poll_ms);
+            self.gap_prewait_sleep_ms.push(prewait_sleep_ms);
+            self.gap_wait_timer_ms.push(wait_timer_ms);
+            self.gap_wait_cb_ms.push(wait_cb_ms);
+            self.gap_wait_os_ms.push(wait_os_ms);
             self.frame_ms.push(wall_ms);
             self.sim_ms.push(self.game.timing_ms.0);
             self.draw_ms.push(self.game.timing_ms.1);
             self.work_ended = Some(Instant::now());
+            self.frame_callback_requested_this_gap = false;
         }
         self.shown_tick = self.game.tick();
         self.presented = self.presented.saturating_add(1);
@@ -1650,20 +2098,25 @@ impl ApplicationHandler for App {
         let inner = window.inner_size();
         self.surface_w = inner.width;
         self.surface_h = inner.height;
+        Self::refresh_refresh_rate_for(&mut self.refresh_mhz, &window);
 
-        let presenter = match Presenter::new(Arc::clone(&window)) {
-            Ok(p) => p,
-            Err(err) => {
-                self.fail(event_loop, err);
-                return;
-            }
-        };
+        let (presenter, surface_present) =
+            match Presenter::new(Arc::clone(&window), self.requested_present_mode) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.window = Some(window);
+                    self.fail(event_loop, err);
+                    return;
+                }
+            };
+        self.window = Some(window);
 
+        self.surface_present = Some(surface_present);
         self.started = Instant::now();
         self.last_frame = Instant::now();
-        self.window = Some(window);
         self.presenter = Some(presenter);
         self.update_visibility();
+        self.refresh_refresh_rate();
 
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
@@ -1748,6 +2201,13 @@ impl ApplicationHandler for App {
             return;
         }
         let editing = self.game.text_input_area();
+        if self.measuring()
+            && self.work_ended.is_some()
+            && matches!(event, WindowEvent::RedrawRequested)
+        {
+            self.frame_callback_redraws += 1;
+            self.frame_callback_requested_this_gap = true;
+        }
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.game.discard_prepared_view();
         }
@@ -1828,6 +2288,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested
                 if self.visibility.drawable() && !self.visibility.suspended =>
             {
+                self.last_redraw_request = Some(Instant::now());
                 if let Some(window) = self.window.as_ref() {
                     window.pre_present_notify();
                 }
@@ -1930,7 +2391,19 @@ impl ApplicationHandler for App {
         }
 
         let (draw, flow) = self.dispatch(self.visibility.host_available());
+        if self.measuring() && self.work_ended.is_some() {
+            self.about_to_wait_spins += 1;
+            if let ControlFlow::WaitUntil(target) = flow
+                && Instant::now() + Duration::from_micros(200) < target
+            {
+                self.about_to_wait_early_wakes += 1;
+            }
+        }
         if draw {
+            if self.measuring() && self.work_ended.is_some() {
+                self.about_to_wait_draws += 1;
+                self.last_redraw_request = Some(Instant::now());
+            }
             if !self.visibility.drawable() {
                 // An occluded window may never receive RedrawRequested.
                 if let Err(err) = self.render_frame() {
@@ -1939,6 +2412,13 @@ impl ApplicationHandler for App {
                 }
             } else if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
+            }
+        }
+        if self.measuring() {
+            self.work_end_control_flow = Some(flow);
+            if matches!(flow, ControlFlow::WaitUntil(_)) {
+                self.last_work_to_atw_elapsed = Duration::ZERO;
+                self.last_work_to_atw_spins = 0;
             }
         }
         event_loop.set_control_flow(flow);
@@ -2285,6 +2765,128 @@ fn print_run_report(
 /// Inclusive-exclusive index range of samples feeding p95 (`0..n`, empty → `0..0`).
 fn p95_sample_range(sample_count: usize) -> (usize, usize) {
     (0, sample_count)
+}
+
+#[derive(serde::Serialize)]
+struct EventGapBreakdownReceipt {
+    mean_pre_wait_ms: f64,
+    mean_wait_ms: f64,
+    mean_dispatch_ms: f64,
+    mean_redraw_ms: f64,
+    mean_prewait_poll_ms: f64,
+    mean_prewait_sleep_ms: f64,
+    mean_wait_timer_ms: f64,
+    mean_wait_cb_ms: f64,
+    mean_wait_os_ms: f64,
+    p50_pre_wait_ms: f64,
+    p50_wait_ms: f64,
+    p50_dispatch_ms: f64,
+    p50_redraw_ms: f64,
+    p50_prewait_poll_ms: f64,
+    p50_prewait_sleep_ms: f64,
+    p50_wait_timer_ms: f64,
+    p50_wait_cb_ms: f64,
+    p50_wait_os_ms: f64,
+    p95_pre_wait_ms: f64,
+    p95_wait_ms: f64,
+    p95_dispatch_ms: f64,
+    p95_redraw_ms: f64,
+    p95_prewait_poll_ms: f64,
+    p95_prewait_sleep_ms: f64,
+    p95_wait_timer_ms: f64,
+    p95_wait_cb_ms: f64,
+    p95_wait_os_ms: f64,
+}
+
+#[derive(serde::Serialize)]
+struct EventLoopReceipt {
+    about_to_wait_spins: u64,
+    about_to_wait_draws: u64,
+    about_to_wait_early_wakes: u64,
+    frame_callback_redraws: u64,
+    control_flow_poll: u64,
+    control_flow_wait_until: u64,
+    mean_wait_until_ms: f64,
+    p95_wait_until_ms: f64,
+}
+
+#[derive(serde::Serialize)]
+struct ProfileReceipt {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    build_label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adapter: Option<String>,
+    refresh_rate_hz: Option<f64>,
+    refresh_rate_mhz: Option<u32>,
+    requested_present_mode: String,
+    actual_present_mode: String,
+    supported_present_modes: serde_json::Value,
+    frames: u32,
+    resolution: String,
+    resolution_w: u32,
+    resolution_h: u32,
+    elapsed_ms: f64,
+    tick: u32,
+    fps: Option<f64>,
+    p95_ms: Option<f64>,
+    p99_ms: Option<f64>,
+    over50: usize,
+    p95_sim_ms: Option<f64>,
+    p95_draw_ms: Option<f64>,
+    tail_p95_ms: Option<f64>,
+    tail_p95_sim_ms: Option<f64>,
+    tail_p95_draw_ms: Option<f64>,
+    mean_submit_us: Option<f64>,
+    p50_submit_us: Option<f64>,
+    p95_submit_us: Option<f64>,
+    p99_submit_us: Option<f64>,
+    p95_present_ms: Option<f64>,
+    tail_p95_present_ms: Option<f64>,
+    mean_present_upload_ms: Option<f64>,
+    p95_present_upload_ms: Option<f64>,
+    mean_present_acquire_ms: Option<f64>,
+    p95_present_acquire_ms: Option<f64>,
+    mean_present_submit_ms: Option<f64>,
+    p95_present_submit_ms: Option<f64>,
+    p95_event_gap_ms: Option<f64>,
+    tail_p95_event_gap_ms: Option<f64>,
+    p50_event_gap_ms: Option<f64>,
+    mean_event_gap_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_gap_breakdown: Option<EventGapBreakdownReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_loop: Option<EventLoopReceipt>,
+}
+
+fn format_refresh_hz(refresh_mhz: Option<u32>) -> String {
+    match refresh_mhz {
+        Some(mhz) if mhz > 0 => format!("{:.3}", f64::from(mhz) / 1000.0),
+        _ => "unknown".to_owned(),
+    }
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn mean_ms(samples: &[f64]) -> f64 {
+    if samples.is_empty() {
+        0.0
+    } else {
+        samples.iter().sum::<f64>() / samples.len() as f64
+    }
+}
+
+fn mean_us(samples_ms: &[f64]) -> f64 {
+    mean_ms(samples_ms) * 1000.0
+}
+
+fn percentile_us(samples_ms: &[f64], p: f64) -> f64 {
+    percentile_ms(samples_ms, p) * 1000.0
 }
 
 fn percentile_ms(samples: &[f64], p: f64) -> f64 {

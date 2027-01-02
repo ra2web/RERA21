@@ -961,6 +961,8 @@ fn interactive_skirmish_seed_restores_then_rearms_for_rematch() {
         direct: false,
         offscreen: false,
         frames: None,
+        present_mode: Default::default(),
+        receipt: None,
         snapshot: None,
         script: None,
         setup: Setup::default(),

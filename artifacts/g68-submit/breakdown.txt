@@ -1,0 +1,29 @@
+submit_breakdown lines (RERA21_SUBMIT_PROFILE=1, printed at frame 240)
+========================================================================
+
+600-frame run, fifo (receipts/ib0-fifo.json):
+submit_breakdown n=240 resize=11.6us labels=0.1us upload=182.9us acquire=19.4us view=2.0us encode=34.6us finish=0.3us submit=122.6us present=15.3us label_writes=2
+
+240-frame runs, one per present mode (receipts/FPROF-*.json):
+
+fifo (receipts/FPROF-fifo.json):
+submit_breakdown n=240 resize=13.8us labels=0.2us upload=197.3us acquire=21.1us view=2.5us encode=41.4us finish=0.4us submit=147.0us present=36.9us label_writes=2
+
+mailbox (receipts/FPROF-mailbox.json):
+submit_breakdown n=240 resize=16.6us labels=0.1us upload=186.8us acquire=19.4us view=2.1us encode=34.9us finish=0.3us submit=127.6us present=14.5us label_writes=2
+
+immediate (receipts/FPROF-immediate.json):
+submit_breakdown n=240 resize=16.9us labels=0.2us upload=186.2us acquire=20.2us view=2.1us encode=35.1us finish=0.3us submit=128.8us present=12.7us label_writes=2
+
+Notes
+-----
+* Stage sums exceed the receipt mean_submit_us by ~15-25us in these runs
+  because taking ~18 Instant::now() samples per frame adds overhead while
+  profiling is ENABLED; with profiling disabled the binary is semantically
+  identical to the baseline.
+* upload = label upload (when tiles changed) + queue.write_texture for the
+  1280x960 RGBA8 sRGB canvas (~4.7 MiB memcpy dominates).
+* submit = queue.submit (wgpu bookkeeping + vkQueueSubmit), which merges the
+  write_texture staging copies with the present pass into one submission.
+* acquire stays at 15-21us in every variant: backpressure is deferred to the
+  compositor frame callback (established in #501), so no fence wait moved.
