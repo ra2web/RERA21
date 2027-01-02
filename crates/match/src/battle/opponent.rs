@@ -63,10 +63,6 @@ const KIND_INFANTRY: u8 = 0;
 const KIND_VEHICLE: u8 = 1;
 const KIND_BUILDING: u8 = 2;
 
-const FACTORY_BUILDING: &str = "BuildingType";
-const FACTORY_INFANTRY: &str = "InfantryType";
-const FACTORY_UNIT: &str = "UnitType";
-
 /// Frames between full ownership / next-action planning (legacy unconfigured only).
 const PLAN_INTERVAL: u32 = 15;
 /// Configured skirmish: production choice cadence in battle logic ticks.
@@ -126,6 +122,7 @@ pub(super) struct Opponent {
     observed_types: Vec<[i32; 3]>,
     air_slots: Vec<u16>,
     owned: Vec<String>,
+    capacity: production::Capacity,
     build_plan: plan::BuildPlan,
     area: sites::BaseArea,
     /// A finished shipyard found no water within reach.
@@ -472,9 +469,8 @@ impl Opponent {
                 base.unwrap_or_default(),
                 self.grid_online(),
             );
-            let has_factory = self.has_factory(rules, FACTORY_BUILDING)
-                || self.has_factory(rules, FACTORY_INFANTRY)
-                || self.has_factory(rules, FACTORY_UNIT);
+            let has_factory =
+                self.capacity.building || self.capacity.infantry || self.capacity.vehicle;
             if self
                 .strategy
                 .advance_emergency(self.credits, live.battle.tick_count(), has_factory)
@@ -561,7 +557,7 @@ impl Opponent {
 
         // Configured skirmish: expand idle MCV before any build-chain work.
         // Gate on ConstructionYard, never substitute a generic BuildingType factory.
-        if b.skirmish_configured() && !self.has_construction_yard(rules) {
+        if b.skirmish_configured() && !self.capacity.yard {
             super::deploy::deploy_idle_ai(b, rules, meta, self.side);
             self.refresh(b, rules, meta);
             // The unfolded type can itself accept ore or gather resources.
@@ -759,6 +755,14 @@ impl Opponent {
         }
         self.owned.truncate(owned);
         self.owned.dedup_by(|a, b| eq_id(a, b));
+        // A plan can evaluate many products and team members against this
+        // exact sample. Preserve per-type counts even with multiple producers.
+        self.capacity = production::Capacity::default();
+        for id in &self.owned {
+            if let Some(t) = rules.get(id) {
+                self.capacity.observe(t, self.build_plan.count(t.index));
+            }
+        }
         self.expanding.truncate(expanding);
         self.expanding.dedup_by(|a, b| eq_id(a, b));
         self.faction = self.house_faction(rules, yard_faction);
@@ -767,21 +771,6 @@ impl Opponent {
 
     fn owns(&self, type_id: &str) -> bool {
         self.owned.iter().any(|id| eq_id(id, type_id))
-    }
-
-    fn has_factory(&self, rules: &Rules, need: &str) -> bool {
-        self.owned.iter().any(|id| {
-            rules
-                .get(id)
-                .is_some_and(|t| eq_id(&t.factory, need) && !t.water_bound)
-        })
-    }
-
-    /// Own living structure with Techno.construction_yard (not Factory=BuildingType alone).
-    fn has_construction_yard(&self, rules: &Rules) -> bool {
-        self.owned
-            .iter()
-            .any(|id| rules.get(id).is_some_and(|t| t.construction_yard))
     }
 
     fn can_start_wave_unit(&self, rules: &Rules, inf: &str, veh: &str) -> bool {
@@ -800,7 +789,7 @@ impl Opponent {
             return None;
         }
         let slot = product_primary_slot(rules, techno)?;
-        let factories = self.factory_count(rules, slot);
+        let factories = self.factory_count(slot);
         (factories != 0
             && self.prerequisites_met(rules, techno)
             && rules.meets_stolen_tech(techno, self.stolen_mask))
@@ -917,7 +906,7 @@ impl Opponent {
                 }
                 self.triggers
                     .accept_delivery(&finished.type_id, harvester, id);
-                self.note_production_exit(live.battle, rules, false);
+                self.note_production_exit(live.battle, false);
             }
             Err("cannot_place" | super::factory::EXIT_BUSY) => {
                 // A passing obstacle. The product waits before the next attempt.
@@ -983,7 +972,7 @@ impl Opponent {
                 self.fill_slot(true);
                 self.job = None;
                 self.low_power_skip = false;
-                self.note_production_exit(live.battle, rules, true);
+                self.note_production_exit(live.battle, true);
                 self.refresh(live.battle, rules, live.meta);
             } else if rules.ai_plan.is_some() {
                 self.give_up_site(true);
@@ -1034,7 +1023,7 @@ impl Opponent {
         self.job = None;
         self.low_power_skip = false;
         self.note_free_unit(live, id);
-        self.note_production_exit(live.battle, rules, true);
+        self.note_production_exit(live.battle, true);
 
         // Keep power / ownership current for the same frame's follow-up plan gates.
         self.refresh(live.battle, rules, live.meta);
@@ -1234,11 +1223,9 @@ impl Opponent {
         self.credits = self.credits.saturating_add(bonus);
     }
 
-    fn note_production_exit(&mut self, b: &mut Battle, rules: &Rules, building_exit: bool) {
+    fn note_production_exit(&mut self, b: &mut Battle, building_exit: bool) {
         let has_power = self.grid_online();
-        let has_pair = self.has_factory(rules, FACTORY_INFANTRY)
-            && self.has_factory(rules, FACTORY_UNIT)
-            && has_power;
+        let has_pair = self.capacity.infantry && self.capacity.vehicle && has_power;
         let roll_bit = self.strategy.production.prioritize_units()
             && self.credits < self.kit.credit_cutoff
             && has_pair
@@ -1260,7 +1247,7 @@ impl Opponent {
             refinery,
             miner,
             war,
-            has_war_factory: self.has_factory(rules, FACTORY_UNIT),
+            has_war_factory: self.capacity.vehicle,
         }
     }
 
@@ -1272,7 +1259,7 @@ impl Opponent {
             war,
             has_war_factory,
         } = economy;
-        let has_base = self.has_construction_yard(rules) || self.own_base_cell(b).is_some();
+        let has_base = self.capacity.yard || self.own_base_cell(b).is_some();
         can_make_money(EconomyResources {
             credits: self.credits,
             has_base,
@@ -1362,7 +1349,7 @@ impl Opponent {
         share: &StrategyShare,
     ) -> Option<DefenseChoice> {
         let plan = rules.ai_plan.as_ref()?;
-        if !self.has_factory(rules, FACTORY_BUILDING) {
+        if !self.capacity.building {
             return None;
         }
         let center = self.base_focus(b)?;

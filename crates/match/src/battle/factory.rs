@@ -600,8 +600,6 @@ impl Factory {
         let crowns = self.primary.crown;
         self.primary = scan.primary;
         self.primary.crown = crowns;
-        self.live_factories.clear();
-        self.live_factories.extend_from_slice(&scan.live_factories);
         self.primary.retain_live(&self.live_factories);
         self.rallies.retain_live(&self.live_factories);
         self.launch_ticks
@@ -652,8 +650,6 @@ impl Factory {
         let crowns = self.primary.crown;
         self.primary = scan.primary;
         self.primary.crown = crowns;
-        self.live_factories.clear();
-        self.live_factories.extend_from_slice(&scan.live_factories);
         self.primary.retain_live(&self.live_factories);
         self.rallies.retain_live(&self.live_factories);
         self.launch_ticks
@@ -861,6 +857,9 @@ impl Factory {
         mut delivered: impl FnMut(&Techno),
     ) {
         let rules = live.rules;
+        // Reuse the same ordered side rows across human factories and
+        // computer houses. A roster edit invalidates shifted row numbers.
+        live.battle.prepare_side_rows();
         // Idle frames still need power / ownership / credit gates (destroy, income, base).
         // Catalog rebuilds on owned_sig change; progressive T syncs on producer/power change.
         self.refresh(live.battle, rules, live.meta);
@@ -1459,8 +1458,8 @@ impl Factory {
         self.limit_watch.dedup();
 
         if !self.limit_watch.is_empty() {
-            for unit in b.units() {
-                if unit.side != b.human_side() || unit.hp <= 0 {
+            for (_, unit) in b.units_on_side(b.human_side()) {
+                if unit.hp <= 0 {
                     continue;
                 }
                 let Some(tid) = meta.get(&unit.id).and_then(|m| m.type_id.as_deref()) else {
@@ -1671,7 +1670,6 @@ struct WorldScan {
     owned_changed: bool,
     air_slots: usize,
     primary: PrimaryState,
-    live_factories: Vec<u32>,
 }
 
 impl Factory {
@@ -1689,7 +1687,7 @@ impl Factory {
         self.rated_power = 0;
         let mut producers = ProducerCounts::default();
         let mut primary = PrimaryState::default();
-        let mut live_factories = Vec::new();
+        self.live_factories.clear();
         let mut proc_alt = false;
         let mut air_capacity = 0usize;
         let mut roster = 0usize;
@@ -1698,8 +1696,8 @@ impl Factory {
             .head()
             .filter(|_| !air_queue.paused)
             .and_then(|job| rules.get(&job.type_id));
-        for (ui, unit) in b.units().iter().enumerate() {
-            if unit.side != b.human_side() || unit.hp <= 0 {
+        for (ui, unit) in b.units_on_side(b.human_side()) {
+            if unit.hp <= 0 {
                 continue;
             }
             let Some(info) = meta.get(&unit.id) else {
@@ -1759,7 +1757,7 @@ impl Factory {
             if let Some(slot) = producer_slot(techno) {
                 // Primary crowns any living producer, including under construction.
                 primary.note(slot, unit.id);
-                live_factories.push(unit.id);
+                self.live_factories.push(unit.id);
             }
             // Price modifiers belong to operational facilities. The house
             // already owns the foundation while its construction art plays.
@@ -1783,8 +1781,8 @@ impl Factory {
                 power.drain = power.drain.saturating_add(techno.power.saturating_neg());
             }
         }
-        live_factories.sort_unstable();
-        live_factories.dedup();
+        debug_assert!(self.live_factories.is_sorted());
+        self.live_factories.dedup();
         self.owned_idx_scratch.sort_unstable();
         self.owned_idx_scratch.dedup();
         // Exact index equality — not a collision-prone hash fingerprint.
@@ -1816,7 +1814,6 @@ impl Factory {
             owned_changed,
             air_slots,
             primary,
-            live_factories,
         }
     }
 }

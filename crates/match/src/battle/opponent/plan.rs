@@ -361,7 +361,7 @@ impl Opponent {
             }
             return self.expand_technology(rules);
         };
-        if !self.has_construction_yard(rules) {
+        if !self.capacity.yard {
             return false;
         }
         if !self.build_plan.generated {

@@ -140,12 +140,79 @@ struct OverlayTypes {
     rubble: Option<u16>,
 }
 
+/// After all INI layers have been resolved, a type keeps the same row for
+/// the entire session. The name index stores only row numbers. Editing a
+/// type through either access path therefore updates the same object.
+#[derive(Default, Debug)]
+struct TechnoCatalog {
+    rows: Box<[Techno]>,
+    keys: Box<[String]>,
+    slots: Box<[u16]>,
+}
+
+impl TechnoCatalog {
+    // The load limit leaves u16::MAX unused as a row number.
+    const EMPTY: u16 = u16::MAX;
+    const PROBES: usize = 8;
+
+    fn new(by_id: BTreeMap<String, Techno>, keys: Vec<String>) -> Self {
+        debug_assert!(keys.len() <= MAX_TECHNOS);
+        debug_assert!(by_id.keys().eq(&keys));
+        let size = (2 * keys.len()).next_power_of_two();
+        let mut slots = vec![Self::EMPTY; size];
+        for (i, key) in keys.iter().enumerate() {
+            for pos in Self::probes(key, size) {
+                if slots[pos] == Self::EMPTY {
+                    slots[pos] = i as u16;
+                    break;
+                }
+            }
+        }
+        Self {
+            rows: by_id.into_values().collect(),
+            keys: keys.into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
+        }
+    }
+
+    fn probes(name: &str, size: usize) -> impl Iterator<Item = usize> {
+        let hash = name.bytes().fold(0x811c9dc5u32, |h, b| {
+            (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x01000193)
+        });
+        (0..Self::PROBES).map(move |offset| (hash as usize).wrapping_add(offset) & (size - 1))
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        if self.slots.is_empty() || name.len() > MAX_NAME {
+            return None;
+        }
+        for pos in Self::probes(name, self.slots.len()) {
+            let slot = self.slots[pos];
+            if slot == Self::EMPTY {
+                return None;
+            }
+            let i = usize::from(slot);
+            if self.keys[i].eq_ignore_ascii_case(name) {
+                return Some(i);
+            }
+        }
+        // Bound work even when many authored ids collide. The complete
+        // sorted index remains available, including names omitted above.
+        self.keys
+            .binary_search_by(|key| {
+                key.bytes()
+                    .cmp(name.bytes().map(|b| b.to_ascii_lowercase()))
+            })
+            .ok()
+    }
+}
+
 /// Indexed techno types from Infantry / Vehicle / Aircraft / Building lists.
 #[derive(Debug)]
 pub struct Rules {
     pub(crate) powered_dim_256: u16,
-    /// Lowercased id → techno.
-    by_id: BTreeMap<String, Techno>,
+    catalog: TechnoCatalog,
     /// CombatDamage Overload*= tables (Mastermind).
     pub overload: Overload,
     pub(crate) controlled_animation: Option<String>,
@@ -189,8 +256,6 @@ pub struct Rules {
     pub build_rate: Option<BuildRate>,
     /// General.PrerequisiteProcAlternate comma vehicle names; empty → no PROC vehicle substitute.
     pub proc_alternate: Vec<String>,
-    /// Normalized keys in stable Techno.index order (BTreeMap iteration).
-    index_keys: Vec<String>,
     /// Candidate order follows the INI registries, independent of the lookup index.
     pub(crate) opening_types: Vec<u16>,
     /// Ground weapons-factory exit knobs keyed by Techno.index.
@@ -258,7 +323,7 @@ impl Default for Rules {
     fn default() -> Self {
         Self {
             powered_dim_256: 128,
-            by_id: BTreeMap::new(),
+            catalog: TechnoCatalog::default(),
             overload: Overload::default(),
             controlled_animation: None,
             queue_capacity: DEFAULT_QUEUE_CAPACITY,
@@ -284,7 +349,6 @@ impl Default for Rules {
             buildup_ticks: 0,
             build_rate: None,
             proc_alternate: Vec::new(),
-            index_keys: Vec::new(),
             opening_types: Vec::new(),
             factory_lanes: BTreeMap::new(),
             roof_levels: BTreeMap::new(),
@@ -579,7 +643,7 @@ impl Rules {
                 mp.super_weapons,
                 base_game,
             ),
-            by_id,
+            catalog: TechnoCatalog::new(by_id, index_keys),
             powered_dim_256: (lookup
                 .value("AudioVisual", "DeactivateDimPowered")
                 .and_then(parse_number)
@@ -619,7 +683,6 @@ impl Rules {
             buildup_ticks: general.buildup_ticks,
             build_rate: BuildRate::new(&lookup),
             proc_alternate: general.proc_alternate.clone(),
-            index_keys,
             opening_types,
             factory_lanes: factory_tables.lanes,
             roof_levels: factory_tables.roof_levels,
@@ -667,7 +730,7 @@ impl Rules {
 
     /// Case-insensitive techno lookup by type id.
     pub fn get(&self, id: &str) -> Option<&Techno> {
-        map_get_normalized(&self.by_id, id)
+        self.catalog.rows.get(self.catalog.find(id)?)
     }
 
     /// Resolve body timing against the final catalog before spawning any units.
@@ -676,9 +739,10 @@ impl Rules {
         timings: &BTreeMap<String, InfantryDeployTiming>,
     ) {
         for (id, timing) in timings {
-            let Some(techno) = map_get_normalized_mut(&mut self.by_id, id) else {
+            let Some(i) = self.catalog.find(id) else {
                 continue;
             };
+            let techno = &mut self.catalog.rows[i];
             if let Some(deploy) = techno.infantry_deploy.as_mut() {
                 deploy.deploy_frames = timing.deploy;
                 deploy.pack_frames = timing.undeploy;
@@ -694,20 +758,24 @@ impl Rules {
 
     /// Techno at stable `Techno.index` (Rules build order by lowercased id).
     pub fn get_by_index(&self, index: u16) -> Option<&Techno> {
-        self.by_id.get(self.key_by_index(index)?)
+        self.catalog.rows.get(usize::from(index))
     }
 
     pub(crate) fn key_by_index(&self, index: u16) -> Option<&str> {
-        self.index_keys.get(usize::from(index)).map(String::as_str)
+        self.catalog
+            .keys
+            .get(usize::from(index))
+            .map(String::as_str)
     }
 
     /// Session TechLevel write for an existing indexed techno (action 106).
     /// Unknown ids are ignored and never invented. Returns true only when the
     /// stored level actually changes.
     pub fn set_object_tech_level(&mut self, id: &str, level: i32) -> bool {
-        let Some(techno) = map_get_normalized_mut(&mut self.by_id, id) else {
+        let Some(i) = self.catalog.find(id) else {
             return false;
         };
+        let techno = &mut self.catalog.rows[i];
         if techno.tech_level == level {
             return false;
         }
@@ -732,7 +800,7 @@ impl Rules {
 
     /// Stable iteration over indexed technos (sorted by lowercased id).
     pub fn iter(&self) -> impl Iterator<Item = &Techno> {
-        self.by_id.values()
+        self.catalog.rows.iter()
     }
 
     pub(crate) fn refinery_apron(&self, index: u16) -> bool {
@@ -3985,27 +4053,6 @@ fn map_get_normalized<'a, V>(map: &'a BTreeMap<String, V>, name: &str) -> Option
         }
     }
     map.get::<str>(&normalize_key(name))
-}
-
-fn map_get_normalized_mut<'a, V>(
-    map: &'a mut BTreeMap<String, V>,
-    name: &str,
-) -> Option<&'a mut V> {
-    let trimmed = name.trim();
-    if trimmed.len() <= MAX_NAME && trimmed.is_ascii() {
-        if trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
-            return map.get_mut::<str>(trimmed);
-        }
-        let mut buf = [0u8; MAX_NAME];
-        let len = trimmed.len();
-        buf[..len].copy_from_slice(trimmed.as_bytes());
-        let lower = &mut buf[..len];
-        lower.make_ascii_lowercase();
-        if let Ok(key) = std::str::from_utf8(lower) {
-            return map.get_mut::<str>(key);
-        }
-    }
-    map.get_mut::<str>(&normalize_key(name))
 }
 
 pub(super) fn eq_key(a: &str, b: &str) -> bool {

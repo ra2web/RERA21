@@ -93,21 +93,12 @@ impl Well {
     }
 }
 
-/// Copy view returned from cache resolve (storage keeps a separate type key).
-#[derive(Clone, Copy, Debug)]
-struct ResolvedView {
-    bonus: TypeBonus,
-    mobile: MobileTraits,
-}
-
-#[derive(Clone, Debug)]
-struct ResolvedEntry {
-    bonus: TypeBonus,
-    mobile: MobileTraits,
-    /// Last sync/heal epoch that touched this cache row.
-    epoch: u32,
-    /// Lowercased type id used to build this row (same-id morph invalidates).
-    type_key: Option<Box<str>>,
+/// The roster is immutable until this block and its neighbours are committed.
+/// Only rows that change admission or grant a benefit need to be retained.
+#[derive(Default)]
+struct FacilityBlock {
+    changes: Vec<(usize, FacilityMarks)>,
+    providers: Vec<(usize, TypeBonus)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,15 +129,13 @@ pub(super) struct Facilities {
     facilities: HashMap<String, FacilityMarks>,
     /// One reused buffer per roster block, in roster order. The offsets are
     /// valid only until this binding pass commits.
-    admission_changes: Vec<Vec<(usize, FacilityMarks)>>,
+    blocks: Vec<FacilityBlock>,
     /// Lowercased type id → infiltrate resolution marks.
     infiltrate_targets: HashMap<String, InfiltrateTarget>,
     /// Lowercased vehicle / aircraft type id → organic / aircraft flags (parsed once).
     mobile: HashMap<String, MobileTraits>,
     /// Living cash wells by unit id (BTree for stable grant order).
     wells: BTreeMap<u32, Well>,
-    /// Cached bonus + mobile traits per unit id (avoids per-tick case folding).
-    resolved: BTreeMap<u32, ResolvedEntry>,
     /// Reused heal target buffer (cleared after each heal pass).
     heal_targets: Vec<(u32, i32)>,
     /// Reused carrier → cargo heads (one passenger pass per economy tick).
@@ -163,7 +152,7 @@ pub(super) struct Facilities {
     any_cash: bool,
     any_heal: bool,
     any_facility: bool,
-    /// Shared epoch for facility coverage, wells and cached unit types.
+    /// Membership epoch for active wells.
     sync_epoch: u32,
 }
 
@@ -172,11 +161,10 @@ impl Default for Facilities {
         Self {
             types: HashMap::new(),
             facilities: HashMap::new(),
-            admission_changes: Vec::new(),
+            blocks: Vec::new(),
             infiltrate_targets: HashMap::new(),
             mobile: HashMap::new(),
             wells: BTreeMap::new(),
-            resolved: BTreeMap::new(),
             heal_targets: Vec::new(),
             cargo_heads: HashMap::new(),
             spy: SpyGlobals::default(),
@@ -219,7 +207,10 @@ impl Facilities {
         if let Some(sections) = sections {
             fac.ingest(sections);
         }
-        fac.sync_wells(battle, meta);
+        if fac.any_cash || fac.any_heal {
+            fac.observe(battle, meta);
+            fac.sync_wells(battle);
+        }
         fac
     }
 
@@ -257,15 +248,16 @@ impl Facilities {
         income: &mut [u32; 256],
         mission: Option<&mut crate::mission::Mission>,
     ) {
-        // Always refresh facility Quarters from rules when any marks were parsed.
-        if self.any_facility {
-            self.sync_quarters(battle, meta);
+        // Observe the post-harvest roster once, after crew insertions and morphs.
+        if self.any_facility || self.any_cash || self.any_heal {
+            self.observe(battle, meta);
+            Self::commit_admission(battle, &mut self.blocks);
         }
 
         let tick = battle.tick_count();
         let oil = self.any_cash;
         let heal = self.heal_due(tick);
-        self.sync_wells(battle, meta);
+        self.sync_wells(battle);
         if oil {
             self.tick_wells(battle, income);
         }
@@ -500,26 +492,26 @@ impl Facilities {
     }
 
     fn lookup_facility(&self, type_id: &str) -> Option<FacilityMarks> {
-        Self::lookup_mark(&self.facilities, type_id)
+        Self::lookup_mark(&self.facilities, type_id).copied()
     }
 
-    fn lookup_mark<T: Copy>(table: &HashMap<String, T>, type_id: &str) -> Option<T> {
+    fn lookup_mark<'a, T>(table: &'a HashMap<String, T>, type_id: &str) -> Option<&'a T> {
         if table.is_empty() {
             return None;
         }
         // Metadata normally keeps the authored casing. This lookup is made
         // for every changing type in the active roster, every economy step.
         if !type_id.bytes().any(|b| b.is_ascii_uppercase()) {
-            return table.get(type_id).copied();
+            return table.get(type_id);
         }
         if type_id.len() > crate::rules::MAX_NAME {
-            return table.get(&type_id.to_ascii_lowercase()).copied();
+            return table.get(&type_id.to_ascii_lowercase());
         }
         let mut buf = [0; crate::rules::MAX_NAME];
         let key = &mut buf[..type_id.len()];
         key.copy_from_slice(type_id.as_bytes());
         key.make_ascii_lowercase();
-        table.get(std::str::from_utf8(key).ok()?).copied()
+        table.get(std::str::from_utf8(key).ok()?)
     }
 
     /// Merge rules facility marks into live sim Quarters (preserves shelter / claim).
@@ -527,26 +519,31 @@ impl Facilities {
         if !self.any_facility {
             return;
         }
-        let roster = &*battle;
+        self.observe(battle, meta);
+        Self::commit_admission(battle, &mut self.blocks);
+    }
+
+    fn observe(&mut self, battle: &Battle, meta: &HashMap<u32, UnitMeta>) {
         let types = &self.facilities;
-        super::parallel::for_each_chunk(
-            roster.units().len(),
-            &mut self.admission_changes,
-            |rows, changed| Self::observe_admission(roster, meta, types, rows, changed),
-        );
-        Self::commit_admission(battle, &mut self.admission_changes);
+        let bonuses = &self.types;
+        super::parallel::for_each_chunk(battle.units().len(), &mut self.blocks, |rows, block| {
+            Self::observe_admission(battle, meta, types, bonuses, rows, block)
+        });
     }
 
     /// Apply the observed changes in roster order, whichever block finished
-    /// first, and leave every buffer empty for the next pass.
-    fn commit_admission(battle: &mut Battle, changes: &mut [Vec<(usize, FacilityMarks)>]) {
+    /// first. Income providers remain queued for the following settlement.
+    fn commit_admission(battle: &mut Battle, blocks: &mut [FacilityBlock]) {
         debug_assert!(
-            changes.iter().flatten().is_sorted_by(|a, b| a.0 < b.0),
+            blocks
+                .iter()
+                .flat_map(|block| &block.changes)
+                .is_sorted_by(|a, b| a.0 < b.0),
             "admission blocks must follow the roster without overlap"
         );
         // Registering a cloning site appends to the production visit order.
         // Neither the unit list nor its indices change while binding marks.
-        for (i, marks) in changes.iter_mut().flat_map(|block| block.drain(..)) {
+        for (i, marks) in blocks.iter_mut().flat_map(|block| block.changes.drain(..)) {
             let mut q = battle.quarters_at(i).copied().unwrap_or_default();
             apply_marks_to_quarters(&mut q, marks);
             let id = battle.units()[i].id;
@@ -558,13 +555,15 @@ impl Facilities {
         battle: &Battle,
         meta: &HashMap<u32, UnitMeta>,
         types: &HashMap<String, FacilityMarks>,
+        bonuses: &HashMap<String, TypeBonus>,
         rows: std::ops::Range<usize>,
-        changed: &mut Vec<(usize, FacilityMarks)>,
+        block: &mut FacilityBlock,
     ) {
-        // Type and admission can both change on a reused id. Only adjacent
-        // lookups in this immutable pass may share a result.
-        changed.clear();
-        let mut last = None;
+        block.changes.clear();
+        block.providers.clear();
+        // A direct-mapped table borrows only from this immutable pass. Always
+        // compare full names, including when two authored names share a slot.
+        let mut recent = [None; 64];
         for i in rows {
             let unit = &battle.units()[i];
             if unit.hp <= 0 {
@@ -573,18 +572,27 @@ impl Facilities {
             let Some(tid) = meta.get(&unit.id).and_then(|m| m.type_id.as_deref()) else {
                 continue;
             };
-            let marks = match last {
-                Some((key, marks)) if key == tid => marks,
+            let hash = tid.bytes().fold(0u8, |h, c| h.rotate_left(3) ^ c);
+            let slot = usize::from(hash) % recent.len();
+            let entry = &mut recent[slot];
+            let (marks, bonus) = match *entry {
+                Some((name, marks, bonus)) if name == tid => (marks, bonus),
                 _ => {
                     let marks = Self::lookup_mark(types, tid);
-                    last = Some((tid, marks));
-                    marks
+                    let bonus = Self::lookup_mark(bonuses, tid);
+                    *entry = Some((tid, marks, bonus));
+                    (marks, bonus)
                 }
             };
             if let Some(marks) = marks
                 && battle.quarters_at(i).is_none_or(|q| !marks.bound_to(q))
             {
-                changed.push((i, marks));
+                block.changes.push((i, *marks));
+            }
+            if unit.kind == KIND_BASE
+                && let Some(bonus) = bonus
+            {
+                block.providers.push((i, *bonus));
             }
         }
     }
@@ -657,8 +665,8 @@ impl Facilities {
         if self.cargo_heads.is_empty() {
             return;
         }
-        for (ui, unit) in battle.units().iter().enumerate() {
-            if unit.hp <= 0 || unit.kind != KIND_BASE {
+        for (ui, unit) in battle.building_rows() {
+            if unit.hp <= 0 {
                 continue;
             }
             let Some(passengers) = self.cargo_heads.get(&unit.id).map(|heads| heads.total) else {
@@ -707,60 +715,6 @@ impl Facilities {
         inf || unt
     }
 
-    fn lookup_bonus(&self, type_id: &str) -> Option<TypeBonus> {
-        if self.types.is_empty() {
-            return None;
-        }
-        if let Some(b) = self.types.get(type_id) {
-            return Some(*b);
-        }
-        let key = type_id.to_ascii_lowercase();
-        self.types.get(&key).copied()
-    }
-
-    fn lookup_mobile(&self, type_id: &str) -> MobileTraits {
-        if self.mobile.is_empty() {
-            return MobileTraits::default();
-        }
-        if let Some(m) = self.mobile.get(type_id) {
-            return *m;
-        }
-        let key = type_id.to_ascii_lowercase();
-        self.mobile.get(&key).copied().unwrap_or_default()
-    }
-
-    fn resolve(&mut self, id: u32, type_id: Option<&str>) -> ResolvedView {
-        let epoch = self.sync_epoch;
-        // Same unit id may morph (deploy.rs keeps id, swaps type_id).
-        if let Some(entry) = self.resolved.get_mut(&id)
-            && type_keys_equal(entry.type_key.as_deref(), type_id)
-        {
-            entry.epoch = epoch;
-            return ResolvedView {
-                bonus: entry.bonus,
-                mobile: entry.mobile,
-            };
-        }
-        let bonus = type_id
-            .and_then(|tid| self.lookup_bonus(tid))
-            .unwrap_or_default();
-        let mobile = type_id
-            .map(|tid| self.lookup_mobile(tid))
-            .unwrap_or_default();
-        // Allocate lowercased key only on first insert / type change.
-        let type_key = type_id.map(|tid| Box::<str>::from(tid.to_ascii_lowercase()));
-        self.resolved.insert(
-            id,
-            ResolvedEntry {
-                bonus,
-                mobile,
-                epoch,
-                type_key,
-            },
-        );
-        ResolvedView { bonus, mobile }
-    }
-
     pub(super) fn healing_period(&self, side: u8, organic: bool) -> Option<u32> {
         let column = usize::from(!organic);
         if self.healing[usize::from(side)][column] == 0 {
@@ -774,7 +728,7 @@ impl Facilities {
     }
 
     /// Map ownership and readiness once for both healing and resource income.
-    fn sync_wells(&mut self, battle: &Battle, meta: &HashMap<u32, UnitMeta>) {
+    fn sync_wells(&mut self, battle: &Battle) {
         if !self.any_cash && !self.any_heal {
             return;
         }
@@ -782,24 +736,15 @@ impl Facilities {
             self.healing.fill([0; 2]);
             self.active_healing = false;
         }
-        let prune = self.any_cash || self.heal_due(battle.tick_count());
         let epoch = self.sync_epoch.wrapping_add(1);
         self.sync_epoch = epoch;
 
-        // Single roster pass: living buildings resolve + sync wells; non-buildings only
-        // bump cache epoch (no type compare / meta lookup) so retain drops the dead.
-        for (index, unit) in battle.units().iter().enumerate() {
-            if unit.hp <= 0 {
-                continue;
-            }
-            if unit.kind != KIND_BASE {
-                if prune && let Some(entry) = self.resolved.get_mut(&unit.id) {
-                    entry.epoch = epoch;
-                }
-                continue;
-            }
-            let tid = meta.get(&unit.id).and_then(|m| m.type_id.as_deref());
-            let bonus = self.resolve(unit.id, tid).bonus;
+        for (index, bonus) in self
+            .blocks
+            .iter_mut()
+            .flat_map(|block| block.providers.drain(..))
+        {
+            let unit = &battle.units()[index];
             if (bonus.infantry_gain > 0 || bonus.units_gain > 0)
                 && battle.is_combatant(unit.side)
                 && battle.buildup(unit.id).is_none()
@@ -839,9 +784,6 @@ impl Facilities {
             well.rules = rules;
         }
         self.wells.retain(|_, w| w.epoch == epoch);
-        if prune {
-            self.resolved.retain(|_, e| e.epoch == epoch);
-        }
     }
 
     fn tick_wells(&mut self, battle: &mut Battle, income: &mut [u32; 256]) {
@@ -900,7 +842,10 @@ impl Facilities {
                     .saturating_mul(i32::try_from(self.healing[si][0]).unwrap_or(i32::MAX)),
                 KIND_TANK => {
                     let tid = meta.get(&unit.id).and_then(|m| m.type_id.as_deref());
-                    let mobile = self.resolve(unit.id, tid).mobile;
+                    let mobile = tid
+                        .and_then(|name| Self::lookup_mark(&self.mobile, name))
+                        .copied()
+                        .unwrap_or_default();
                     // Aircraft types never receive house self-heal.
                     if mobile.aircraft {
                         0
@@ -932,20 +877,6 @@ impl Facilities {
             let _ = battle.heal_mobile(id, amount);
         }
         self.heal_targets.clear();
-    }
-}
-
-/// Cached key is lowercased; compare to raw type id without allocating.
-fn type_keys_equal(cached: Option<&str>, type_id: Option<&str>) -> bool {
-    match (cached, type_id) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.len() == b.len()
-                && a.bytes()
-                    .zip(b.bytes())
-                    .all(|(x, y)| x == y.to_ascii_lowercase())
-        }
-        _ => false,
     }
 }
 
@@ -1008,7 +939,7 @@ fn ingest_mobile_list(
 impl FacilityMarks {
     /// Compare only fields written by the facility rules. Weapon profiles,
     /// passengers and pending claims stay in the simulation.
-    fn bound_to(self, q: &Quarters) -> bool {
+    fn bound_to(&self, q: &Quarters) -> bool {
         self.repairable.is_none_or(|v| q.repairable == v)
             && q.too_big_to_fit_under_bridge == self.too_big_to_fit_under_bridge
             && q.spyable == self.spyable

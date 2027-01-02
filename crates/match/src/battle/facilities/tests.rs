@@ -1373,9 +1373,9 @@ fn resolve_invalidates_cache_when_type_id_morphs() {
     );
 }
 
-/// Without oil wells, heal ticks must drop resolved rows for vanished units.
+/// Heal-only economies must not retain traits for a vanished unit.
 #[test]
-fn heal_only_clears_resolved_when_unit_disappears() {
+fn heal_only_refreshes_mobile_traits_when_unit_disappears() {
     let sections = heal_only_sections();
     let units = vec![
         Unit {
@@ -1413,32 +1413,19 @@ fn heal_only_clears_resolved_when_unit_disappears() {
     assert!(!fac.any_cash, "fixture must exercise heal-only prune");
     b.tick();
     let _ = fac.tick(&mut b, &meta);
-    b.tick(); // due — caches FIX + ORCA rows
+    b.tick(); // due — aircraft is not eligible
     let _ = fac.tick(&mut b, &meta);
     assert_eq!(hp_of(&b, 4), 40, "aircraft excluded");
-    assert!(
-        fac.resolved.contains_key(&4),
-        "tank row cached on heal pass"
-    );
-
     b.scenario_destroy(&[4]);
     meta.remove(&4);
-    // tick 3 not due — no prune yet; tick 4 due drops the missing id.
-    b.tick();
-    let _ = fac.tick(&mut b, &meta);
-    assert!(
-        fac.resolved.contains_key(&4),
-        "stale row waits for heal-due prune"
-    );
-    b.tick(); // 4 due
-    let _ = fac.tick(&mut b, &meta);
-    assert!(
-        !fac.resolved.contains_key(&4),
-        "heal-only due tick must drop vanished unit cache"
-    );
-    assert!(fac.resolved.contains_key(&1), "living hospital row kept");
+    for _ in 0..2 {
+        b.tick();
+        let _ = fac.tick(&mut b, &meta);
+        assert_eq!(fac.healing_period(SIDE_PLAYER, false), Some(2));
+        assert!(fac.blocks.iter().all(|block| block.providers.is_empty()));
+    }
 
-    // Reuse max id 4 as ordinary tank; cleared cache must not keep aircraft flag.
+    // Reuse max id 4 as an ordinary tank, without the old aircraft flag.
     assert!(b.reinforce(Unit {
         id: 4,
         side: SIDE_PLAYER,
@@ -2050,9 +2037,11 @@ fn every_admission_partition_commits_in_roster_order() {
             },
         })
         .collect();
-    let fac = admission_rules();
+    let mut fac = admission_rules();
+    fac.ingest(&cash_sections("3", "10", "0"));
+    fac.types.insert("lab".into(), fac.types["oilx"]);
+    fac.types.insert("clinic".into(), fac.types["fix"]);
     // The same buffers serve every partition, so the block count also shrinks.
-    let mut changes = Vec::new();
     for cuts in 0u32..1 << (rows.len() - 1) {
         let mut blocks = Vec::new();
         let mut start = 0;
@@ -2062,7 +2051,7 @@ fn every_admission_partition_commits_in_roster_order() {
                 start = end;
             }
         }
-        changes.resize_with(blocks.len(), Vec::new);
+        fac.blocks.resize_with(blocks.len(), FacilityBlock::default);
 
         let mut meta = HashMap::new();
         for (i, name) in rows.iter().enumerate() {
@@ -2082,10 +2071,23 @@ fn every_admission_partition_commits_in_roster_order() {
             insert_meta(&mut meta, 80, name);
             bind_direct(&fac, &mut direct, &meta);
             // Later blocks may finish first.
-            for (rows, changed) in blocks.iter().cloned().zip(&mut changes).rev() {
-                Facilities::observe_admission(&split, &meta, &fac.facilities, rows, changed);
+            for (rows, changed) in blocks.iter().cloned().zip(&mut fac.blocks).rev() {
+                Facilities::observe_admission(
+                    &split,
+                    &meta,
+                    &fac.facilities,
+                    &fac.types,
+                    rows,
+                    changed,
+                );
             }
-            Facilities::commit_admission(&mut split, &mut changes);
+            Facilities::commit_admission(&mut split, &mut fac.blocks);
+            fac.sync_wells(&split);
+            let mut wells = expected.clone();
+            wells.sort_unstable();
+            assert!(fac.wells.keys().copied().eq(wells));
+            let clinics = if name == "Clinic" { 3 } else { 1 };
+            assert_eq!(fac.healing[usize::from(SIDE_PLAYER)], [0, clinics]);
             assert_eq!(cloning_order(&direct), expected);
             assert_eq!(cloning_order(&split), expected, "cuts {cuts:#b}");
             for i in 0..rows.len() {
@@ -2095,7 +2097,11 @@ fn every_admission_partition_commits_in_roster_order() {
                     "cuts {cuts:#b}, row {i}"
                 );
             }
-            assert!(changes.iter().all(Vec::is_empty));
+            assert!(
+                fac.blocks
+                    .iter()
+                    .all(|block| block.changes.is_empty() && block.providers.is_empty())
+            );
         }
     }
 }
@@ -2235,7 +2241,7 @@ fn split_admission_matches_direct_binding_and_cloning_order() {
                     "turn {turn}, row {i}"
                 );
             }
-            assert!(fac.admission_changes.iter().all(Vec::is_empty));
+            assert!(fac.blocks.iter().all(|block| block.changes.is_empty()));
         }
     }
 }

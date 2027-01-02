@@ -103,7 +103,7 @@ impl Opponent {
         }
         self.detect_building_losses(b, meta);
         let losses = self.triggers.update_rosters(b, self.side);
-        if self.triggers.stranded() && self.factory_count(rules, P_SHIP) == 0 {
+        if self.triggers.stranded() && self.factory_count(P_SHIP) == 0 {
             self.triggers.record_outcome(false);
             self.refresh_recruit_needs();
         } else if losses {
@@ -135,10 +135,10 @@ impl Opponent {
         if !self.triggers.due(tick) {
             return;
         }
-        let infantry = self.factory_count(rules, P_INFANTRY) != 0;
-        let land = self.factory_count(rules, P_WAR) != 0;
-        let water = self.factory_count(rules, P_SHIP) != 0;
-        let air = self.factory_count(rules, P_AIR) != 0;
+        let infantry = self.factory_count(P_INFANTRY) != 0;
+        let land = self.factory_count(P_WAR) != 0;
+        let water = self.factory_count(P_SHIP) != 0;
+        let air = self.factory_count(P_AIR) != 0;
         let crossing = self.crossing(b, rules, water, enemy);
         self.air_slots.clear();
         if air {

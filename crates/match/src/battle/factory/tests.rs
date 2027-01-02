@@ -5439,6 +5439,54 @@ fn proc_alt_and_second_yard_same_refresh_syncs_ticks() {
 }
 
 #[test]
+fn indexed_factory_visits_match_full_scans_across_same_tick_edits() {
+    let mut input = allied_rules_sections();
+    input
+        .get_mut("GAPILE")
+        .unwrap()
+        .push(("BuildLimit".into(), "2".into()));
+    let rules = Rules::new(&input);
+    let trace = |indexed: bool| {
+        let (mut b, mut meta, mut next) = yard_battle();
+        b.set_campaign(true);
+        let tick = b.tick_count();
+        let mut factory = Factory::new(0);
+        let mut samples = Vec::new();
+        let mut sample = |b: &mut Battle, meta: &HashMap<u32, UnitMeta>, expected: &[u32]| {
+            assert_eq!(b.tick_count(), tick);
+            // Without preparation the same factory reads the full roster.
+            if indexed {
+                b.prepare_side_rows();
+            }
+            factory.refresh(b, &rules, meta);
+            assert_eq!(factory.live_factories, expected);
+            samples.push((
+                factory.primary,
+                factory.view(),
+                factory.limit_owned.clone(),
+                factory.limit_ok.clone(),
+            ));
+        };
+        sample(&mut b, &meta, &[1]);
+        seed_building(&mut b, &rules, &mut meta, &mut next, 2, "GAPOWR", (7, 2));
+        seed_building(&mut b, &rules, &mut meta, &mut next, 3, "GAPILE", (2, 8));
+        seed_building(&mut b, &rules, &mut meta, &mut next, 4, "GAPILE", (8, 8));
+        sample(&mut b, &meta, &[1, 3, 4]);
+        assert_eq!(b.scenario_transfer(&[3], 1), [3]);
+        sample(&mut b, &meta, &[1, 4]);
+        assert_eq!(b.scenario_transfer(&[3], SIDE_PLAYER), [3]);
+        sample(&mut b, &meta, &[1, 3, 4]);
+        assert!(b.remove_structure(3));
+        meta.remove(&3);
+        sample(&mut b, &meta, &[1, 4]);
+        assert_eq!(b.scenario_transfer(&[2, 4], 1), [2, 4]);
+        sample(&mut b, &meta, &[1]);
+        samples
+    };
+    assert_eq!(trace(true), trace(false));
+}
+
+#[test]
 fn scan_world_unchanged_reuses_owned_sig_without_rebuild() {
     let rules = allied_proc_alternate_rules("SMIN");
     let (mut b, mut meta, mut next_id) = yard_battle();
@@ -5459,9 +5507,14 @@ fn scan_world_unchanged_reuses_owned_sig_without_rebuild() {
     let idx_len = factory.owned_idx.len();
     let catalog_len = factory.catalog.len();
     assert!(idx_len >= 2);
-
+    assert!(!factory.live_factories.is_empty());
+    let producers = factory.live_factories.clone();
+    let producers_ptr = factory.live_factories.as_ptr();
+    b.prepare_side_rows();
     factory.refresh(&b, &rules, &meta);
     factory.refresh(&b, &rules, &meta);
+    assert_eq!(factory.live_factories, producers);
+    assert_eq!(factory.live_factories.as_ptr(), producers_ptr);
     assert_eq!(
         factory.owned_sig.as_ptr(),
         sig_ptr,
