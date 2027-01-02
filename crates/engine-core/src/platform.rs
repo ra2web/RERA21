@@ -116,10 +116,6 @@ pub fn run(
         scroll_accum: tactum::ScrollAccumulator::default(),
         #[cfg(target_os = "ios")]
         pointer_lock: tactum::PointerLockPolicy::default(),
-        #[cfg(target_os = "ios")]
-        canvas_touch: tactum::CanvasTouch::default(),
-        #[cfg(target_os = "ios")]
-        canvas_touch_epoch: Instant::now(),
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
         cursor_physical: None,
@@ -265,10 +261,6 @@ struct App {
     scroll_accum: tactum::ScrollAccumulator,
     #[cfg(target_os = "ios")]
     pointer_lock: tactum::PointerLockPolicy,
-    #[cfg(target_os = "ios")]
-    canvas_touch: tactum::CanvasTouch,
-    #[cfg(target_os = "ios")]
-    canvas_touch_epoch: Instant,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
     cursor_physical: Option<(f64, f64)>,
@@ -472,10 +464,7 @@ impl App {
 
     fn clear_presses(&mut self) {
         #[cfg(target_os = "ios")]
-        {
-            self.scroll_accum.reset();
-            self.canvas_touch.reset();
-        }
+        self.scroll_accum.reset();
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
         self.cursor_physical = None;
@@ -491,12 +480,9 @@ impl App {
     }
 
     fn leave_canvas(&mut self) {
-        #[cfg(target_os = "ios")]
-        self.canvas_touch.reset();
         self.game.cancel_contacts();
         self.dragging = false;
         self.pointer_logical = None;
-        self.game.leave_canvas();
         self.set_cursor_hidden(false);
     }
 
@@ -537,9 +523,15 @@ impl App {
             self.pointer_lock.on_pointer_left();
             self.pointer_lock.on_lock_changed(false);
             self.sync_ios_pointer_lock();
-            self.clear_presses();
+            self.scroll_accum.reset();
+            self.cursor_physical = None;
+            self.pointer_logical = None;
+            self.set_cursor_hidden(false);
         }
-        self.game.cancel_contacts();
+        if self.game.has_touch_input() {
+            self.dragging = false;
+            self.game.cancel_contacts();
+        }
         self.surface_w = size.width;
         self.surface_h = size.height;
         self.update_visibility();
@@ -1099,39 +1091,19 @@ impl App {
     fn on_touch(&mut self, touch: winit::event::Touch) {
         #[cfg(target_os = "ios")]
         {
-            self.pointer_lock.on_touch();
-            self.sync_ios_pointer_lock();
-            self.game.set_input_source(tactum::InputSource::Touch);
-            if !self.game.is_mobile_hud() && crate::host_hooks::hardware_input_present() {
-                use tactum::TouchPhase;
-                use winit::event::TouchPhase as WinitPhase;
-                let phase = match touch.phase {
-                    WinitPhase::Started => TouchPhase::Started,
-                    WinitPhase::Moved => TouchPhase::Moved,
-                    WinitPhase::Ended => TouchPhase::Ended,
-                    WinitPhase::Cancelled => TouchPhase::Cancelled,
-                };
-                let pos = (touch.location.x, touch.location.y);
-                let (surface_w, surface_h, canvas_size) =
-                    (self.surface_w, self.surface_h, self.canvas_size());
-                let to_logical =
-                    |x, y| crate::present::logical_for(surface_w, surface_h, x, y, canvas_size);
-                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
-                let actions = {
-                    let game = &self.game;
-                    self.canvas_touch.handle(
-                        touch.id,
-                        phase,
-                        pos,
-                        now_ms,
-                        to_logical,
-                        |lx, ly| game.canvas_touch_zone(lx, ly),
-                        |lx, ly| game.canvas_has_radar_action(lx, ly),
-                    )
-                };
-                self.dispatch_canvas_touch_actions(actions, Some(pos));
+            // Swift device notifications precede the next UIKit contact.
+            self.drain_host_inputs();
+            if !self.live_input() {
                 return;
             }
+            if touch.phase == winit::event::TouchPhase::Started {
+                self.dragging = false;
+                self.pointer_lock.on_touch();
+                self.sync_ios_pointer_lock();
+                self.game.set_input_source(tactum::InputSource::Touch);
+            }
+            self.game
+                .set_contact_modifiers(self.shift(), self.ctrl(), self.modifiers.alt_key());
         }
         use rera21_client::{surface::Contact, touch::Phase};
         use winit::event::TouchPhase;
@@ -1191,106 +1163,6 @@ impl App {
     }
 
     #[cfg(target_os = "ios")]
-    fn dispatch_canvas_touch_actions(
-        &mut self,
-        actions: Vec<tactum::TouchAction>,
-        pos: Option<(f64, f64)>,
-    ) {
-        use tactum::{TouchAction, TouchZone};
-        let (shift, ctrl, alt) = (self.shift(), self.ctrl(), self.modifiers.alt_key());
-        for action in actions {
-            match action {
-                TouchAction::Tap { lx, ly } => {
-                    self.dragging = false;
-                    self.cursor_physical = pos;
-                    self.pointer_logical = Some((lx, ly));
-                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
-                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
-                    self.cursor_physical = None;
-                    self.game.clear_canvas_touch_hover();
-                }
-                TouchAction::Start { lx, ly } => {
-                    self.cursor_physical = pos;
-                    self.pointer_logical = Some((lx, ly));
-                    self.dragging = true;
-                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
-                }
-                TouchAction::Move { lx, ly } => {
-                    self.cursor_physical = pos;
-                    self.pointer_logical = Some((lx, ly));
-                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                }
-                TouchAction::End { lx, ly } => {
-                    self.dragging = false;
-                    self.pointer_logical = Some((lx, ly));
-                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
-                    self.cursor_physical = None;
-                    self.game.clear_canvas_touch_hover();
-                }
-                TouchAction::Hover { lx, ly } => {
-                    self.cursor_physical = pos;
-                    self.pointer_logical = Some((lx, ly));
-                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                }
-                TouchAction::SecondaryClick { lx, ly } => {
-                    self.dragging = false;
-                    self.pointer_logical = None;
-                    self.game.leave_canvas();
-                    self.cursor_physical = pos;
-                    self.pointer_logical = Some((lx, ly));
-                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                    self.game
-                        .pointer_with_alt("rightdown", lx, ly, shift, ctrl, alt);
-                    self.game
-                        .pointer_with_alt("rightup", lx, ly, shift, ctrl, alt);
-                    self.cursor_physical = None;
-                    self.game.clear_canvas_touch_hover();
-                }
-                TouchAction::Pan { from, to } => {
-                    self.dragging = false;
-                    self.game.leave_canvas();
-                    self.game.pointer_pan(from, to);
-                }
-                TouchAction::Zoom { ratio, lx, ly } => {
-                    self.dragging = false;
-                    self.game.pointer_zoom(ratio, (lx, ly));
-                }
-                TouchAction::Scroll { lines } => {
-                    self.dragging = false;
-                    self.game.canvas_scroll(lines);
-                }
-                TouchAction::MinimapPan { lx, ly } => {
-                    self.dragging = false;
-                    let _ = self.game.canvas_radar_pan(lx, ly);
-                }
-                TouchAction::AimEnd { lx, ly } => {
-                    self.dragging = false;
-                    if matches!(
-                        self.game.canvas_touch_zone(lx, ly),
-                        TouchZone::Canvas | TouchZone::Aim
-                    ) {
-                        self.pointer_logical = Some((lx, ly));
-                        self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
-                        self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
-                        self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
-                    } else {
-                        self.game.leave_canvas();
-                    }
-                    self.cursor_physical = None;
-                    self.game.clear_canvas_touch_hover();
-                }
-                TouchAction::Cancel => {
-                    self.dragging = false;
-                    self.leave_canvas();
-                }
-                _ => {}
-            }
-        }
-    }
-
-    #[cfg(target_os = "ios")]
     fn sync_ios_pointer_lock(&mut self) {
         let inputs = tactum::PointerLockInputs {
             live_input: self.live_input(),
@@ -1313,8 +1185,27 @@ impl App {
             return false;
         }
         let editing = self.game.text_input_area();
+        use crate::host_hooks::HostEvent;
         for event in events {
-            self.handle_host_input(event);
+            match event {
+                HostEvent::Input(input) => self.handle_host_input(input),
+                HostEvent::HardwareChanged(present) => {
+                    self.dragging = false;
+                    self.scroll_accum.reset();
+                    self.game.set_hardware_input(present);
+                }
+                HostEvent::CancelPointer => {
+                    self.scroll_accum.reset();
+                    self.dragging = false;
+                    self.game.cancel_pointer();
+                }
+                HostEvent::CancelKeys => {
+                    self.modifiers = ModifiersState::empty();
+                    self.game.clear_keys();
+                    self.game.pointer_modifiers(false, false, false);
+                    self.game.set_contact_modifiers(false, false, false);
+                }
+            }
         }
         self.sync_ios_pointer_lock();
         self.sync_ime(editing);
@@ -1327,6 +1218,11 @@ impl App {
         match event {
             HostInputEvent::Modifiers { flags } => {
                 self.modifiers = modifiers_to_winit(tactum::Modifiers::from_bits(flags));
+                self.game.set_contact_modifiers(
+                    self.shift(),
+                    self.ctrl(),
+                    self.modifiers.alt_key(),
+                );
                 if self.live_input() {
                     self.game.pointer_modifiers(
                         self.shift(),
@@ -1340,6 +1236,12 @@ impl App {
                     return;
                 }
                 if self.live_input() {
+                    if self.game.contact_active() {
+                        // Remember the position for a real button press. Mere
+                        // hover must not take ownership of a finger gesture.
+                        self.cursor_physical = Some((x, y));
+                        return;
+                    }
                     self.game.set_input_source(tactum::InputSource::Pointer);
                     self.game.use_mouse();
                 }
@@ -1348,7 +1250,7 @@ impl App {
                 self.on_cursor(x, y);
             }
             HostInputEvent::PointerDelta { dx, dy } => {
-                if !self.pointer_lock.locked() || !self.live_input() {
+                if !self.pointer_lock.locked() || !self.live_input() || self.game.contact_active() {
                     return;
                 }
                 self.game.set_input_source(tactum::InputSource::Pointer);
@@ -1380,13 +1282,18 @@ impl App {
                 self.pointer_lock.on_pointer_left();
                 self.set_cursor_hidden(false);
                 self.cursor_physical = None;
+                self.pointer_logical = None;
+                self.dragging = false;
                 if self.live_input() {
-                    self.leave_canvas();
+                    self.game.cancel_pointer();
                 }
             }
             HostInputEvent::MouseButton {
                 button, pressed, ..
             } => {
+                if !pressed && !self.game.pointer_active() {
+                    return;
+                }
                 let mouse_button = match button {
                     tactum::MouseButton::Left => MouseButton::Left,
                     tactum::MouseButton::Right => MouseButton::Right,
@@ -1494,19 +1401,23 @@ impl App {
                 if !self.live_input() {
                     return;
                 }
+                // The matching key-down owns its release, even if Command or
+                // a text editor gained focus in the meantime.
+                if !pressed {
+                    self.on_physical_key(code, false, false);
+                    return;
+                }
                 if self.modifiers.super_key()
                     && key == tactum::PhysicalKey::KeyG
                     && self.game.asset_page.is_none()
                 {
-                    if pressed {
-                        self.pointer_lock.toggle_user_disabled();
-                        self.sync_ios_pointer_lock();
-                    }
+                    self.pointer_lock.toggle_user_disabled();
+                    self.sync_ios_pointer_lock();
                     return;
                 }
                 self.game.discard_prepared_view();
                 if self.game.text_input_area().is_some() {
-                    if pressed && (self.modifiers.super_key() || self.modifiers.control_key()) {
+                    if self.modifiers.super_key() || self.modifiers.control_key() {
                         if key == tactum::PhysicalKey::KeyA {
                             self.game.select_all_text();
                         } else if key == tactum::PhysicalKey::KeyV {
@@ -1516,12 +1427,14 @@ impl App {
                                 self.game.input_text(text.trim());
                             }
                         }
-                    } else if pressed && key.is_text_editing_passthrough() {
+                    } else if key.is_text_editing_passthrough() {
                         self.on_physical_key(code, true, false);
                     }
                     return;
                 }
-                self.on_physical_key(code, pressed, false);
+                if !self.modifiers.super_key() {
+                    self.on_physical_key(code, true, false);
+                }
             }
             _ => {}
         }
@@ -1970,28 +1883,9 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_os = "ios")]
         {
-            if crate::host_hooks::hardware_input_present() && self.game.is_mobile_hud() {
-                self.game.use_mouse();
-                if self.visibility.drawable()
-                    && let Some(window) = self.window.as_ref()
-                {
-                    window.request_redraw();
-                }
-            }
             let picked = self.poll_picked_path();
             let input = self.drain_host_inputs();
-            let long_press = if self.live_input() {
-                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
-                let actions = self.canvas_touch.poll_long_press(now_ms);
-                let fired = !actions.is_empty();
-                if fired {
-                    self.dispatch_canvas_touch_actions(actions, None);
-                }
-                fired
-            } else {
-                false
-            };
-            if (picked || input || long_press)
+            if (picked || input)
                 && self.visibility.drawable()
                 && let Some(window) = self.window.as_ref()
             {
@@ -2036,19 +1930,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        #[cfg(target_os = "ios")]
-        let (draw, mut flow) = self.dispatch(self.visibility.host_available());
-        #[cfg(not(target_os = "ios"))]
         let (draw, flow) = self.dispatch(self.visibility.host_available());
-        #[cfg(target_os = "ios")]
-        if let Some(deadline_ms) = self.canvas_touch.long_press_deadline_ms() {
-            let deadline = self.canvas_touch_epoch + Duration::from_millis(deadline_ms);
-            flow = match flow {
-                ControlFlow::WaitUntil(existing) => ControlFlow::WaitUntil(existing.min(deadline)),
-                ControlFlow::Wait => ControlFlow::WaitUntil(deadline),
-                ControlFlow::Poll => ControlFlow::Poll,
-            };
-        }
         if draw {
             if !self.visibility.drawable() {
                 // An occluded window may never receive RedrawRequested.

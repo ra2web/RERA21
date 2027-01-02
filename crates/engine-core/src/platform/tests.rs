@@ -520,7 +520,7 @@ fn winit_input_conversions_match_tactum() {
 #[test]
 fn host_input_queue_preserves_fifo_order() {
     use crate::host_hooks::{
-        HostInputEvent, MouseButton, PointerKind, push_host_input, take_host_inputs,
+        HostEvent, HostInputEvent, MouseButton, PointerKind, push_host_input, take_host_inputs,
     };
     let _ = take_host_inputs();
     let e1 = HostInputEvent::CursorMoved {
@@ -540,11 +540,20 @@ fn host_input_queue_preserves_fifo_order() {
     };
     let e4 = HostInputEvent::PointerDelta { dx: 4.5, dy: -3.0 };
     let e5 = HostInputEvent::PointerLockChanged { locked: true };
-    push_host_input(e1);
-    push_host_input(e2);
-    push_host_input(e3);
-    push_host_input(e4);
-    push_host_input(e5);
-    assert_eq!(take_host_inputs(), vec![e1, e2, e3, e4, e5]);
+    let events = [
+        HostEvent::HardwareChanged(true),
+        e1.into(),
+        e2.into(),
+        HostEvent::CancelPointer,
+        e3.into(),
+        HostEvent::CancelKeys,
+        e4.into(),
+        e5.into(),
+        HostEvent::HardwareChanged(false),
+    ];
+    for event in events {
+        push_host_input(event);
+    }
+    assert_eq!(take_host_inputs(), events);
     assert!(take_host_inputs().is_empty());
 }

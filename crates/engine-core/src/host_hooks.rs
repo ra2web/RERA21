@@ -65,6 +65,24 @@ pub use tactum::{HostInputEvent, MouseButton, PointerKind};
 #[cfg(target_os = "ios")]
 pub use tactum::{ScrollPhase, ScrollUnit};
 
+/// Device changes share the input FIFO so a cancelled press cannot be
+/// interpreted as a release on the next device.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostEvent {
+    Input(HostInputEvent),
+    CancelPointer,
+    CancelKeys,
+    HardwareChanged(bool),
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl From<HostInputEvent> for HostEvent {
+    fn from(event: HostInputEvent) -> Self {
+        Self::Input(event)
+    }
+}
+
 #[cfg(target_os = "ios")]
 static HARDWARE_INPUT_PRESENT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -77,7 +95,7 @@ pub fn set_hardware_input_present(present: bool) {
     let changed =
         HARDWARE_INPUT_PRESENT.swap(present, std::sync::atomic::Ordering::AcqRel) != present;
     if changed {
-        wake_event_loop();
+        push_host_input(HostEvent::HardwareChanged(present));
     }
 }
 
@@ -87,7 +105,7 @@ pub(crate) fn hardware_input_present() -> bool {
 }
 
 #[cfg(any(target_os = "ios", test))]
-static HOST_INPUTS: Mutex<VecDeque<HostInputEvent>> = Mutex::new(VecDeque::new());
+static HOST_INPUTS: Mutex<VecDeque<HostEvent>> = Mutex::new(VecDeque::new());
 
 #[cfg(target_os = "ios")]
 static WAKE_LOOP: Mutex<Option<winit::event_loop::EventLoopProxy<()>>> = Mutex::new(None);
@@ -181,9 +199,9 @@ pub(crate) fn notify_app_exit() {
 /// Enqueue a native host input event and wake the event loop immediately.
 #[cfg(any(target_os = "ios", test))]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub fn push_host_input(event: HostInputEvent) {
+pub fn push_host_input(event: impl Into<HostEvent>) {
     if let Ok(mut queue) = HOST_INPUTS.lock() {
-        queue.push_back(event);
+        queue.push_back(event.into());
     }
     wake_event_loop();
 }
@@ -191,7 +209,7 @@ pub fn push_host_input(event: HostInputEvent) {
 /// Drain all host input events queued since the last poll.
 #[cfg(any(target_os = "ios", test))]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub(crate) fn take_host_inputs() -> Vec<HostInputEvent> {
+pub(crate) fn take_host_inputs() -> Vec<HostEvent> {
     let Ok(mut queue) = HOST_INPUTS.lock() else {
         return Vec::new();
     };

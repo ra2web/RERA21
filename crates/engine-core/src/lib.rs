@@ -57,7 +57,7 @@ use browser::{host_audio, host_files, host_font, host_read};
 pub use host_hooks::set_android_resumed;
 #[cfg(target_os = "ios")]
 pub use host_hooks::{
-    HostInputEvent, MouseButton, PointerKind, ScrollPhase, ScrollUnit, push_host_input,
+    HostEvent, HostInputEvent, MouseButton, PointerKind, ScrollPhase, ScrollUnit, push_host_input,
     set_app_exit_hook, set_cursor_visibility_hook, set_hardware_input_present,
     set_pointer_lock_hook,
 };

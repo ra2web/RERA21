@@ -190,6 +190,16 @@ mod ios_bridge {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_cancel_pointer() {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostEvent::CancelPointer);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_cancel_keys() {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostEvent::CancelKeys);
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn rera21_ios_pointer_delta(dx: f64, dy: f64) {
         rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::PointerDelta {
             dx,

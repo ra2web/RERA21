@@ -42,7 +42,10 @@ impl Field {
         surface: (u32, u32),
         choice: DisplayChoice,
         zoom: f64,
-        controls: Option<&mut super::mobile::Controls>,
+        controls: Option<(
+            &mut super::mobile::Controls,
+            &mut rera21_client::touch::Touch,
+        )>,
     ) -> Self {
         let (w, h) = choice.resolution.unwrap_or(surface);
         // Bound pathological aspect ratios during live resize to the device's
@@ -54,7 +57,8 @@ impl Field {
         } else {
             BATTLE_W + SIDE
         };
-        let (reserve, (left, bottom)) = controls.map_or((SIDE, (0, FOOT)), |c| c.geometry(full));
+        let (reserve, (left, bottom)) =
+            controls.map_or((SIDE, (0, FOOT)), |(c, touch)| c.geometry(full, touch));
         let width = full - reserve;
         let height = BATTLE_H - bottom;
         let ratio = choice
@@ -351,7 +355,14 @@ impl Game {
         let zoom = f64::from(choice.zoom_percent) / 100.;
         self.viewport = Viewport {
             surface,
-            field: Field::with_controls(surface, choice, zoom, self.mobile.as_deref_mut()),
+            field: Field::with_controls(
+                surface,
+                choice,
+                zoom,
+                self.mobile
+                    .as_deref_mut()
+                    .map(|c| (c, &mut self.contacts.touch)),
+            ),
             zoom: Some(zoom),
             ..Default::default()
         };
@@ -360,7 +371,7 @@ impl Game {
     pub(super) fn sync_field(&mut self, c: &mut Canvas) {
         let zoom = self.viewport.zoom.unwrap_or(1.);
         if let Some(m) = &mut self.mobile {
-            m.set_transmission(self.hud.transmitting());
+            m.set_transmission(self.hud.transmitting(), &mut self.contacts.touch);
         }
         self.reframe(zoom, None);
         self.hud
@@ -389,7 +400,9 @@ impl Game {
             self.viewport.surface,
             self.display.applied(),
             zoom,
-            self.mobile.as_deref_mut(),
+            self.mobile
+                .as_deref_mut()
+                .map(|c| (c, &mut self.contacts.touch)),
         );
         if old == field {
             return;
@@ -490,7 +503,7 @@ mod tests {
                         (2081, 960),
                         DisplayChoice::default(),
                         zoom,
-                        Some(&mut controls),
+                        Some((&mut controls, &mut Default::default())),
                     );
                     assert_eq!(f.width == 2081, hidden);
                     assert_eq!(f.left > 0, dock == 1);

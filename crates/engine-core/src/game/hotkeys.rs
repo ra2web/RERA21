@@ -137,7 +137,17 @@ impl Game {
         } else if !down && !stroke.release {
             return;
         }
+        // A held finger must never confirm a different target mode, even
+        // when both modes use the same aiming cursor (e.g. repair to sell).
+        let previous = self
+            .contacts
+            .touch
+            .active()
+            .then(|| self.input.mode.clone());
         self.apply_command(stroke.command, stroke.shifted);
+        if previous.is_some_and(|mode| mode != self.input.mode) {
+            self.abort_field_gesture();
+        }
     }
 
     pub(super) fn run_command(&mut self, cmd: Command) {

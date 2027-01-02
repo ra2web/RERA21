@@ -52,11 +52,17 @@ private func physicalPoint(of location: CGPoint, in view: UIView) -> (Double, Do
 /// Captures indirect pointer (trackpad / mouse) clicks and drags while ignoring
 /// direct finger touches and Apple Pencil so `WinitView` continues driving touch controls.
 private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
-    private var activeTouch: UITouch?
-    private(set) var activeButtons: UInt8 = 0
+    private var activeTouch: UITouch? {
+        didSet {
+            if (oldValue == nil) != (activeTouch == nil) { onTrackingChanged?() }
+        }
+    }
+    var hasActiveTouch: Bool { activeTouch != nil }
+    private var pendingOrigin: (Double, Double)?
+    private var activeButtons: UInt8 = 0
     var onSyncModifiers: ((UIKeyModifierFlags) -> Void)?
-    var isPointerLocked: (() -> Bool)?
-    var onPointerPress: (() -> Void)?
+    var acceptsPointer: (() -> Bool)?
+    var onTrackingChanged: (() -> Void)?
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -93,20 +99,48 @@ private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
         }
     }
 
-    private func releaseAllButtons() {
-        syncButtons(to: 0)
+    // An empty initial trackpad mask is ambiguous. Some controls act on
+    // button-down, so wait for a button identity or a completed tap.
+    private func beginButtons(_ mask: UInt8, at point: (Double, Double)) {
+        rera21_ios_cursor_moved(point.0, point.1)
+        if mask == 0 {
+            pendingOrigin = point
+        } else {
+            syncButtons(to: mask)
+        }
     }
 
-    func forceRelease() {
+    private func updateButtons(_ mask: UInt8, at point: (Double, Double), ending: Bool) {
+        if let origin = pendingOrigin, mask != 0 || ending {
+            pendingOrigin = nil
+            rera21_ios_cursor_moved(origin.0, origin.1)
+            syncButtons(to: mask == 0 ? 1 : mask)
+        }
+        rera21_ios_cursor_moved(point.0, point.1)
+        if ending {
+            syncButtons(to: 0)
+        } else if mask != 0 {
+            syncButtons(to: mask)
+        }
+    }
+
+    private func cancelButtons() {
+        pendingOrigin = nil
+        guard activeButtons != 0 else { return }
+        activeButtons = 0
+        rera21_ios_cancel_pointer()
+    }
+
+    func cancelTracking() {
+        cancelButtons()
         activeTouch = nil
-        releaseAllButtons()
         if state == .began || state == .changed {
             state = .cancelled
         }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if isPointerLocked?() == true {
+        if acceptsPointer?() != true {
             for touch in touches {
                 ignore(touch, for: event)
             }
@@ -135,15 +169,8 @@ private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
         }
         activeTouch = touch
         onSyncModifiers?(event.modifierFlags)
-        let (x, y) = physicalPoint(of: touch.location(in: view), in: view)
-        rera21_ios_cursor_moved(x, y)
-        var targetBits = buttonMaskBits(for: event)
-        if targetBits == 0 {
-            // Tap-to-click on trackpad can arrive with an empty buttonMask.
-            targetBits = 1 << 0
-        }
-        syncButtons(to: activeButtons | targetBits)
-        onPointerPress?()
+        let point = physicalPoint(of: touch.location(in: view), in: view)
+        beginButtons(buttonMaskBits(for: event), at: point)
         state = .began
     }
 
@@ -151,13 +178,10 @@ private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
         guard let active = activeTouch, touches.contains(active), let view = self.view else {
             return
         }
+        guard acceptsPointer?() == true else { return cancelTracking() }
         onSyncModifiers?(event.modifierFlags)
-        let (x, y) = physicalPoint(of: active.location(in: view), in: view)
-        rera21_ios_cursor_moved(x, y)
-        let maskBits = buttonMaskBits(for: event)
-        if maskBits != 0 {
-            syncButtons(to: maskBits)
-        }
+        let point = physicalPoint(of: active.location(in: view), in: view)
+        updateButtons(buttonMaskBits(for: event), at: point, ending: false)
         state = .changed
     }
 
@@ -165,13 +189,11 @@ private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
         guard let active = activeTouch, touches.contains(active) else {
             return
         }
-        if let view = self.view {
-            onSyncModifiers?(event.modifierFlags)
-            let (x, y) = physicalPoint(of: active.location(in: view), in: view)
-            rera21_ios_cursor_moved(x, y)
-        }
+        guard acceptsPointer?() == true, let view = self.view else { return cancelTracking() }
+        onSyncModifiers?(event.modifierFlags)
+        let point = physicalPoint(of: active.location(in: view), in: view)
+        updateButtons(buttonMaskBits(for: event), at: point, ending: true)
         activeTouch = nil
-        releaseAllButtons()
         state = .ended
     }
 
@@ -179,15 +201,13 @@ private final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
         guard let active = activeTouch, touches.contains(active) else {
             return
         }
-        activeTouch = nil
-        releaseAllButtons()
-        state = .cancelled
+        cancelTracking()
     }
 
     override func reset() {
         super.reset()
+        cancelButtons()
         activeTouch = nil
-        releaseAllButtons()
     }
 }
 
@@ -213,6 +233,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
     private var pointerLockRequested = false
     private var isPointerLocked = false
     private var lockedButtons: UInt8 = 0
+    private var lockedOwner: ObjectIdentifier?
     private var isMonitoringKeyboard = false
     private var isMonitoringMouse = false
     private var isAppActive = true
@@ -229,6 +250,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         pointerLockRequested
             && isAppActive
             && !hasModalPresented
+            && pointerRecognizer?.hasActiveTouch != true
             && (!GCMouse.mice().isEmpty || GCMouse.current != nil)
     }
 
@@ -260,12 +282,6 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         if !observedIndirectPointer {
             observedIndirectPointer = true
             updateHardwareInputPresence()
-        }
-    }
-
-    private func clearObservedIndirectPointerIfDisconnected() {
-        if GCKeyboard.coalesced == nil && GCMouse.mice().isEmpty && GCMouse.current == nil {
-            observedIndirectPointer = false
         }
     }
 
@@ -322,7 +338,8 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
                 }
             }
             let newIMP = imp_implementationWithBlock(block)
-            method_setImplementation(method, newIMP)
+            // A selector may be inherited. Keep filtering local to this view class.
+            class_replaceMethod(cls, selector, newIMP, method_getTypeEncoding(method))
         }
     }
 
@@ -348,22 +365,25 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         attachedView = view
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         hover.delegate = self
         view.addGestureRecognizer(hover)
         hoverRecognizer = hover
 
         let pointer = IndirectPointerGestureRecognizer(target: nil, action: nil)
         pointer.delegate = self
-        pointer.isPointerLocked = { [weak self] in
-            self?.isPointerLocked ?? false
+        pointer.acceptsPointer = { [weak self] in
+            guard let self else { return false }
+            return !self.isPointerLocked && self.isAppActive && !self.hasModalPresented
         }
         pointer.onSyncModifiers = { [weak self] flags in
             self?.markIndirectPointerObserved()
             self?.syncFallbackModifiers(flags)
         }
-        pointer.onPointerPress = { [weak self] in
+        // Request lock only between gestures so UIKit can finish the current click.
+        pointer.onTrackingChanged = { [weak self] in
             guard let self else { return }
-            if self.effectivePrefersPointerLocked && !self.isPointerLocked {
+            if self.pointerLockRequested && !self.isPointerLocked {
                 self.attachedViewController?.setNeedsUpdateOfPrefersPointerLocked()
             }
         }
@@ -456,14 +476,34 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         pointerInteraction?.invalidate()
     }
 
-    private func releaseLockedButtons() {
-        for button: UInt8 in 0..<5 {
-            let bit = UInt8(1 << button)
-            if lockedButtons & bit != 0 {
-                lockedButtons &= ~bit
-                rera21_ios_mouse_button(button, false)
-            }
+    private func cancelLockedButtons() {
+        guard lockedButtons != 0 else { return }
+        lockedButtons = 0
+        lockedOwner = nil
+        rera21_ios_cancel_pointer()
+    }
+
+    // Only the device that began a drag can steer or complete it.
+    private func acceptsLockedInput(from device: ObjectIdentifier) -> Bool {
+        guard isPointerLocked, isAppActive, !hasModalPresented else {
+            cancelLockedButtons()
+            return false
         }
+        return lockedOwner == nil || lockedOwner == device
+    }
+
+    private func lockedButton(_ index: UInt8, pressed: Bool, from device: ObjectIdentifier) {
+        guard acceptsLockedInput(from: device) else { return }
+        let bit: UInt8 = 1 << index
+        guard (lockedButtons & bit != 0) != pressed else { return }
+        if pressed {
+            lockedOwner = device
+            lockedButtons |= bit
+        } else {
+            lockedButtons &= ~bit
+            if lockedButtons == 0 { lockedOwner = nil }
+        }
+        rera21_ios_mouse_button(index, pressed)
     }
 
     func startMouseMonitoring() {
@@ -504,10 +544,15 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             forName: .GCMouseDidDisconnect,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self else { return }
-            self.releaseLockedButtons()
-            self.clearObservedIndirectPointerIfDisconnected()
+            let source = (note.object as? GCMouse).map(ObjectIdentifier.init)
+            if self.lockedOwner == nil || source == nil || source == self.lockedOwner {
+                self.pointerRecognizer?.cancelTracking()
+                self.cancelLockedButtons()
+                rera21_ios_cursor_left()
+            }
+            self.observedIndirectPointer = false
             self.updateHardwareInputPresence()
             self.updatePointerLockPreference()
         }
@@ -542,46 +587,31 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         guard isPointerLocked != locked else { return }
         isPointerLocked = locked
         if locked {
-            pointerRecognizer?.forceRelease()
+            pointerRecognizer?.cancelTracking()
             lastContinuousScroll = .zero
             lastDiscreteScroll = .zero
         } else {
-            releaseLockedButtons()
+            cancelLockedButtons()
             if !cursorHidden || !isAppActive || hasModalPresented {
                 rera21_ios_cursor_left()
             }
         }
         pointerInteraction?.invalidate()
-        NSLog(
-            "RERA21 pointerLock: locked=\(locked) requested=\(pointerLockRequested) mice=\(GCMouse.mice().count)"
-        )
         rera21_ios_pointer_lock_changed(locked)
     }
 
     private func bind(mouse: GCMouse) {
         mouse.handlerQueue = .main
         guard let mouseInput = mouse.mouseInput else { return }
+        let device = ObjectIdentifier(mouse)
         mouseInput.mouseMovedHandler = { [weak self] _, deltaX, deltaY in
-            guard let self, self.isPointerLocked, self.isAppActive, !self.hasModalPresented else {
-                return
-            }
+            guard self?.acceptsLockedInput(from: device) == true else { return }
             // GCMouse reports Y-up; UIKit and the canvas use Y-down.
             rera21_ios_pointer_delta(Double(deltaX), Double(-deltaY))
         }
         let bindButton: (GCDeviceButtonInput?, UInt8) -> Void = { [weak self] button, index in
             button?.pressedChangedHandler = { [weak self] _, _, pressed in
-                guard let self, self.isPointerLocked, self.isAppActive, !self.hasModalPresented else {
-                    return
-                }
-                let bit = UInt8(1 << index)
-                let wasPressed = (self.lockedButtons & bit) != 0
-                guard wasPressed != pressed else { return }
-                if pressed {
-                    self.lockedButtons |= bit
-                } else {
-                    self.lockedButtons &= ~bit
-                }
-                rera21_ios_mouse_button(index, pressed)
+                self?.lockedButton(index, pressed: pressed, from: device)
             }
         }
         bindButton(mouseInput.leftButton, 0)
@@ -592,9 +622,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             if aux.count > 1 { bindButton(aux[1], 4) }
         }
         mouseInput.scroll.valueChangedHandler = { [weak self] _, xValue, yValue in
-            guard let self, self.isPointerLocked, self.isAppActive, !self.hasModalPresented else {
-                return
-            }
+            guard self?.acceptsLockedInput(from: device) == true else { return }
             let dx = Double(xValue) * 12.0
             // GCMouse scroll is Y-up; UIKit scroll deltas are Y-down.
             let dy = Double(-yValue) * 12.0
@@ -629,8 +657,8 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.emitModifiersIfChanged(0)
-            self.clearObservedIndirectPointerIfDisconnected()
+            self.cancelKeyboard()
+            self.observedIndirectPointer = false
             self.updateHardwareInputPresence()
         }
         observers.append(contentsOf: [connect, disconnect])
@@ -640,127 +668,85 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         updateHardwareInputPresence()
     }
 
+    private func cancelKeyboard() {
+        lastModifiers = 0
+        rera21_ios_cancel_keys()
+    }
+
     private func bind(keyboard: GCKeyboard) {
         keyboard.handlerQueue = .main
         keyboard.keyboardInput?.keyChangedHandler = { [weak self] keyboardInput, _, keyCode, pressed in
-            guard let self else { return }
-            let mods = modifierBits(from: keyboardInput)
-            self.emitModifiersIfChanged(mods)
-            let usage = UInt32(keyCode.rawValue)
-            if (0xE0...0xE7).contains(usage) {
-                return
+            self?.sendKey(
+                UInt32(keyCode.rawValue),
+                pressed: pressed,
+                modifiers: modifierBits(from: keyboardInput)
+            )
+        }
+    }
+
+    // Both sources use the same modifier and release path. Rust resolves
+    // command shortcuts against the active game or text input context.
+    private func sendKey(_ usage: UInt32, pressed: Bool, modifiers: UInt8) {
+        guard isAppActive, !hasModalPresented else {
+            if !pressed { cancelKeyboard() }
+            return
+        }
+        emitModifiersIfChanged(modifiers)
+        guard !(0xE0...0xE7).contains(usage) else { return }
+        rera21_ios_key(usage, pressed)
+        if usage == 0x29 && !pressed && effectivePrefersPointerLocked && !isPointerLocked {
+            attachedViewController?.setNeedsUpdateOfPrefersPointerLocked()
+            pointerInteraction?.invalidate()
+        }
+    }
+
+    private func handlePresses(
+        _ presses: Set<UIPress>, with event: UIPressesEvent?, pressed: Bool
+    ) -> Bool {
+        let useFallback = GCKeyboard.coalesced == nil
+        var handled = isAppActive && !hasModalPresented && attachedView?.isFirstResponder != true
+        for press in presses {
+            guard let key = press.key else {
+                handled = false
+                continue
             }
-            if pressed && (!self.isAppActive || self.hasModalPresented) {
-                return
+            let flags = event?.modifierFlags ?? key.modifierFlags
+            if useFallback {
+                sendKey(UInt32(key.keyCode.rawValue), pressed: pressed, modifiers: modifierBits(from: flags))
             }
-            rera21_ios_key(usage, pressed)
-            if usage == 0x29 && !pressed && self.effectivePrefersPointerLocked && !self.isPointerLocked {
-                self.attachedViewController?.setNeedsUpdateOfPrefersPointerLocked()
-                self.pointerInteraction?.invalidate()
+            // Let UIKit process system shortcuts other than our pointer lock toggle.
+            if flags.contains(.command) && key.keyCode != .keyboardG {
+                handled = false
             }
         }
+        return handled
     }
 
     func handlePressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) -> Bool {
-        let isEditing = attachedView?.isFirstResponder == true
-        let modal = hasModalPresented
-        let modFlags = event?.modifierFlags ?? []
-        if isEditing || modal {
-            if !modal && GCKeyboard.coalesced == nil {
-                emitModifiersIfChanged(modifierBits(from: modFlags))
-                for press in presses {
-                    if let key = press.key {
-                        let usage = UInt32(key.keyCode.rawValue)
-                        if !(0xE0...0xE7).contains(usage) {
-                            rera21_ios_key(usage, true)
-                        }
-                    }
-                }
-            }
-            return false
-        }
-        if presses.contains(where: { ($0.key?.modifierFlags ?? modFlags).contains(.command) }) {
-            let isCmdG = presses.allSatisfy { press in
-                guard let key = press.key else { return false }
-                return key.keyCode.rawValue == 0x0A && key.modifierFlags.contains(.command)
-            }
-            if !isCmdG {
-                return false
-            }
-        }
-        if GCKeyboard.coalesced == nil {
-            emitModifiersIfChanged(modifierBits(from: modFlags))
-            for press in presses {
-                if let key = press.key {
-                    let usage = UInt32(key.keyCode.rawValue)
-                    if !(0xE0...0xE7).contains(usage) {
-                        rera21_ios_key(usage, true)
-                    }
-                }
-            }
-        }
-        return true
+        handlePresses(presses, with: event, pressed: true)
     }
 
     func handlePressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) -> Bool {
-        let isEditing = attachedView?.isFirstResponder == true
-        let modal = hasModalPresented
-        let modFlags = event?.modifierFlags ?? []
-        if isEditing || modal {
-            if !modal && GCKeyboard.coalesced == nil {
-                emitModifiersIfChanged(modifierBits(from: modFlags))
-                for press in presses {
-                    if let key = press.key {
-                        let usage = UInt32(key.keyCode.rawValue)
-                        if !(0xE0...0xE7).contains(usage) {
-                            rera21_ios_key(usage, false)
-                        }
-                    }
-                }
-            }
-            return false
-        }
-        if presses.contains(where: { ($0.key?.modifierFlags ?? modFlags).contains(.command) }) {
-            let isCmdG = presses.allSatisfy { press in
-                guard let key = press.key else { return false }
-                return key.keyCode.rawValue == 0x0A && key.modifierFlags.contains(.command)
-            }
-            if !isCmdG {
-                return false
-            }
-        }
-        if GCKeyboard.coalesced == nil {
-            emitModifiersIfChanged(modifierBits(from: modFlags))
-            for press in presses {
-                if let key = press.key {
-                    let usage = UInt32(key.keyCode.rawValue)
-                    if !(0xE0...0xE7).contains(usage) {
-                        rera21_ios_key(usage, false)
-                        if usage == 0x29 && effectivePrefersPointerLocked && !isPointerLocked {
-                            attachedViewController?.setNeedsUpdateOfPrefersPointerLocked()
-                            pointerInteraction?.invalidate()
-                        }
-                    }
-                }
-            }
-        }
-        return true
+        handlePresses(presses, with: event, pressed: false)
     }
 
     func handlePressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) -> Bool {
-        handlePressesEnded(presses, with: event)
+        if GCKeyboard.coalesced == nil {
+            cancelKeyboard()
+        }
+        return false
     }
 
     func resetTransientState() {
-        pointerRecognizer?.forceRelease()
-        releaseLockedButtons()
+        pointerRecognizer?.cancelTracking()
+        cancelLockedButtons()
         if isPointerLocked {
             setPointerLocked(false)
         } else {
             rera21_ios_cursor_left()
         }
         updatePointerLockPreference()
-        emitModifiersIfChanged(0)
+        cancelKeyboard()
         lastContinuousScroll = .zero
         lastDiscreteScroll = .zero
         lastPinchScale = 1.0
@@ -774,7 +760,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         let lockedNow = isPointerLocked || (attachedWindowScene?.pointerLockState?.isLocked == true)
-        if lockedNow {
+        if lockedNow || pointerRecognizer?.hasActiveTouch == true {
             return
         }
         guard let view = attachedView else { return }
@@ -794,8 +780,6 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             let (x, y) = physicalPoint(of: location, in: view)
             rera21_ios_cursor_moved(x, y)
         case .ended, .cancelled:
-            let hasActiveButton = (pointerRecognizer?.activeButtons ?? 0) != 0
-            guard !hasActiveButton else { return }
             if effectivePrefersPointerLocked
                 && (recognizer.state == .cancelled
                     || view.bounds.insetBy(dx: 12, dy: 12).contains(location))

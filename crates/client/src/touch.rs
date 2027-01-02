@@ -142,6 +142,21 @@ impl Touch {
         *self = Self::default();
     }
 
+    /// Ignore passive pointer motion until the current direct touch finishes.
+    pub fn active(&self) -> bool {
+        self.key.is_some() || self.stick.is_some() || !matches!(self.gesture, Gesture::Idle)
+    }
+
+    /// A keyboard command can replace a target while a finger is down.
+    /// A two-finger camera gesture is independent of the target.
+    pub fn cancel_field_press(&mut self) {
+        match &mut self.gesture {
+            Gesture::Single(s) if s.zone.world() => self.gesture = Gesture::Idle,
+            Gesture::Pair(p) => p.can_tap = false,
+            _ => {}
+        }
+    }
+
     /// A change of sidebar content invalidates its hit targets, but a
     /// simultaneous field gesture or camera stick remains independent.
     pub fn cancel_sidebar(&mut self) {
