@@ -2,7 +2,7 @@
 
 This experimental Stage app hosts the [interactive Web client](../web/README.md)
 in ArkWeb. The Rust client runs as WebAssembly in a dedicated module worker.
-It uses the Web client’s canvas, touch controls and opt-in audio. The demo has
+It uses the Web client’s canvas, touch controls and gesture-activated audio. The demo has
 no native graphics backend, bundled game files or separate gameplay code.
 
 ## Build

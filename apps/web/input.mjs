@@ -261,7 +261,7 @@ export function attachInput(canvas, send, { mouse = false, lock = createLock(can
       battle = active && eligible;
       lock.sync(battle && !unlocking && !pendingEscape);
       if (entering && mouse && document.hasFocus() && document.activeElement === canvas) lock.enter();
-      canvas.classList.toggle('playing', active && painted);
+      canvas.classList.toggle('playing', battle && painted);
     },
     dispose() {
       stop.abort();
